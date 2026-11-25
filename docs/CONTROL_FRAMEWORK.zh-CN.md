@@ -108,3 +108,16 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 `move_group.launch.py` 默认 `v20`，却拼接 `config/v20/`，与仓库的 `config/openarm_v2.0/` 不一致；建议从已验证的 demo 入口理解系统。
 
 上述为源码审阅结论，安装工作没有自动改动这些控制行为。实测结果与环境使用方式见同目录 `ROS2_SETUP.zh-CN.md`。
+
+## 带前馈的 MIT 控制链路
+
+`openarm_mit_controller/openarm_mit.bimanual.launch.py` 是独立的双臂入口。每侧保留原有 `FollowJointTrajectory` action 名称，由标准 JTC 做样条插值。JTC 的 `joints` 对应物理关节反馈，`command_joints` 依次指向 `<mit_controller>/<joint>`，将期望位置、速度、加速度写给下游 MIT 控制器。每侧夹爪仍由自己的轨迹控制器直接控制。
+
+每个 MIT 控制器读取七轴测量位置和速度，用 KDL 计算重力、科氏力和质量矩阵对角项，摩擦补偿使用测量速度。控制器将各项加权后逐轴限幅，并向 OpenArmHW 写入期望位置、期望速度、前馈力矩、kp、kd。七个臂关节的增益命令缓冲由 URDF 增益初始化，原有 position 控制器可继续直接使用硬件。新的调试话题 `/{left,right}_mit_controller/controller_state` 同时给出参考值、反馈和前馈及增益命令。
+
+```bash
+ros2 launch openarm_mit_controller openarm_mit.bimanual.launch.py use_fake_hardware:=true
+ros2 control list_controllers --chained-interfaces
+```
+
+停用一侧 JTC 后，激活的 MIT 控制器通过该侧 `~/reference` 接收七轴 `JointTrajectoryPoint`。新入口默认 100 Hz，重力和摩擦补偿开启。假硬件已覆盖 v1、v2 的轨迹、直接话题与在线增益切换。公式、限幅、末端参数与调试命令见 [MIT 控制器说明](../src/openarm_mit_controller/README.md)。
