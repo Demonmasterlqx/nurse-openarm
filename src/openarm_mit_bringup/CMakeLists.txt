@@ -6,5 +6,5 @@ project(openarm_mit_bringup NONE)
 
 find_package(ament_cmake REQUIRED)
 install(DIRECTORY config launch test DESTINATION share/${PROJECT_NAME}
-  PATTERN "__pycache__" EXCLUDE)
+  PATTERN "*.pyc" EXCLUDE)
 ament_package()
