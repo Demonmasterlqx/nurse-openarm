@@ -18,6 +18,10 @@
       type: joint_trajectory_controller/JointTrajectoryController
     right_gripper_controller:
       type: joint_trajectory_controller/JointTrajectoryController
+    left_gripper_forward_controller:
+      type: forward_command_controller/ForwardCommandController
+    right_gripper_forward_controller:
+      type: forward_command_controller/ForwardCommandController
 
 # Both arms use the v2 gains and seven-axis follower friction defaults from
 # mit_controller_parameters.yaml. Feedforward caps are 50% of rated torque:
@@ -56,6 +60,7 @@
       - left_mit_controller/openarm_left_joint7
     command_interfaces: [position, velocity, acceleration]
     state_interfaces: [position, velocity]
+    set_last_command_interface_value_as_state_on_activation: false
     interpolation_method: splines
 
 /**/left_gripper_controller:
@@ -63,6 +68,7 @@
     joints: [openarm_left_finger_joint1]
     command_interfaces: [position]
     state_interfaces: [position]
+    set_last_command_interface_value_as_state_on_activation: false
     interpolation_method: none
     constraints:
       stopped_velocity_tolerance: 0.0
@@ -101,6 +107,7 @@
       - right_mit_controller/openarm_right_joint7
     command_interfaces: [position, velocity, acceleration]
     state_interfaces: [position, velocity]
+    set_last_command_interface_value_as_state_on_activation: false
     interpolation_method: splines
 
 /**/right_gripper_controller:
@@ -108,7 +115,18 @@
     joints: [openarm_right_finger_joint1]
     command_interfaces: [position]
     state_interfaces: [position]
+    set_last_command_interface_value_as_state_on_activation: false
     interpolation_method: none
     constraints:
       stopped_velocity_tolerance: 0.0
       goal_time: 0.0
+
+/**/left_gripper_forward_controller:
+  ros__parameters:
+    joints: [openarm_left_finger_joint1]
+    interface_name: position
+
+/**/right_gripper_forward_controller:
+  ros__parameters:
+    joints: [openarm_right_finger_joint1]
+    interface_name: position
