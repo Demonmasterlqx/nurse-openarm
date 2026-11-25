@@ -1,0 +1,110 @@
+# openarm_ros2 控制框架梳理
+
+梳理日期：2026-11-26。基于本地 `openarm_ros2` 提交 `5fd1268`，以及同工作区的 `openarm_description` 提交 `920660a`。以下源码路径以 `/home/minipc/openarm` 为根；这是对当前代码实际行为的说明。
+
+## 控制链路
+
+```mermaid
+flowchart TD
+    A[应用 / 遥操作] -->|关节轨迹或位置数组| C[ros2_control 控制器]
+    B[MoveIt move_group<br/>运动学 / 碰撞检查 / OMPL 规划] -->|FollowJointTrajectory action| C
+    C --> D[controller_manager<br/>read → update → write]
+    D --> E[OpenArmHW<br/>每只手臂一个 SystemInterface]
+    E --> F[libopenarm_can<br/>MIT 参数编码 / SocketCAN]
+    F --> G[can1 左臂 / can0 右臂<br/>7 个关节电机 + 1 个夹爪电机]
+    G -->|位置 / 速度 / 力矩反馈| E
+    E --> H[joint_state_broadcaster]
+    H -->|joint_states| I[robot_state_publisher → TF / RViz]
+    H --> B
+    D -. use_fake_hardware=true .-> J[mock_components/GenericSystem]
+```
+
+`controller_manager` 同时管理左右两个硬件系统与各控制器。双臂是两组独立的七关节控制器，另有两个夹爪控制器；并不是一个统一的十四轴轨迹控制器。假硬件替换的是硬件插件，控制器和话题接口仍然存在；它不提供真实电机动力学或接触力仿真。
+
+## 包与入口
+
+| 包 | 职责 | 主要入口 |
+| --- | --- | --- |
+| `openarm` | 元包，聚合安装依赖 | `src/openarm_ros2/openarm/package.xml` |
+| `openarm_bringup` | 生成 URDF，启动状态发布、控制管理器、控制器与 RViz | `src/openarm_ros2/openarm_bringup/launch/openarm.bimanual.launch.py` |
+| `openarm_hardware` | 将 ros2_control 状态/命令接口连接到 CAN 库 | `src/openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp` |
+| `openarm_bimanual_moveit_config` | 规划组、运动学、限位、碰撞配置，以及 MoveIt 到控制器的 action 映射 | `src/openarm_ros2/openarm_bimanual_moveit_config/launch/demo.launch.py` |
+| `openarm_description` | 独立仓库；模型、关节、ros2_control 声明、硬件插件选择、增益 | `src/openarm_description/assets/common/ros2_control.xacro` |
+| `libopenarm-can-dev` | 系统安装的 C++ CAN 驱动库，提供 `OpenArmCAN::openarm_can` | `/usr/include/openarm/` |
+
+普通 bringup 不启动 MoveIt。`demo.launch.py` 自行启动控制管理器、控制器、move_group 和 RViz，因此不要在同一命名空间同时启动两套入口。
+
+## 两套实际使用的控制配置
+
+| 入口 | 默认读取的配置（位于 `openarm_bringup/config/controllers/`） | 管理器频率 | 轨迹插值 |
+| --- | --- | --- | --- |
+| `openarm.bimanual.launch.py` | `openarm_bimanual_controllers.yaml` | 750 Hz | `none`，`interpolate_from_desired_state: true` |
+| `openarm_bimanual_moveit_config/demo.launch.py` | `openarm_bimanual_moveit_controllers.yaml` | 100 Hz | `splines`，`interpolate_from_desired_state: false` |
+
+频率是配置目标，不是本机已达到的实时性能保证。本次假硬件启动日志报告无法启用 FIFO 实时调度，并在 750 Hz 配置下出现 overrun；尚未进行实时权限/内核调优或真机频率验证。`none` 不对稀疏轨迹点生成平滑样条，应用需负责指令连续性；MoveIt 默认使用另一个 YAML。控制器对硬件仅申请 `position` 命令和状态接口，虽然硬件插件还导出 `velocity`、`effort`。
+
+`openarm_bimanual_moveit_config/config/openarm_v*/ros2_controllers.yaml` 也有控制器配置，但上面的 demo 默认并不读取它。这些文件还出现 `left_arm_controller` 等不同名称，不宜据此推断实际运行接口。
+
+## 外部指令与反馈接口
+
+以下为无命名空间时的名称。每只臂的关节顺序是 `openarm_left_joint1` 至 `openarm_left_joint7`，右臂类似。
+
+| 用途 | 接口 | 消息 / action 类型 |
+| --- | --- | --- |
+| 左臂轨迹执行 | `/left_joint_trajectory_controller/follow_joint_trajectory` | `control_msgs/action/FollowJointTrajectory` |
+| 右臂轨迹执行 | `/right_joint_trajectory_controller/follow_joint_trajectory` | 同上 |
+| 左右臂轨迹话题输入 | `/{left,right}_joint_trajectory_controller/joint_trajectory` | `trajectory_msgs/msg/JointTrajectory` |
+| 夹爪轨迹执行（当前 bringup） | `/{left,right}_gripper_controller/follow_joint_trajectory` | `control_msgs/action/FollowJointTrajectory` |
+| 直接位置输入（切换控制器后） | `/{left,right}_forward_position_controller/commands` | `std_msgs/msg/Float64MultiArray`，七个位置值 |
+| 关节状态 | `/joint_states` | `sensor_msgs/msg/JointState` |
+| 坐标变换 | `/tf`、`/tf_static` | `tf2_msgs/msg/TFMessage` |
+
+`robot_controller:=forward_position_controller` 会改为启动左右位置直通控制器。默认只激活轨迹控制器；两者争用相同 position 接口，应通过 controller manager 切换。YAML 声明了速度直通控制器，但 launch 的 choices 只有轨迹与位置直通，且底层固定的非零 Kp 仍会产生位置反馈作用，不能仅切到 velocity 接口就当作纯速度控制。
+
+默认 `allow_partial_joints_goal: false`，手臂轨迹需带齐七个关节。夹爪只有一个主动控制关节 `openarm_{left,right}_finger_joint1`，其余联动由模型表达。
+
+## OpenArmHW 的生命周期与控制周期
+
+源码：`src/openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp`。
+
+1. `on_init()`（123 行）：读取 CAN 接口、左右前缀、夹爪开关、CAN-FD、Kp/Kd，生成关节名称，创建 CAN 对象，注册七个关节电机和可选夹爪，分配状态和命令数组。
+2. `on_configure()`（180 行）：请求并接收电机状态。
+3. `on_activate()`（223 行）：启用状态回调和全部电机，然后调用 `return_to_zero()`。**激活真机即会发送运动目标**，不需要先从 MoveIt 发轨迹。
+4. 循环 `read()`（253 行）：`refresh_all()` / `recv_all()` 后复制关节位置、速度、力矩；夹爪进行坐标换算。
+5. 控制器 `update()`：按轨迹或直通输入更新命令缓冲。
+6. `write()`（285 行）：构造每轴 `{kp, kd, q_des, dq_des, tau_ff}`，通过 `mit_control_all()` 下发，最后 `recv_all(100)`；此处 100 的单位是微秒。
+7. `on_deactivate()`（238 行）：重复三次禁用电机并接收反馈。
+
+MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write()` 本身不实现机械臂逆动力学或重力补偿，也没有在该函数内计算最终电机力矩。默认位置控制器只更新 `q_des`；其余命令缓冲初始化为零。
+
+硬件头文件 `src/openarm_ros2/openarm_hardware/include/openarm_hardware/openarm_simple_hardware.hpp` 中的默认电机配置：
+
+- 关节 1、2：DM8009；3、4：DM4340；5、6、7：DM4310；夹爪：DM4310。
+- 关节发送 ID：`0x01…0x07`；接收 ID：`0x11…0x17`；夹爪：`0x08 / 0x18`。左右臂使用独立 CAN 接口，因此可使用相同 ID。
+- 默认 Kp：`[70, 70, 70, 60, 10, 10, 10]`；Kd：`[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]`。描述包会把 YAML 增益写入 URDF 硬件参数，再由 `parse_config()` 覆盖默认值。
+- 当前模型仓库的增益文件：`src/openarm_description/assets/arm/openarm_v2.0/config/control/control_gains.yaml`；v1 对应 `openarm_v1.0`。
+
+夹爪转换：`pinch_gripper` 使用关节角与电机角直接对应；`parallel_link` 使用 `joint / 0.044 × (-1.0472)` 的近似映射。反馈中夹爪速度、力矩仍被写为零，不能视作真实测量。
+
+## MoveIt 的职责与配置位置
+
+`demo.launch.py` 使用 `MoveItConfigsBuilder`，明确加载对应 `config/openarm_v1.0/` 或 `config/openarm_v2.0/`：
+
+- `openarm_bimanual.srdf`：`left_arm`、`right_arm`、`left_gripper`、`right_gripper` 规划组与碰撞排除。
+- `kinematics.yaml`：左右臂均采用 KDL 运动学插件。
+- `joint_limits.yaml`：规划速度/加速度限制。
+- `moveit_controllers.yaml`：MoveItSimpleControllerManager 到 action server 的映射。
+- demo 显式启用的规划管线是 `ompl`。读取 Pilz 笛卡尔限位文件不等于启用了 Pilz 规划管线。
+
+MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库负责电机协议。若要增加在线遥操作，可在控制器话题/action 接口接入；若要做完整力矩或阻抗控制，需要同时设计控制器、接口切换和底层增益策略。
+
+## 当前代码需要注意的实际问题
+
+1. **MoveIt 夹爪 action 不匹配。** 两个版本的 `moveit_controllers.yaml` 指向 `GripperCommand` / `gripper_cmd`，但 demo 实际读取的 bringup YAML 将夹爪加载为 `JointTrajectoryController`，提供的是 `FollowJointTrajectory` / `follow_joint_trajectory`。直接发送夹爪轨迹与 MoveIt 夹爪执行不是同一条接口。应统一两侧接口后再验证 MoveIt 夹爪执行。
+2. **真机启动自动回零。** `return_to_zero()` 先下发一次全零目标，再读取当前位置，之后执行约 2 秒线性插值。它没有等待已到位的反馈判据；日志 `Reached zero position` 不能证明真实到位。回零循环内夹爪又使用头文件固定增益。
+3. **模型版本不等于电机型号切换。** launch 支持 v1/v2，URDF 也传递 `arm_type`，但当前硬件 `parse_config()` 不读取该参数，始终使用头文件固定的电机型号与 CAN ID；实际硬件需单独核对。
+4. **故障处理有限。** `read()` / `write()` 正常路径直接返回 OK，没有在此插件中检查通信新鲜度、电机错误码或总线健康状态；命令切换逻辑、NaN/Inf 与具体限位处理也未在该类中实现。不能据此认定系统具有完整故障保护。本次 controller_manager 日志还显示命令限位强制执行关闭，URDF 命令限位在这一层被忽略；这与 MoveIt 自身的规划限位是不同层次。
+5. **命名空间支持不一致。** 普通 bringup 使用 `arm_prefix` 设置节点命名空间，默认 YAML 用 `/**/` 匹配；它不会改 URDF 的左右关节名或 TF frame ID。MoveIt demo 虽声明 `arm_prefix`，节点和 spawner 仍使用根命名空间。
+6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 `move_group.launch.py` 默认 `v20`，却拼接 `config/v20/`，与仓库的 `config/openarm_v2.0/` 不一致；建议从已验证的 demo 入口理解系统。
+
+上述为源码审阅结论，安装工作没有自动改动这些控制行为。实测结果与环境使用方式见同目录 `ROS2_SETUP.zh-CN.md`。
