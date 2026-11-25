@@ -1,0 +1,31 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+nodes:
+  - id: scripted
+    path: openarm-scripted-target
+    inputs:
+      tick: {source: ros2-bridge/tick, queue_size: 1}
+      position: {source: ros2-bridge/position, queue_size: 1}
+    outputs: [status, pose_right, pose_left]
+
+  - id: ik
+    path: dora-openarm-ik
+    args: >-
+      --mode bimanual --tick-hz 500 --max-iters 1 --damping 0.1
+      --posture-cost 0 --lm-damping 0.01 --limit-velocity
+    inputs:
+      position: {source: ros2-bridge/position, queue_size: 1}
+      target_right: {source: scripted/pose_right, queue_size: 1}
+      target_left: {source: scripted/pose_left, queue_size: 1}
+    outputs: [position_right, position_left, status]
+
+  - id: ros2-bridge
+    path: openarm-ros2-bridge
+    inputs:
+      tick: {source: dora/timer/millis/2, queue_size: 1}
+      source_status: scripted/status
+      ik_status: ik/status
+      position_right: {source: ik/position_right, queue_size: 1}
+      position_left: {source: ik/position_left, queue_size: 1}
+    outputs: [position, tick]

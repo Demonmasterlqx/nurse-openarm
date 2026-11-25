@@ -1,0 +1,5 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+view: none
+session:
+  mode: immersive-vr
