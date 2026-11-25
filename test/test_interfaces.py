@@ -155,6 +155,11 @@ def test_control_joints_follow_model_names_and_enabled_components():
                             if spec[component]['enabled'] for name, cfg in joints.items()}
         actual_indices = {joint.get('name'): int(joint.find("param[@name='idx']").text)
                           for joint in robot.findall('ros2_control/joint')}
+        for joint in robot.findall('ros2_control/joint'):
+            interfaces = ['position', 'velocity', 'effort']
+            if joint.get('name').startswith('drive_'):
+                interfaces += ['kp', 'kd']
+            assert [i.get('name') for i in joint.findall('command_interface')] == interfaces
         assert actual_indices == expected_indices
         assert list(actual_indices.values()) == sorted(
             expected_indices.values())

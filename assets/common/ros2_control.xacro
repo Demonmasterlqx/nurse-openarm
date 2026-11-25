@@ -39,7 +39,7 @@ limitations under the License.
     <xacro:if value="${index &lt; len(joint_names)}">
       <joint name="${joint_names[index]}">
         <param name="idx">${joint_indices[index]}</param>
-        <xacro:openarm_control_interfaces kind="command_interface" names="${command_interfaces}" />
+        <xacro:openarm_control_interfaces kind="command_interface" names="${command_interfaces[index]}" />
         <xacro:openarm_control_interfaces kind="state_interface" names="${state_interfaces}" />
       </joint>
       <xacro:openarm_control_joints joint_names="${joint_names}" joint_indices="${joint_indices}" command_interfaces="${command_interfaces}"
@@ -95,6 +95,10 @@ limitations under the License.
         message="${'System `%s` contains duplicate idx values.' % system_name}" />
       <xacro:property name="ordered_bindings" value="${python.sorted([(selection[name][joint]['idx'], name, joint) for name, joint in bindings])}" lazy_eval="false" />
       <xacro:property name="joint_names" value="${[component_descriptions[name]['joint_name_map'][joint] for idx, name, joint in ordered_bindings]}" lazy_eval="false" />
+      <!-- OpenArmHW shares a system with its gripper. Only the arm motors accept MIT gains.
+           An explicit system interface list still takes precedence. -->
+      <xacro:property name="mit_gains" value="${control.get('hardware_plugin') == 'openarm_hardware/OpenArmHW' and 'command_interfaces' not in control}" />
+      <xacro:property name="joint_commands" value="${[command_interfaces + (['kp', 'kd'] if mit_gains and component_descriptions[name]['component_type'] == 'arm' else []) for idx, name, joint in ordered_bindings]}" lazy_eval="false" />
       <xacro:property name="joint_indices" value="${[idx for idx, name, joint in ordered_bindings]}" lazy_eval="false" />
       <xacro:openarm_require condition="${len(python.set(joint_names)) == len(joint_names) and python.all(name not in claimed_joints for name in joint_names)}"
         message="${'System `%s` contains a duplicate joint assignment.' % system_name}" />
@@ -128,7 +132,7 @@ limitations under the License.
             <plugin>${plugin}</plugin>
             <xacro:openarm_control_parameters values="${parameters}" />
           </hardware>
-          <xacro:openarm_control_joints joint_names="${joint_names}" joint_indices="${joint_indices}" command_interfaces="${command_interfaces}" state_interfaces="${state_interfaces}" />
+          <xacro:openarm_control_joints joint_names="${joint_names}" joint_indices="${joint_indices}" command_interfaces="${joint_commands}" state_interfaces="${state_interfaces}" />
         </ros2_control>
       </xacro:if>
       <xacro:openarm_ros2_control robot_preset="${robot_preset}" component_descriptions="${component_descriptions}"
