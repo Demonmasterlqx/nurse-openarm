@@ -3,7 +3,7 @@
 
 /**/controller_manager:
   ros__parameters:
-    update_rate: 100  # Dual KDL chains on the non-RT bringup host.
+    update_rate: 1000
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster
     left_mit_controller:
