@@ -1,0 +1,290 @@
+// Copyright 2026 linge
+// SPDX-License-Identifier: Apache-2.0
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "control_msgs/msg/dynamic_joint_state.hpp"
+#include "controller/dynamics.hpp"
+#include "controller_interface/chainable_controller_interface.hpp"
+#include "feedforward.hpp"
+#include "openarm_mit_controller/mit_controller_parameters.hpp"
+#include "pluginlib/class_list_macros.hpp"
+#include "rcpputils/filesystem_helper.hpp"
+#include "rcpputils/scope_exit.hpp"
+#include "realtime_tools/realtime_publisher.hpp"
+#include "realtime_tools/realtime_thread_safe_box.hpp"
+#include "trajectory_msgs/msg/joint_trajectory_point.hpp"
+
+namespace openarm_mit_controller {
+namespace {
+using controller_interface::CallbackReturn;
+using controller_interface::InterfaceConfiguration;
+using controller_interface::return_type;
+using Point = trajectory_msgs::msg::JointTrajectoryPoint;
+using State = control_msgs::msg::DynamicJointState;
+using LifecycleState = rclcpp_lifecycle::State;
+using Handle = hardware_interface::CommandInterface;
+constexpr size_t kJoints = 7;
+using JointValues = std::array<double, kJoints>;
+
+struct Reference {
+  double position, velocity, acceleration;
+};
+using References = std::array<Reference, kJoints>;
+using ReferenceBox = realtime_tools::RealtimeThreadSafeBox<References>;
+
+InterfaceConfiguration JointInterfaces(
+    const std::vector<std::string>& joints,
+    std::initializer_list<const char*> interfaces) {
+  InterfaceConfiguration config{
+      controller_interface::interface_configuration_type::INDIVIDUAL, {}};
+  for (const auto& joint : joints) {
+    for (const auto* interface : interfaces)
+      config.names.push_back(joint + "/" + interface);
+  }
+  return config;
+}
+
+bool ValidField(const std::vector<double>& values, bool optional) {
+  return (optional && values.empty()) ||
+         (values.size() == kJoints &&
+          std::all_of(values.begin(), values.end(),
+                      [](double v) { return std::isfinite(v); }));
+}
+}  // namespace
+
+class MitController
+    : public controller_interface::ChainableControllerInterface {
+ public:
+  CallbackReturn on_init() override;
+  CallbackReturn on_configure(const LifecycleState&) override;
+  CallbackReturn on_activate(const LifecycleState&) override;
+  CallbackReturn on_deactivate(const LifecycleState&) override;
+  InterfaceConfiguration command_interface_configuration() const override {
+    return commands_;
+  }
+  InterfaceConfiguration state_interface_configuration() const override {
+    return states_;
+  }
+
+ private:
+  std::vector<Handle::SharedPtr> on_export_reference_interfaces_list() override;
+  return_type update_reference_from_subscribers(
+      const rclcpp::Time&, const rclcpp::Duration&) override;
+  return_type update_and_write_commands(const rclcpp::Time&,
+                                        const rclcpp::Duration&) override;
+  bool SetReferences(const References& references);
+  bool ConfigureDynamics();
+
+  std::shared_ptr<ParamListener> param_listener_;
+  Params params_;
+  InterfaceConfiguration commands_, states_;
+  std::unique_ptr<Dynamics> dynamics_;
+  JointValues position_, velocity_, gravity_, coriolis_, inertia_;
+  std::shared_ptr<ReferenceBox> input_;
+  rclcpp::Subscription<Point>::SharedPtr subscription_;
+  std::unique_ptr<realtime_tools::RealtimePublisher<State>> publisher_;
+  State state_;
+};
+
+CallbackReturn MitController::on_init() {
+  param_listener_ = std::make_shared<ParamListener>(get_node());
+  return CallbackReturn::SUCCESS;
+}
+
+bool MitController::ConfigureDynamics() {
+  const auto& urdf = get_robot_description();
+  KDL::Tree tree;
+  KDL::Chain chain;
+  const auto logger = get_node()->get_logger();
+  if (!kdl_parser::treeFromString(urdf, tree) ||
+      !tree.getChain(params_.root_link, params_.tip_link, chain)) {
+    RCLCPP_ERROR(logger, "Cannot build KDL chain %s -> %s",
+                 params_.root_link.c_str(), params_.tip_link.c_str());
+    return false;
+  }
+  RCLCPP_INFO(logger, "KDL chain %s -> %s: %u joints",
+              params_.root_link.c_str(), params_.tip_link.c_str(),
+              chain.getNrOfJoints());
+  if (chain.getNrOfJoints() != params_.joints.size()) {
+    RCLCPP_ERROR(logger, "Expected %zu joints", params_.joints.size());
+    return false;
+  }
+  size_t index = 0;
+  for (const auto& segment : chain.segments) {
+    const auto& joint = segment.getJoint();
+    if (joint.getType() == KDL::Joint::Fixed) continue;
+    const auto& configured_joint = params_.joints[index++];
+    if (joint.getName() != configured_joint) {
+      RCLCPP_ERROR(logger, "KDL joint %s differs from configured joint %s",
+                   joint.getName().c_str(), configured_joint.c_str());
+      return false;
+    }
+  }
+
+  const auto dir = rcpputils::fs::create_temp_directory(get_node()->get_name());
+  RCPPUTILS_SCOPE_EXIT(rcpputils::fs::remove_all(dir));
+  const auto path = (dir / "robot.urdf").string();
+  std::ofstream file(path);
+  file << urdf;
+  file.close();
+  if (!file) {
+    RCLCPP_ERROR(logger, "Cannot write robot description to %s", path.c_str());
+    return false;
+  }
+  dynamics_ = std::make_unique<Dynamics>(
+      path, params_.root_link, std::vector<std::string>{params_.tip_link});
+  return dynamics_->Init();
+}
+
+CallbackReturn MitController::on_configure(const LifecycleState&) {
+  params_ = param_listener_->get_params();
+  if (!ConfigureDynamics()) return CallbackReturn::ERROR;
+  commands_ = JointInterfaces(params_.joints,
+                              {"position", "velocity", "effort", "kp", "kd"});
+  states_ = JointInterfaces(params_.joints, {"position", "velocity"});
+
+  state_.joint_names = params_.joints;
+  state_.interface_values.resize(kJoints);
+  for (auto& joint : state_.interface_values) {
+    joint.interface_names = {"reference/position",
+                             "reference/velocity",
+                             "reference/acceleration",
+                             "feedback/position",
+                             "feedback/velocity",
+                             "effort",
+                             "kp",
+                             "kd"};
+    joint.values.resize(joint.interface_names.size());
+  }
+  publisher_ = std::make_unique<realtime_tools::RealtimePublisher<State>>(
+      get_node()->create_publisher<State>("~/controller_state",
+                                          rclcpp::SystemDefaultsQoS()));
+  publisher_->msg_ = state_;
+  return CallbackReturn::SUCCESS;
+}
+
+std::vector<Handle::SharedPtr>
+MitController::on_export_reference_interfaces_list() {
+  std::vector<Handle::SharedPtr> handles;
+  for (const auto& joint : params_.joints) {
+    const auto prefix = get_node()->get_name() + std::string("/") + joint;
+    for (const auto* name : {"position", "velocity", "acceleration"}) {
+      handles.push_back(std::make_shared<Handle>(prefix, name));
+    }
+  }
+  return handles;
+}
+
+bool MitController::SetReferences(const References& references) {
+  for (size_t i = 0; i < kJoints; ++i) {
+    const auto* handle = &ordered_exported_reference_interfaces_[3 * i];
+    const auto& ref = references[i];
+    if (!handle[0]->set_value(ref.position) ||
+        !handle[1]->set_value(ref.velocity) ||
+        !handle[2]->set_value(ref.acceleration))
+      return false;
+  }
+  return true;
+}
+
+CallbackReturn MitController::on_activate(const LifecycleState&) {
+  References hold{};
+  for (size_t i = 0; i < kJoints; ++i) {
+    const auto position = state_interfaces_[2 * i].get_optional();
+    if (!position) return CallbackReturn::ERROR;
+    hold[i].position = *position;
+  }
+  if (!SetReferences(hold)) return CallbackReturn::ERROR;
+  if (!is_in_chained_mode()) {
+    input_ = std::make_shared<ReferenceBox>(hold);
+    subscription_ = get_node()->create_subscription<Point>(
+        "~/reference", 1,
+        [input = input_,
+         logger = get_node()->get_logger()](const Point& point) {
+          if (!ValidField(point.positions, false) ||
+              !ValidField(point.velocities, true) ||
+              !ValidField(point.accelerations, true)) {
+            RCLCPP_WARN(logger,
+                        "Expected seven finite positions and zero or seven "
+                        "finite derivatives");
+            return;
+          }
+          References references{};
+          for (size_t i = 0; i < kJoints; ++i) {
+            references[i].position = point.positions[i];
+            if (!point.velocities.empty())
+              references[i].velocity = point.velocities[i];
+            if (!point.accelerations.empty())
+              references[i].acceleration = point.accelerations[i];
+          }
+          input->set(references);
+        });
+  }
+  return CallbackReturn::SUCCESS;
+}
+
+CallbackReturn MitController::on_deactivate(const LifecycleState&) {
+  subscription_.reset();
+  input_.reset();
+  return CallbackReturn::SUCCESS;
+}
+
+return_type MitController::update_reference_from_subscribers(
+    const rclcpp::Time&, const rclcpp::Duration&) {
+  auto latest = input_->try_get();
+  if (latest && !SetReferences(*latest)) return return_type::ERROR;
+  return return_type::OK;
+}
+
+return_type MitController::update_and_write_commands(const rclcpp::Time& time,
+                                                     const rclcpp::Duration&) {
+  if (param_listener_->is_old(params_)) params_ = param_listener_->get_params();
+  for (size_t i = 0; i < kJoints; ++i) {
+    const auto position = state_interfaces_[2 * i].get_optional();
+    const auto velocity = state_interfaces_[2 * i + 1].get_optional();
+    if (!position || !velocity) return return_type::ERROR;
+    position_[i] = *position;
+    velocity_[i] = *velocity;
+  }
+  dynamics_->GetGravity(position_.data(), gravity_.data());
+  dynamics_->GetCoriolis(position_.data(), velocity_.data(), coriolis_.data());
+  dynamics_->GetMassMatrixDiagonal(position_.data(), inertia_.data());
+  for (size_t i = 0; i < kJoints; ++i) {
+    const auto* ref = &ordered_exported_reference_interfaces_[3 * i];
+    const auto qd = ref[0]->get_optional();
+    const auto vd = ref[1]->get_optional();
+    const auto ad = ref[2]->get_optional();
+    if (!qd || !vd || !ad) return return_type::ERROR;
+    const auto& f = params_.friction;
+    const double friction =
+        Friction(velocity_[i], f.fc[i], f.k[i], f.fv[i], f.fo[i]);
+    const double effort = Feedforward(params_.gravity_scale * gravity_[i],
+                                      params_.coriolis_scale * coriolis_[i],
+                                      params_.friction_scale * friction,
+                                      params_.inertia_scale * inertia_[i] * *ad,
+                                      params_.max_feedforward_effort[i]);
+    const double kp = params_.stiffness[i], kd = params_.damping[i];
+    auto* command = &command_interfaces_[5 * i];
+    if (!command[0].set_value(*qd) || !command[1].set_value(*vd) ||
+        !command[2].set_value(effort) || !command[3].set_value(kp) ||
+        !command[4].set_value(kd))
+      return return_type::ERROR;
+    state_.interface_values[i].values = {
+        *qd, *vd, *ad, position_[i], velocity_[i], effort, kp, kd};
+  }
+  state_.header.stamp = time;
+  publisher_->try_publish(state_);
+  return return_type::OK;
+}
+}  // namespace openarm_mit_controller
+
+PLUGINLIB_EXPORT_CLASS(openarm_mit_controller::MitController,
+                       controller_interface::ChainableControllerInterface)

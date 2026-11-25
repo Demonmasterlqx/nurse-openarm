@@ -1,0 +1,8 @@
+<!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
+<library path="openarm_mit_controller">
+  <class name="openarm_mit_controller/MitController"
+         type="openarm_mit_controller::MitController"
+         base_class_type="controller_interface::ChainableControllerInterface">
+    <description>Seven-axis MIT impedance with model-based feedforward.</description>
+  </class>
+</library>

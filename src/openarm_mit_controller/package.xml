@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
+<package format="3">
+  <name>openarm_mit_controller</name>
+  <version>0.1.0</version>
+  <description>Chainable seven-axis MIT impedance and feedforward controller for OpenArm.</description>
+  <maintainer email="minipc@linge-umi-nux-14.localdomain">linge</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>controller_interface</depend>
+  <depend>control_msgs</depend>
+  <depend>eigen</depend>
+  <depend>generate_parameter_library</depend>
+  <depend>hardware_interface</depend>
+  <depend>kdl_parser</depend>
+  <depend>liborocos-kdl-dev</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rcpputils</depend>
+  <depend>realtime_tools</depend>
+  <depend>trajectory_msgs</depend>
+  <depend>urdfdom</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>controller_manager</exec_depend>
+  <exec_depend>joint_state_broadcaster</exec_depend>
+  <exec_depend>joint_trajectory_controller</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>openarm_description</exec_depend>
+  <exec_depend>openarm_hardware</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>builtin_interfaces</test_depend>
+  <test_depend>ros2controlcli</test_depend>
+  <test_depend>ros2param</test_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>controller_manager_msgs</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>ros2_control_test_assets</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>
