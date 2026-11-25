@@ -1,0 +1,33 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openarm-webxr-teleop"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "dora-rs==0.5.0", "dora-rs-cli==0.5.0", "dora-openarm-kinematics==0.2.4",
+  "dora-openarm-webxr==0.6.1", "openarm-control==0.6.0", "openarm-mujoco==2.0.1",
+  "mink==1.2.0", "mujoco==3.8.1", "numpy==1.26.4", "pyarrow==22.0.0",
+  "scipy==1.15.3",
+]
+
+[project.scripts]
+openarm-ros2-bridge = "openarm_webxr_teleop.ros2_bridge:main"
+openarm-scripted-target = "openarm_webxr_teleop.scripted_target:main"
+
+[dependency-groups]
+dev = ["pytest==8.4.2", "ruff==0.14.11"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+[tool.uv.sources]
+dora-openarm-webxr = { path = "third_party/dora-openarm-webxr", editable = true }
+
+[tool.setuptools.packages.find]
+where = ["src"]

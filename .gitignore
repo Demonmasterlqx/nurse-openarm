@@ -4,3 +4,6 @@
 /setup_logs/
 __pycache__/
 /processing/
+/teleop/.venv/
+/teleop/tls/
+/teleop/src/*.egg-info/
