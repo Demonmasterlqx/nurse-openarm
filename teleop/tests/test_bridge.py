@@ -12,12 +12,14 @@ from openarm_webxr_teleop.mapping import Gripper
 from openarm_webxr_teleop.ros2_bridge import Bridge
 
 
-def test_gate_target_ticks_on_measured_seed(monkeypatch):
+def test_seed_ik_once_before_releasing_target_ticks(monkeypatch):
     ticks = {"type": "INPUT", "id": "tick", "value": pa.array([])}
     ready = {"type": "INPUT", "id": "ik_status", "value": pa.array(["ready"])}
     feedback = np.arange(16).reshape(2, 8)
-    bridge = SimpleNamespace(measured=None, previous={}, hold_paused_arms=Mock())
-    samples = iter([None, None, feedback, feedback, feedback])
+    bridge = Mock(measured=None, previous={})
+    bridge.command.side_effect = bridge.previous.__setitem__
+    result = pa.array([0.0] * 8)
+    samples = iter([feedback, feedback, None, feedback, feedback + 1, feedback + 2])
     monkeypatch.setattr(
         "rclpy.spin_once",
         lambda node, timeout_sec: setattr(node, "measured", next(samples)),
@@ -35,10 +37,13 @@ def test_gate_target_ticks_on_measured_seed(monkeypatch):
             ticks,
             ticks,
             ticks,
+            {"type": "INPUT", "id": "position_right", "value": result},
+            ticks,
             {"type": "STOP"},
         ]
     )
     Bridge.run(bridge, flow, lambda: False)
+    bridge.command.assert_called_once_with("right", result)
     outputs = [args.args for args in flow.send_output.call_args_list]
     assert [name for name, value in outputs] == ["position", "tick", "tick"]
     np.testing.assert_array_equal(outputs[0][1], feedback.ravel())

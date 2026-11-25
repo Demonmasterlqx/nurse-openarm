@@ -36,14 +36,6 @@ class Bridge(Node):
         self.open_angle = self.declare_parameter(
             "ik_open_angle", np.pi / 4, ParameterDescriptor(read_only=True)
         ).value
-        if self.limits.shape != (7,) or not np.all(
-            np.isfinite(self.limits) & (self.limits > 0)
-        ):
-            raise ValueError(
-                "velocity_limits must contain seven positive finite rad/s values"
-            )
-        if not np.isfinite(self.open_angle) or self.open_angle <= 0:
-            raise ValueError("ik_open_angle must be positive and finite")
         self.grippers = {}
         self.measured = None
         self.previous = {}
@@ -145,17 +137,14 @@ class Bridge(Node):
                 break
             elif name == "tick":
                 rclpy.spin_once(self, timeout_sec=0)
-                if waiting or self.measured is None:
-                    continue
-                self.hold_paused_arms()
-                # Keep the initial position in IK's queue until it has solved once.
-                if not seeded or self.previous:
+                if seeded:
+                    self.hold_paused_arms()
+                    flow.send_output("tick", event["value"])
+                elif not waiting and self.measured is not None:
                     flow.send_output(
                         "position", pa.array(self.measured.ravel(), type=pa.float32())
                     )
-                if seeded:
-                    flow.send_output("tick", event["value"])
-                seeded = True
+                    seeded = True
             elif name.startswith("position_") and seeded:
                 self.command(name.removeprefix("position_"), event["value"])
 
