@@ -123,3 +123,9 @@ ros2 control list_controllers --chained-interfaces
 停用一侧 JTC 后，激活的 MIT 控制器通过该侧 `~/reference` 接收七轴 `JointTrajectoryPoint`。MIT 入口控制频率为 1 kHz，重力和摩擦补偿开启。假硬件已覆盖 v1、v2 的轨迹、直接话题与在线增益切换。公式、限幅、末端参数与调试命令见 [MIT 控制器说明](../src/openarm_mit_controller/README.md)。
 
 `openarm_mit_bringup/openarm_mit_moveit.launch.py` 在同一条控制链上启动 `move_group`，默认开启 RViz。v1、v2 各自的双臂 preset 生成一份 URDF，规划与控制共用该模型。MoveIt 复用上游对应版本的 SRDF、运动学和限位，以 OMPL 规划。左右臂轨迹经 JTC 插值后进入 MIT，左右夹爪轨迹由各自的 JTC 直接执行。该入口已将夹爪 action 映射修正为 `/{left,right}_gripper_controller/follow_joint_trajectory`，类型为 `FollowJointTrajectory`。完整参数和验证命令见[双臂启动包说明](../src/openarm_mit_bringup/README.md)。
+
+## Quest 2 双臂遥操作
+
+`teleop/` 中的 dora dataflow 通过 WebRTC 接收手柄目标，在 MJCF 的 `arm_origin` 坐标系用 mink 求解带速度限制的双臂 IK。桥接从 `/joint_states` 读回两臂的实测关节和夹爪开度，先同步 IK，再开放手柄或脚本的 500 Hz 目标 tick。它向两个 MIT 的 `~/reference` 发布逐关节限幅的位置与速度，向两个夹爪 forward 控制器发布按当前 URDF 行程换算的位置。ROS 控制循环保持 1 kHz。
+
+默认轨迹模式继续使用四个 JTC。遥操作期间，一次 STRICT 服务请求停用四个 JTC 并激活两个夹爪 forward 控制器，MIT 转为独立模式。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。当前 v2 MJCF 的左右肩座相对 URDF 各向外偏 1 mm，完整坐标约定、两版夹爪单位和测试命令见[遥操作说明](../teleop/README.md)。
