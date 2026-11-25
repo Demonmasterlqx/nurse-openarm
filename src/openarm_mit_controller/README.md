@@ -13,7 +13,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
   arm_type:=v2.0 use_fake_hardware:=true
 ```
 
-默认使用假硬件，RViz 默认关闭，可传 `rviz:=true`。`arm_type:=v1.0` 使用 parallel_link 夹爪对应的链末端。入口也接受 bringup 的 `left_can_interface`、`right_can_interface` 和 `can_fd` 参数。
+默认使用假硬件，RViz 默认关闭，可传 `rviz:=true`。`arm_type:=v1.0` 使用 parallel_link 夹爪对应的链末端。入口也接受 bringup 的 `left_can_interface`、`right_can_interface` 和 `can_fd` 参数。需要 MoveIt 规划与执行时，使用同包的 `openarm_mit_moveit.launch.py`。启动参数、夹爪 action 映射和测试命令见[双臂启动包说明](../openarm_mit_bringup/README.md)。
 
 链式模式下，MoveIt 或其他客户端向 `/{left,right}_joint_trajectory_controller/follow_joint_trajectory` 发送七轴轨迹。标准 JTC 根据时间戳做样条插值，使用物理关节名读取反馈，并把插值结果写入同侧 MIT 控制器的 21 个 reference 接口。MIT 控制器据此写入 35 个硬件命令接口。可用 `ros2 control list_controllers --chained-interfaces` 检查连接。
 
@@ -71,7 +71,7 @@ ros2 topic echo /left_mit_controller/controller_state --once
 
 ## 实时性与验证范围
 
-管理器设为 100 Hz。两条链每周期都计算重力、科氏和质量矩阵对角项，已有 bringup 的 750 Hz 配置在本机非实时调度下出现过超期。控制器预分配关节缓冲和调试消息，teleop `Dynamics` 内部仍会构造 `KDL::JntArray` 和惯量矩阵。参数监听器使用互斥锁，在线参数变更时会复制参数数组。100 Hz 是配置目标，硬实时截止时间尚未验证。
+双臂启动包将管理器设为 1 kHz。两条链每周期都计算重力、科氏和质量矩阵对角项。控制器预分配关节缓冲和调试消息，teleop `Dynamics` 内部仍会构造 `KDL::JntArray` 和惯量矩阵。参数监听器使用互斥锁，在线参数变更时会复制参数数组。本机非实时内核在假硬件验证期间记录了超期警告，1 ms 周期是配置目标。
 
 动力学使用指定根到末端的刚体链。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
 
