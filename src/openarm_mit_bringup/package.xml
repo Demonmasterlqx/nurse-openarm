@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
+<package format="3">
+  <name>openarm_mit_bringup</name>
+  <version>0.1.0</version>
+  <description>Bringup for the OpenArm bimanual MIT controller chain.</description>
+  <maintainer email="minipc@linge-umi-nux-14.localdomain">linge</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>controller_manager</exec_depend>
+  <exec_depend>joint_state_broadcaster</exec_depend>
+  <exec_depend>joint_trajectory_controller</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>ros2launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>openarm_description</exec_depend>
+  <exec_depend>openarm_mit_controller</exec_depend>
+  <exec_depend>openarm_hardware</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <test_depend>action_msgs</test_depend>
+  <test_depend>builtin_interfaces</test_depend>
+  <test_depend>control_msgs</test_depend>
+  <test_depend>controller_manager_msgs</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>ros2controlcli</test_depend>
+  <test_depend>ros2param</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>trajectory_msgs</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

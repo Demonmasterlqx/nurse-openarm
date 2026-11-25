@@ -20,7 +20,7 @@ ARM_PRESETS = {
 
 def launch_nodes(context):
     description = get_package_share_path("openarm_description")
-    config = get_package_share_path("openarm_mit_controller") / "config"
+    config = get_package_share_path("openarm_mit_bringup") / "config"
     preset = ARM_PRESETS[LaunchConfiguration("arm_type").perform(context)]
     mappings = {name: LaunchConfiguration(name).perform(context) for name in
                 ("use_fake_hardware", "left_can_interface", "right_can_interface", "can_fd")}

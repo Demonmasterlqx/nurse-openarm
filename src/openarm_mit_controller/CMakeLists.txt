@@ -36,7 +36,6 @@ target_link_libraries(${PROJECT_NAME} PRIVATE openarm_dynamics mit_controller_pa
   ${control_msgs_TARGETS} ${trajectory_msgs_TARGETS})
 pluginlib_export_plugin_description_file(controller_interface mit_controller.xml)
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
-install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)

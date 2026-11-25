@@ -159,7 +159,7 @@ def main():
     parser.add_argument('--domain', type=int, default=188)
     args = parser.parse_args()
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
-    launch = subprocess.Popen(['ros2', 'launch', 'openarm_mit_controller', 'openarm_mit.bimanual.launch.py',
+    launch = subprocess.Popen(['ros2', 'launch', 'openarm_mit_bringup', 'openarm_mit.bimanual.launch.py',
                                'use_fake_hardware:=true', 'arm_type:=' + args.arm_type], start_new_session=True)
     try:
         rclpy.init()

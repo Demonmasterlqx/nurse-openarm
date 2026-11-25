@@ -9,7 +9,7 @@
 ```bash
 cd /home/minipc/openarm
 source setup.bash
-ros2 launch openarm_mit_controller openarm_mit.bimanual.launch.py \
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
   arm_type:=v2.0 use_fake_hardware:=true
 ```
 
@@ -60,7 +60,7 @@ $$
 | `friction.fc`、`.k`、`.fv`、`.fo` | 库仑摩擦幅值、tanh 斜率、黏滞系数、常值偏置。默认取 teleop `config/follower.yaml` 的前七项。速度取测量值，静止时摩擦项为 `fo` |
 | `max_feedforward_effort` | 启动时配置的七个对称限幅，默认 `[10, 10, 4.5, 4.5, 1.5, 1.5, 1.5]` N·m。依次取 DM8009(P)、DM4340、DM4310 额定输出力矩（20、9、3 N·m）的 50%，为阻抗反馈留出余量。该限幅只作用于前馈分量 |
 
-双臂配置在 `config/openarm_bimanual_mit_controllers.yaml`。两侧共享的参数默认值集中在 `src/mit_controller_parameters.yaml`，每个实例可单独覆盖。参数库验证所有数组长度为七。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
+双臂配置在 `openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml`。两侧共享的参数默认值集中在 `src/mit_controller_parameters.yaml`，每个实例可单独覆盖。参数库验证所有数组长度为七。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
 
 可先在假硬件上关闭 `friction_scale`，在两个静止姿态比较 `effort`，单独观察重力项。以小幅轨迹检查 `reference/position` 和 `feedback/position`。在线修改增益时，可从状态消息读回七轴写入值：
 
@@ -78,5 +78,5 @@ ros2 topic echo /left_mit_controller/controller_state --once
 假硬件冒烟脚本自行启动和关闭节点，默认使用本地域 188。运行前加载工作区，在仓库根目录执行：
 
 ```bash
-/usr/bin/python3 -u src/openarm_mit_controller/test/smoke_fake_hardware.py
+/usr/bin/python3 -u src/openarm_mit_bringup/test/smoke_fake_hardware.py
 ```
