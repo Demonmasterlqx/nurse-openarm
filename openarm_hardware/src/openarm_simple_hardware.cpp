@@ -167,6 +167,8 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
   pos_commands_.resize(total_joints, 0.0);
   vel_commands_.resize(total_joints, 0.0);
   tau_commands_.resize(total_joints, 0.0);
+  kp_commands_ = kp_;
+  kd_commands_ = kd_;
   pos_states_.resize(total_joints, 0.0);
   vel_states_.resize(total_joints, 0.0);
   tau_states_.resize(total_joints, 0.0);
@@ -215,6 +217,12 @@ OpenArmHW::export_command_interfaces() {
         &vel_commands_[i]));
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
         joint_names_[i], hardware_interface::HW_IF_EFFORT, &tau_commands_[i]));
+    if (i < ARM_DOF) {
+      command_interfaces.emplace_back(joint_names_[i], HW_IF_KP,
+                                      &kp_commands_[i]);
+      command_interfaces.emplace_back(joint_names_[i], HW_IF_KD,
+                                      &kd_commands_[i]);
+    }
   }
 
   return command_interfaces;
@@ -287,8 +295,8 @@ hardware_interface::return_type OpenArmHW::write(
   // Control arm motors with MIT control
   std::vector<openarm::damiao_motor::MITParam> arm_params;
   for (size_t i = 0; i < ARM_DOF; ++i) {
-    arm_params.push_back(
-        {kp_[i], kd_[i], pos_commands_[i], vel_commands_[i], tau_commands_[i]});
+    arm_params.push_back({kp_commands_[i], kd_commands_[i], pos_commands_[i],
+                          vel_commands_[i], tau_commands_[i]});
   }
   openarm_->get_arm().mit_control_all(arm_params);
   // Control gripper if enabled

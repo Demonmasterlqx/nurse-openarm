@@ -77,6 +77,8 @@ class OpenArmHW : public hardware_interface::SystemInterface {
  private:
   // V10 default configuration
   static constexpr size_t ARM_DOF = 7;
+  static constexpr char HW_IF_KP[] = "kp";
+  static constexpr char HW_IF_KD[] = "kd";
   static constexpr bool ENABLE_GRIPPER = true;
 
   // Default motor configuration for V10
@@ -131,6 +133,8 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   std::vector<double> pos_commands_;
   std::vector<double> vel_commands_;
   std::vector<double> tau_commands_;
+  std::vector<double> kp_commands_;
+  std::vector<double> kd_commands_;
   std::vector<double> pos_states_;
   std::vector<double> vel_states_;
   std::vector<double> tau_states_;
