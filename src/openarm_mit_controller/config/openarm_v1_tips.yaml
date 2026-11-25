@@ -1,0 +1,9 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+/**/left_mit_controller:
+  ros__parameters:
+    tip_link: openarm_left_hand
+/**/right_mit_controller:
+  ros__parameters:
+    tip_link: openarm_right_hand
