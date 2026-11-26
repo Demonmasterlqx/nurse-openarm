@@ -1,0 +1,9 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+view: mono
+session:
+  mode: immersive-vr
+panel:
+  lock: room
+  distance: 1.3
+  width: 1.5
