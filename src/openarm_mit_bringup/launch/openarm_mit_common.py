@@ -34,6 +34,7 @@ def launch_description(nodes, rviz_default):
                 "right_can_interface",
                 "can_fd",
                 "feedback_timeout_ms",
+                "feedback_timeout_action",
             )
         }
         mappings.update(
@@ -54,6 +55,7 @@ def launch_description(nodes, rviz_default):
             DeclareLaunchArgument("left_can_interface", default_value="can_left"),
             DeclareLaunchArgument("can_fd", default_value="true"),
             DeclareLaunchArgument("feedback_timeout_ms", default_value="20"),
+            DeclareLaunchArgument("feedback_timeout_action", default_value="warn", choices=["warn", "stop"]),
             DeclareLaunchArgument("rviz", default_value=rviz_default),
             OpaqueFunction(function=setup),
         ]

@@ -28,8 +28,11 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `left_can_interface`、`right_can_interface` | `can_left`、`can_right` | 左右臂 CAN 接口名，由 `service/openarm-can-names` 按适配器序列号固定 |
 | `can_fd` | `true` | 传给描述包的 CAN FD 开关 |
 | `feedback_timeout_ms` | `20` | 硬件逐轴反馈超时时间（正整数，ms），检查包括夹爪 |
+| `feedback_timeout_action` | `warn` | 周期反馈超时时，`warn` 告警并继续用该轴最后一次反馈控制。`stop` 停用该侧整臂，电机失能后手臂会变软 |
 | `control_mode` | `impedance` | 两侧 MIT 的初始控制律，可选 `gravity` 进入拖动示教；两侧 JTC 均按常规激活 |
 | `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用对应版本的规划面板 |
+
+两种模式在激活时都要求七轴和夹爪各返回有效首帧。缺少实测位置就无法安全确定回零起点，硬件会取消激活。
 
 ## 轨迹从 MoveIt 到关节的路径
 
