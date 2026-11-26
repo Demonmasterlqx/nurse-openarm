@@ -74,6 +74,7 @@ _MAX_LINEAR_SPEED = 1.0
 _MAX_ANGULAR_SPEED = 6.0
 _POSE_TIMEOUT = 0.0
 _POSE_MODE = "neck"
+_END_EFFECTOR = "pinch_gripper"
 
 
 # Relative pose to robot workspace mapping.
@@ -107,6 +108,9 @@ _FRAME_OFFSET_CELL: np.ndarray = np.array([-0.085, 0, -0.14], dtype=np.float32)
 # This turn maps the aim frame onto the end effector one, which points the
 # gripper along its own -z and opens it across y.
 _CONTROLLER_TO_EE: Rotation = Rotation.from_euler("z", 90, degrees=True)
+# V1 opens across the same y axis, with the hand TCP along +z.
+_CONTROLLER_TO_HAND = _CONTROLLER_TO_EE * Rotation.from_euler("y", 180, degrees=True)
+
 
 # Eyes to the neck's rotation axis, in the headset's own frame: -Z is forward
 # and +Y is up here, so this reads as below and behind the face.
@@ -440,8 +444,10 @@ app = FastAPI()
 
 
 def _map_trigger_to_gripper(trigger: float, side: str) -> float:
-    """Map a trigger value (0.0–1.0) to a calibrated gripper angle in radians."""
+    """Map a trigger value (0.0–1.0) to the active finger joint in its model units."""
     trigger = float(np.clip(trigger, 0.0, 1.0))
+    if _END_EFFECTOR == "parallel_link":
+        return 0.044 * (1.0 - trigger)
     if side == "right":
         open_deg, closed_deg = -45.0, 10.0
     elif side == "left":
@@ -494,7 +500,8 @@ def _adjust_pose(pose, reference, smoother, smoother_time):
         position = (position - pivot).astype(np.float32)
 
     position = _ROBOT_ROTATION.apply(position) + _FRAME_OFFSET_CELL
-    rotation = _ROBOT_ROTATION * rotation * _CONTROLLER_TO_EE
+    tool = _CONTROLLER_TO_HAND if _END_EFFECTOR == "parallel_link" else _CONTROLLER_TO_EE
+    rotation = _ROBOT_ROTATION * rotation * tool
     quaternion = rotation.as_quat()
 
     adjusted_pose = np.array(
@@ -685,10 +692,10 @@ def _publish_poses(state):
             smoother.suspend(now)
             continue
         adjusted_pose = _adjust_pose(pose, reference, smoother, now)
-        gripper_angle = _map_trigger_to_gripper(trigger, side)
+        finger_position = _map_trigger_to_gripper(trigger, side)
         node.send_output(
             f"pose_{side}",
-            _build_pose_output(np.concatenate([adjusted_pose, [gripper_angle]])),
+            _build_pose_output(np.concatenate([adjusted_pose, [finger_position]])),
             metadata,
         )
 
@@ -1032,10 +1039,15 @@ def main():
         default=float(os.getenv("POSE_TIMEOUT", "0")),
         help="Pause hand pose output after this many seconds without a new frame; 0 disables it (default).",
     )
+    parser.add_argument(
+        "--end-effector", choices=("pinch_gripper", "parallel_link"), default="pinch_gripper",
+        help="Select the tool pointing axis and trigger-to-joint mapping.",
+    )
     video.add_arguments(parser)
 
-    global args
+    global args, _END_EFFECTOR
     args = parser.parse_args()
+    _END_EFFECTOR = args.end_effector
     if args.video_workers < 0:
         parser.error("--video-workers must be non-negative")
     for name in ("max_linear_speed", "max_angular_speed", "pose_timeout"):

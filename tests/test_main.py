@@ -222,6 +222,21 @@ def _hand_frame(sequence=1):
     }
 
 
+@pytest.mark.parametrize("trigger", [0.0, 0.5, 1.0])
+def test_parallel_link_aim_and_opening(node, monkeypatch, trigger):
+    monkeypatch.setattr(main, "_END_EFFECTOR", "parallel_link")
+    state = main._ConnectionState()
+    main._process_frame(dict(_hand_frame(), trigger_right=trigger, trigger_left=trigger), state)
+    main._publish_poses(state)
+    for side in ("right", "left"):
+        pose = node.value(f"pose_{side}")[0].as_py()["pose"]
+        rotation = main.Rotation.from_quat(pose[4:7] + [pose[3]])
+        # A neutral ray points forward in robot coordinates; both fingers open across y in the tool.
+        np.testing.assert_allclose(rotation.apply([0, 0, 1]), [1, 0, 0], atol=1e-6)
+        np.testing.assert_allclose(rotation.apply([0, 1, 0]), [0, 1, 0], atol=1e-6)
+        assert pose[7] == pytest.approx(0.044 * (1 - trigger))
+
+
 @pytest.mark.parametrize("missing", ["pose_right", "trigger_right", "pose_reference"])
 def test_invalid_target_suspends_and_recovers(node, monkeypatch, missing):
     clock = [1.0]
