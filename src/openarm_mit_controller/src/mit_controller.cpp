@@ -7,6 +7,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -66,7 +67,7 @@ class MitController
   CallbackReturn on_init() override;
   CallbackReturn on_configure(const LifecycleState&) override;
   CallbackReturn on_activate(const LifecycleState&) override;
-  CallbackReturn on_deactivate(const LifecycleState&) override;
+  CallbackReturn on_cleanup(const LifecycleState&) override;
   InterfaceConfiguration command_interface_configuration() const override {
     return commands_;
   }
@@ -91,7 +92,6 @@ class MitController
   std::shared_ptr<ReferenceBox> input_;
   rclcpp::Subscription<Point>::SharedPtr subscription_;
   std::unique_ptr<realtime_tools::RealtimePublisher<State>> publisher_;
-  State state_;
 };
 
 CallbackReturn MitController::on_init() {
@@ -151,9 +151,38 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
                               {"position", "velocity", "effort", "kp", "kd"});
   states_ = JointInterfaces(params_.joints, {"position", "velocity"});
 
-  state_.joint_names = params_.joints;
-  state_.interface_values.resize(kJoints);
-  for (auto& joint : state_.interface_values) {
+  input_ = std::make_shared<ReferenceBox>();
+  subscription_ = get_node()->create_subscription<Point>(
+      "~/reference", 1,
+      [input = input_,
+       logger = get_node()->get_logger()](const Point& point) {
+        if (!ValidField(point.positions, false) ||
+            !ValidField(point.velocities, true) ||
+            !ValidField(point.accelerations, true)) {
+          RCLCPP_WARN(logger,
+                      "Expected seven finite positions and zero or seven "
+                      "finite derivatives");
+          return;
+        }
+        References references{};
+        for (size_t i = 0; i < kJoints; ++i) {
+          references[i].position = point.positions[i];
+          if (!point.velocities.empty())
+            references[i].velocity = point.velocities[i];
+          if (!point.accelerations.empty())
+            references[i].acceleration = point.accelerations[i];
+        }
+        input->set(references);
+      });
+
+  publisher_ = std::make_unique<realtime_tools::RealtimePublisher<State>>(
+      get_node()->create_publisher<State>("~/controller_state",
+                                          rclcpp::SystemDefaultsQoS()));
+  std::lock_guard lock(publisher_->get_mutex());
+  auto& state = publisher_->msg_;
+  state.joint_names = params_.joints;
+  state.interface_values.resize(kJoints);
+  for (auto& joint : state.interface_values) {
     joint.interface_names = {"reference/position",
                              "reference/velocity",
                              "reference/acceleration",
@@ -164,10 +193,6 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
                              "kd"};
     joint.values.resize(joint.interface_names.size());
   }
-  publisher_ = std::make_unique<realtime_tools::RealtimePublisher<State>>(
-      get_node()->create_publisher<State>("~/controller_state",
-                                          rclcpp::SystemDefaultsQoS()));
-  publisher_->msg_ = state_;
   return CallbackReturn::SUCCESS;
 }
 
@@ -203,35 +228,11 @@ CallbackReturn MitController::on_activate(const LifecycleState&) {
     hold[i].position = *position;
   }
   if (!SetReferences(hold)) return CallbackReturn::ERROR;
-  if (!is_in_chained_mode()) {
-    input_ = std::make_shared<ReferenceBox>(hold);
-    subscription_ = get_node()->create_subscription<Point>(
-        "~/reference", 1,
-        [input = input_,
-         logger = get_node()->get_logger()](const Point& point) {
-          if (!ValidField(point.positions, false) ||
-              !ValidField(point.velocities, true) ||
-              !ValidField(point.accelerations, true)) {
-            RCLCPP_WARN(logger,
-                        "Expected seven finite positions and zero or seven "
-                        "finite derivatives");
-            return;
-          }
-          References references{};
-          for (size_t i = 0; i < kJoints; ++i) {
-            references[i].position = point.positions[i];
-            if (!point.velocities.empty())
-              references[i].velocity = point.velocities[i];
-            if (!point.accelerations.empty())
-              references[i].acceleration = point.accelerations[i];
-          }
-          input->set(references);
-        });
-  }
+  input_->set(hold);
   return CallbackReturn::SUCCESS;
 }
 
-CallbackReturn MitController::on_deactivate(const LifecycleState&) {
+CallbackReturn MitController::on_cleanup(const LifecycleState&) {
   subscription_.reset();
   input_.reset();
   return CallbackReturn::SUCCESS;
@@ -257,6 +258,10 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
   dynamics_->GetGravity(position_.data(), gravity_.data());
   dynamics_->GetCoriolis(position_.data(), velocity_.data(), coriolis_.data());
   dynamics_->GetMassMatrixDiagonal(position_.data(), inertia_.data());
+  const bool publish = publisher_->trylock();
+  auto unlock_on_error = rcpputils::make_scope_exit([&] {
+    if (publish) publisher_->unlock();
+  });
   for (size_t i = 0; i < kJoints; ++i) {
     const auto* ref = &ordered_exported_reference_interfaces_[3 * i];
     const auto qd = ref[0]->get_optional();
@@ -277,11 +282,23 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
         !command[2].set_value(effort) || !command[3].set_value(kp) ||
         !command[4].set_value(kd))
       return return_type::ERROR;
-    state_.interface_values[i].values = {
-        *qd, *vd, *ad, position_[i], velocity_[i], effort, kp, kd};
+    if (publish) {
+      auto& values = publisher_->msg_.interface_values[i].values;
+      values[0] = *qd;
+      values[1] = *vd;
+      values[2] = *ad;
+      values[3] = position_[i];
+      values[4] = velocity_[i];
+      values[5] = effort;
+      values[6] = kp;
+      values[7] = kd;
+    }
   }
-  state_.header.stamp = time;
-  publisher_->try_publish(state_);
+  if (publish) {
+    publisher_->msg_.header.stamp = time;
+    unlock_on_error.cancel();
+    publisher_->unlockAndPublish();
+  }
   return return_type::OK;
 }
 }  // namespace openarm_mit_controller

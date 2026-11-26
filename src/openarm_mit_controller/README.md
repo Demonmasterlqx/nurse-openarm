@@ -27,7 +27,7 @@ ros2 topic echo /left_mit_controller/controller_state --once
 ros2 control switch_controllers --strict --activate left_joint_trajectory_controller
 ```
 
-直接输入按 `joints` 顺序填写，`positions` 需要七个有限值，`velocities` 和 `accelerations` 各自可省略，省略的一组按零处理。每个点在下一次读到时立即生效，随后持续保持；`time_from_start` 不参与调度。MIT 控制器每次激活时从测量位置开始保持，速度、加速度参考清零。直接订阅只在非链式激活期间存在，每次激活都使用新的输入缓冲。
+直接输入按 `joints` 顺序填写，`positions` 需要七个有限值，`velocities` 和 `accelerations` 各自可省略，省略的一组按零处理。每个点在下一次读到时立即生效，随后持续保持；`time_from_start` 不参与调度。MIT 控制器每次激活时从测量位置开始保持，速度、加速度参考清零。`~/reference` 订阅和输入缓冲在配置时创建，停用期间保留。每次激活时控制器用上述保持参考覆盖缓冲中已有的输入。只有非链式模式会在更新时读取该缓冲。
 
 ## 控制律与接口
 
@@ -71,7 +71,9 @@ ros2 topic echo /left_mit_controller/controller_state --once
 
 ## 实时性与验证范围
 
-双臂启动包将管理器设为 1 kHz。两条链每周期都计算重力、科氏和质量矩阵对角项。控制器预分配关节缓冲和调试消息，teleop `Dynamics` 内部仍会构造 `KDL::JntArray` 和惯量矩阵。参数监听器使用互斥锁，在线参数变更时会复制参数数组。本机非实时内核在假硬件验证期间记录了超期警告，1 ms 周期是配置目标。
+双臂启动包将管理器设为 1 kHz。每侧的 `Dynamics::Init()` 为重力、科氏力和质量矩阵计算预分配 KDL 工作区。配置阶段确定状态消息中的关节名、接口名和数组长度。控制线程取得 `RealtimePublisher` 的锁后，直接填写数值和时间戳，发布线程负责复制消息并发送。
+
+在 v2 假硬件模型上，`test_realtime_allocations` 测得直接激活回调、1000 拍非链式更新和 1000 拍链式更新的调用线程堆分配均为 0。**在线改参会在控制线程采用新参数的那一拍分配堆内存**，因为 `get_params()` 会复制参数数组。参数未变更时只用 `is_old()` 在互斥锁下检查版本。整条控制链的超时次数见[实时内核实测表](../../docs/RT_KERNEL.zh-CN.md)。
 
 动力学使用指定根到末端的刚体链。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
 
