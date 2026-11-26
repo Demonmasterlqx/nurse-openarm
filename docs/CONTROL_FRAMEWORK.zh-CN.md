@@ -82,7 +82,7 @@ MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write
 - 关节 1、2：DM8009；3、4：DM4340；5、6、7：DM4310；夹爪：DM4310。
 - 关节发送 ID：`0x01…0x07`；接收 ID：`0x11…0x17`；夹爪：`0x08 / 0x18`。左右臂使用独立 CAN 接口，因此可使用相同 ID。
 - 默认 Kp：`[70, 70, 70, 60, 10, 10, 10]`；Kd：`[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]`。描述包会把 YAML 增益写入 URDF 硬件参数，再由 `parse_config()` 覆盖默认值。
-- 当前模型仓库的增益文件：`src/openarm_description/assets/arm/openarm_v2.0/config/control/control_gains.yaml`；v1 对应 `openarm_v1.0`。
+- 当前默认模型为 v1，增益文件为 `src/openarm_description/assets/arm/openarm_v1.0/config/control/control_gains.yaml`；v2 对应 `openarm_v2.0`。
 
 夹爪增益命令以 `kp_hand` 和 `kd_hand` 初始化，`write()` 读取命令值下发 MIT。夹爪转换：`pinch_gripper` 使用关节角与电机角直接对应；`parallel_link` 使用 `joint / 0.044 × (-1.0472)` 的近似映射。反馈中夹爪速度、力矩仍被写为零，不能视作真实测量。
 
@@ -105,7 +105,7 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 3. **模型版本不等于电机型号切换。** launch 支持 v1/v2，URDF 也传递 `arm_type`，但当前硬件 `parse_config()` 不读取该参数，始终使用头文件固定的电机型号与 CAN ID；实际硬件需单独核对。
 4. **故障处理有限。** `read()` / `write()` 正常路径直接返回 OK，没有在此插件中检查通信新鲜度、电机错误码或总线健康状态；命令切换逻辑、NaN/Inf 与具体限位处理也未在该类中实现。不能据此认定系统具有完整故障保护。本次 controller_manager 日志还显示命令限位强制执行关闭，URDF 命令限位在这一层被忽略；这与 MoveIt 自身的规划限位是不同层次。
 5. **命名空间支持不一致。** 普通 bringup 使用 `arm_prefix` 设置节点命名空间，默认 YAML 用 `/**/` 匹配；它不会改 URDF 的左右关节名或 TF frame ID。MoveIt demo 虽声明 `arm_prefix`，节点和 spawner 仍使用根命名空间。
-6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 `move_group.launch.py` 默认 `v20`，却拼接 `config/v20/`，与仓库的 `config/openarm_v2.0/` 不一致；建议从已验证的 demo 入口理解系统。
+6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 MoveIt 入口默认读取 `config/openarm_v1.0/`，传入 `arm_type:=v2.0` 可加载 v2 配置。
 
 上述为源码审阅结论，安装工作没有自动改动这些控制行为。实测结果与环境使用方式见同目录 `ROS2_SETUP.zh-CN.md`。
 
@@ -128,4 +128,4 @@ ros2 control list_controllers --chained-interfaces
 
 `teleop/` 中的 dora dataflow 通过 WebRTC 接收手柄目标，在 MJCF 的 `arm_origin` 坐标系用 mink 求解带速度限制的双臂 IK。桥接从 `/joint_states` 读回两臂的实测关节和夹爪开度，先同步 IK，再开放手柄或脚本的 500 Hz 目标 tick。它向两个 MIT 的 `~/reference` 发布逐关节限幅的位置与速度，向 `/{side}_gripper_controller/reference` 发布按当前 URDF 行程换算的 `Float64`。ROS 控制循环保持 1 kHz。
 
-默认轨迹模式使用两个手臂 JTC。遥操作接管时，一次 STRICT 请求停用两者，MIT 转为独立模式。夹爪保持 active，流式目标接管当前 action。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。当前 v2 MJCF 的左右肩座相对 URDF 各向外偏 1 mm，完整坐标约定、两版夹爪单位和测试命令见[遥操作说明](../teleop/README.md)。
+默认轨迹模式使用两个手臂 JTC。遥操作接管时，一次 STRICT 请求停用两者，MIT 转为独立模式。夹爪保持 active，流式目标接管当前 action。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。默认 v1 MJCF 的控制点对应 `hand`，完整坐标约定、两版夹爪单位和测试命令见[遥操作说明](../teleop/README.md)。

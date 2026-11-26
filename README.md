@@ -72,17 +72,17 @@ colcon test --base-paths src --packages-select openarm_mit_controller openarm_gr
 
 ```bash
 # 控制链：1 kHz controller_manager + 双臂 MIT + JTC + 夹爪
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v2.0 use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
 # 控制链 + MoveIt + RViz
-ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v2.0 use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
 # 切换模式
 ros2 run openarm_mit_bringup openarm_mode teleop
 ros2 run openarm_mit_bringup openarm_mode trajectory
 ```
 
-`arm_type` 可选 `v1.0` / `v2.0`。不带头显时可以跑脚本圆周数据流，验证遥操作全链路：`dora run teleop/dataflows/scripted_teleop.yaml --stop-after 28s`。Quest 2 实际操作步骤见 [teleop/README.md](teleop/README.md)。
+默认 `arm_type:=v1.0`。使用 `arm_type:=v2.0` 时，请选择同名带 `_v2.yaml` 后缀的遥操作数据流。不带头显时可以跑脚本圆周数据流，验证遥操作全链路：`dora run teleop/dataflows/scripted_teleop.yaml --stop-after 28s`。Quest 2 实际操作步骤见 [teleop/README.md](teleop/README.md)。
 
 ## 实时性
 

@@ -1,7 +1,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the scripted dataflow against an already active v2 fake bringup."""
+"""Run the scripted dataflow against an already active fake bringup."""
 
 import argparse
 import ast
@@ -30,14 +30,14 @@ def query(node, service, name):
     return future.result()
 
 
-def check(node, logfile):
+def check(node, logfile, arm_type):
     components = query(
         node, ListHardwareComponents, "list_hardware_components"
     ).component
     assert len(components) == 2 and all(
         c.plugin_name == "mock_components/GenericSystem" for c in components
     ), components
-    urdf = load_urdf()
+    urdf = load_urdf(arm_type)
     samples = []
 
     def sample(msg):
@@ -49,7 +49,10 @@ def check(node, logfile):
     node.create_subscription(
         JointState, "/joint_states", sample, qos_profile_sensor_data
     )
-    flow = Path(__file__).resolve().parents[1] / "dataflows/scripted_teleop.yaml"
+    flow_name = (
+        "scripted_teleop.yaml" if arm_type == "v1.0" else "scripted_teleop_v2.yaml"
+    )
+    flow = Path(__file__).resolve().parents[1] / "dataflows" / flow_name
     with logfile.open("w") as log:
         proc = subprocess.Popen(
             ["dora", "run", str(flow), "--stop-after", "28s"],
@@ -79,7 +82,7 @@ def check(node, logfile):
     window = [(t - start, q) for t, q in samples if 1 <= t - start < 1 + 2 * PERIOD]
     assert window and window[-1][0] - window[0][0] > 2 * PERIOD - 0.1
     for i, side in enumerate(SIDES):
-        arm = UrdfArm(urdf, side)
+        arm = UrdfArm(urdf, side, "hand" if arm_type == "v1.0" else "ee_base_link")
         errors, angles, positions, fingers = [], [], [], []
         for t, q in window:
             actual = arm.fk(q[i])
@@ -91,23 +94,28 @@ def check(node, logfile):
             )
             angles.append(np.rad2deg((rotations[0].inv() * rotations[1]).magnitude()))
             fingers.append(q[i][7])
+        unit = "m" if arm_type == "v1.0" else "rad"
         span = np.ptp(positions, axis=0) * 1000
         print(
-            f"{side} n={len(window)} XYZ span mm={span.round(3)}, error mm rms={np.sqrt(np.mean(np.square(errors))):.3f} p95={np.percentile(errors, 95):.3f} max={max(errors):.3f}; angle max deg={max(angles):.3f}; finger rad min/max={min(fingers):.4f}/{max(fingers):.4f}"
+            f"{side} n={len(window)} XYZ span mm={span.round(3)}, error mm rms={np.sqrt(np.mean(np.square(errors))):.3f} p95={np.percentile(errors, 95):.3f} max={max(errors):.3f}; angle max deg={max(angles):.3f}; finger {unit} min/max={min(fingers):.4f}/{max(fingers):.4f}"
         )
         assert min(span[:2]) > 10 and np.percentile(errors, 95) < 5
-        assert np.ptp(fingers) > 0.3 and np.max(np.abs(fingers)) <= 0.78541
+        assert max(angles) < 0.5
+        lower, upper = arm.limits[-1]
+        assert np.ptp(fingers) > (upper - lower) / 2
+        assert lower - 1e-6 <= min(fingers) <= max(fingers) <= upper + 1e-6
     print("Both MIT chains and trajectory controllers restored.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataflow_log", type=Path)
+    parser.add_argument("--arm-type", choices=["v1.0", "v2.0"], default="v1.0")
     args = parser.parse_args()
     rclpy.init()
     node = rclpy.create_node("verify_scripted_teleop")
     try:
-        check(node, args.dataflow_log)
+        check(node, args.dataflow_log, args.arm_type)
     finally:
         node.destroy_node()
         rclpy.shutdown()

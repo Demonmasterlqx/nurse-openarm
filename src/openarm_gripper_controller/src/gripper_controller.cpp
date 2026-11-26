@@ -84,8 +84,9 @@ class GripperController : public controller_interface::ControllerInterface {
   rclcpp_action::Server<Action>::SharedPtr server_;
   rclcpp::TimerBase::SharedPtr monitor_;
   std::unique_ptr<realtime_tools::RealtimePublisher<State>> publisher_;
-  double lower_, upper_, goal_, target_, allowed_error_, previous_position_;
+  double lower_, upper_, goal_, target_, allowed_error_;
   double stationary_time_ = 0.0;
+  double stall_anchor_ = 0.0;
 };
 
 CallbackReturn GripperController::on_init() {
@@ -144,6 +145,7 @@ CallbackReturn GripperController::on_configure(const LifecycleState&) {
         const auto& cmd = goal->get_goal()->command;
         replace(cmd.position,
                 control::allowed_error(cmd.max_effort, params_.stiffness,
+                                       params_.motor_per_joint_unit,
                                        params_.max_position_error),
                 std::move(rt));
       });
@@ -186,7 +188,7 @@ void GripperController::replace(double position, double error,
 CallbackReturn GripperController::on_activate(const LifecycleState&) {
   const auto position = state_interfaces_[0].get_optional();
   if (!position) return CallbackReturn::ERROR;
-  goal_ = target_ = previous_position_ = *position;
+  goal_ = target_ = stall_anchor_ = *position;
   allowed_error_ = params_.max_position_error;
   input_->set([this](Input& in) {
     in.abort();
@@ -221,13 +223,13 @@ return_type GripperController::update(const rclcpp::Time& time,
   if (!measured) return return_type::ERROR;
   const double q = *measured;
   const double dt = period.seconds();
-  const double displacement = std::abs(q - previous_position_);
-  previous_position_ = q;
-  // Test the measured displacement over every cycle, including input
-  // contention.
-  stationary_time_ = displacement < params_.stall_velocity_threshold * dt
-                         ? stationary_time_ + dt
-                         : 0.0;
+  if (std::abs(q - stall_anchor_) >
+      params_.stall_velocity_threshold * params_.stall_timeout) {
+    stall_anchor_ = q;
+    stationary_time_ = 0.0;
+  } else {
+    stationary_time_ += dt;
+  }
   double command;
   auto write = [&] {
     target_ = control::rate_limit(target_, goal_, params_.max_velocity, dt);
@@ -245,6 +247,7 @@ return_type GripperController::update(const rclcpp::Time& time,
     written = write();
     if (!written || !in.running) return;
     if (in.new_goal) {
+      stall_anchor_ = q;
       stationary_time_ = 0.0;
       in.new_goal = false;
     }

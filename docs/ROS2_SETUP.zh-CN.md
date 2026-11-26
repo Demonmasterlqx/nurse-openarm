@@ -14,14 +14,14 @@ source /home/minipc/openarm/setup.bash
 
 ```bash
 ros2 launch openarm_bringup openarm.bimanual.launch.py \
-  arm_type:=v2.0 use_fake_hardware:=true
+  arm_type:=v1.0 use_fake_hardware:=true
 ```
 
 MoveIt 入口（包含控制管理器和控制器，无需先运行上面的 bringup）：
 
 ```bash
 ros2 launch openarm_bimanual_moveit_config demo.launch.py \
-  arm_type:=v2.0 use_fake_hardware:=true
+  arm_type:=v1.0 use_fake_hardware:=true
 ```
 
 位置直通模式：
@@ -84,7 +84,7 @@ source setup.bash
 | colcon build | 五个包全部成功，包括真机硬件插件 | `setup_logs/colcon-build.log` |
 | 硬件插件动态库依赖 | 无 `not found` | `setup_logs/hardware-ldd.log` |
 | v1 / v2 xacro | 均生成两个 GenericSystem，每侧 8 个受控关节 | `setup_logs/v10-fake.urdf`、`v20-fake.urdf` |
-| 默认轨迹入口 | 五个控制器 active；左臂及夹爪 action 成功；目标和 joint_states 一致 | `setup_logs/smoke-trajectory-v2.0.log` |
+| v2 轨迹入口 | 五个控制器 active；左臂及夹爪 action 成功；目标和 joint_states 一致 | `setup_logs/smoke-trajectory-v2.0.log` |
 | 位置直通入口 | 以持续位置消息验证左臂反馈到达目标，夹爪轨迹成功 | `setup_logs/smoke-forward-v2.0.log` |
 | MoveIt demo | 控制器与直接轨迹 action 可用；move_group 返回包含 18 个关节的规划场景 | `setup_logs/smoke-suite.log`、`moveit-service-list.log` |
 

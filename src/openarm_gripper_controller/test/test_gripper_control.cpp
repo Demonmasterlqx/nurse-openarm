@@ -22,7 +22,8 @@ TEST(GripperControl, LimitsCommandAroundMeasuredPosition) {
 }
 
 TEST(GripperControl, ConvertsEffortToAllowedError) {
-  EXPECT_DOUBLE_EQ(allowed_error(0.0, 5.0, 0.2), 0.2);
-  EXPECT_DOUBLE_EQ(allowed_error(0.5, 5.0, 0.2), 0.1);
-  EXPECT_DOUBLE_EQ(allowed_error(2.0, 5.0, 0.2), 0.2);
+  EXPECT_DOUBLE_EQ(allowed_error(0.0, 5.0, 1.0, 0.2), 0.2);
+  EXPECT_DOUBLE_EQ(allowed_error(0.5, 5.0, 1.0, 0.2), 0.1);
+  EXPECT_DOUBLE_EQ(allowed_error(2.0, 5.0, 1.0, 0.2), 0.2);
+  EXPECT_DOUBLE_EQ(allowed_error(2.0, 5.0, 23.8, 0.2), 2.0 / (5.0 * 23.8));
 }

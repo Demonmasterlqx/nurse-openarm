@@ -10,7 +10,7 @@
 cd /home/minipc/openarm
 source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
-  arm_type:=v2.0 use_fake_hardware:=true
+  arm_type:=v1.0 use_fake_hardware:=true
 ```
 
 默认使用假硬件，RViz 默认关闭，可传 `rviz:=true`。`arm_type:=v1.0` 使用 parallel_link 夹爪对应的链末端。入口也接受 bringup 的 `left_can_interface`、`right_can_interface` 和 `can_fd` 参数。需要 MoveIt 规划与执行时，使用同包的 `openarm_mit_moveit.launch.py`。启动参数、夹爪 action 映射和测试命令见[双臂启动包说明](../openarm_mit_bringup/README.md)。
@@ -55,7 +55,7 @@ $$
 | --- | --- |
 | `joints` | 按 KDL 根到末端的顺序列出七个臂关节，配置时核对名称、顺序和数量 |
 | `root_link`、`tip_link` | 双臂根为 `openarm_body_link0`。v2 末端为 `openarm_{left,right}_ee_base_link`，v1 为 `openarm_{left,right}_hand` |
-| `stiffness`、`damping` | 七个位置增益和速度增益。默认采用描述包 v2 控制增益，kp 为 `[70, 70, 70, 60, 10, 10, 10]`，kd 为 `[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]` |
+| `stiffness`、`damping` | 七个位置增益和速度增益。默认采用描述包 v1 控制增益，kp 为 `[70, 70, 70, 60, 10, 10, 10]`，kd 为 `[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]` |
 | `gravity_scale`、`coriolis_scale`、`friction_scale`、`inertia_scale` | 分别为 $s_g,s_c,s_f,s_m$，默认 `1, 0, 1, 0`，可在线调整 |
 | `friction.fc`、`.k`、`.fv`、`.fo` | 库仑摩擦幅值、tanh 斜率、黏滞系数、常值偏置。默认取 teleop `config/follower.yaml` 的前七项。速度取测量值，静止时摩擦项为 `fo` |
 | `max_feedforward_effort` | 启动时配置的七个对称限幅，默认 `[10, 10, 4.5, 4.5, 1.5, 1.5, 1.5]` N·m。依次取 DM8009(P)、DM4340、DM4310 额定输出力矩（20、9、3 N·m）的 50%，为阻抗反馈留出余量。该限幅只作用于前馈分量 |

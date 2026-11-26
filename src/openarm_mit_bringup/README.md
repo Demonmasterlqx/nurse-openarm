@@ -23,7 +23,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
-| `arm_type` | `v2.0` | 选 `v1.0` 或 `v2.0`。也接受 `v10`、`v1_0`、`v20`、`v2_0` 以及带 `openarm_` 前缀的写法 |
+| `arm_type` | `v1.0` | 选 `v1.0` 或 `v2.0`。也接受 `v10`、`v1_0`、`v20`、`v2_0` 以及带 `openarm_` 前缀的写法 |
 | `use_fake_hardware` | `true` | 两侧均使用 `mock_components/GenericSystem` |
 | `left_can_interface`、`right_can_interface` | `can1`、`can0` | 传给描述包的左右臂 CAN 接口名 |
 | `can_fd` | `true` | 传给描述包的 CAN FD 开关 |

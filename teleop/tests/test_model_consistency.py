@@ -3,24 +3,31 @@
 
 import argparse
 import subprocess
+from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
 import PyKDL as kdl
 from ament_index_python.packages import get_package_share_path
 from openarm_control import Kinematics, register_common_args, setup_from_args
+from openarm_webxr_teleop.mapping import JOINTS, SIDES
 from scipy.spatial.transform import Rotation
 
-from openarm_webxr_teleop.mapping import JOINTS, SIDES
+
+V1_XML = Path(__file__).resolve().parents[1] / "models/openarm_v1_bimanual.xml"
+MODEL_CASES = (
+    ("v1.0", V1_XML, "hand"),
+    ("v2.0", None, "ee_base_link"),
+)
 
 
-def load_urdf():
+def load_urdf(arm_type):
     xacro = get_package_share_path("openarm_description") / "urdf/openarm.urdf.xacro"
     xml = subprocess.check_output(
         [
             "xacro",
             str(xacro),
-            "robot_preset:=v2/default_bimanual",
+            f"robot_preset:={arm_type.split('.')[0]}/default_bimanual",
             "ros2_control:=true",
             "use_fake_hardware:=true",
         ]
@@ -33,9 +40,10 @@ def vector(text):
 
 
 class UrdfArm:
-    def __init__(self, urdf, side):
+    def __init__(self, urdf, side, tip):
         joints = {j.find("child").get("link"): j for j in urdf.findall("joint")}
-        link = f"openarm_{side}_ee_base_link"
+        by_name = {j.get("name"): j for j in urdf.findall("joint")}
+        link = f"openarm_{side}_{tip}"
         path = []
         while link != "openarm_body_link0":
             joint = joints[link]
@@ -58,14 +66,11 @@ class UrdfArm:
                     kdl.Joint.RotAxis,
                 )
             chain.addSegment(kdl.Segment(joint.find("child").get("link"), axis, frame))
-        self.solver = kdl.ChainFkSolverPos_recursive(chain)
         self.chain = chain
+        self.solver = kdl.ChainFkSolverPos_recursive(chain)
         self.limits = np.array(
             [
-                [
-                    float(urdf.find(f"joint[@name='{n}']/limit").get(k))
-                    for k in ("lower", "upper")
-                ]
+                [float(by_name[n].find("limit").get(k)) for k in ("lower", "upper")]
                 for n in JOINTS[side]
             ]
         )
@@ -77,40 +82,50 @@ class UrdfArm:
         frame = kdl.Frame()
         assert self.solver.JntToCart(joints, frame) == 0
         x, y, z, w = frame.M.GetQuaternion()
-        # arm_origin is the midpoint between the two shoulder base mount frames.
         return np.array([frame.p.x(), frame.p.y(), frame.p.z() - 0.697, w, x, y, z])
 
 
-def test_model_consistency():
-    urdf = load_urdf()
+def kin_for(xml):
     parser = argparse.ArgumentParser()
     register_common_args(parser)
-    kin = Kinematics(setup_from_args(parser.parse_args([])))
+    args = parser.parse_args([] if xml is None else ["--xml", str(xml)])
+    return Kinematics(setup_from_args(args))
+
+
+def test_model_consistency():
     rng = np.random.default_rng(192)
-    maxima = []
-    for side in SIDES:
-        arm = UrdfArm(urdf, side)
-        limits = np.array([kin.setup.model.joint(n).range for n in JOINTS[side]])
-        lo = np.maximum(limits[:, 0], arm.limits[:, 0])
-        hi = np.minimum(limits[:, 1], arm.limits[:, 1])
-        errors = []
-        for q in rng.uniform(lo, hi, (200, 8)):
-            actual = kin.fk(side, q)
-            expected = arm.fk(q)
-            delta = actual[:3] - expected[:3]
-            rotations = Rotation.from_quat(
-                np.stack([actual[3:], expected[3:]])[:, [1, 2, 3, 0]]
+    for arm_type, xml, tip in MODEL_CASES:
+        urdf = load_urdf(arm_type)
+        kin = kin_for(xml)
+        maxima = []
+        for side in SIDES:
+            arm = UrdfArm(urdf, side, tip)
+            model_limits = np.array(
+                [kin.setup.model.joint(n).range for n in JOINTS[side]]
             )
-            degrees = np.rad2deg((rotations[0].inv() * rotations[1]).magnitude())
-            errors.append([*delta, np.linalg.norm(delta) * 1000, degrees])
-        maximum = np.max(errors, axis=0)
-        limit_error = np.abs(limits - arm.limits).max()
-        print(
-            f"{side} n=200 max translation={maximum[3]:.6f} mm, rotation={maximum[4]:.6f} deg, max limit delta={limit_error:.8g} rad; mean xyz delta (mm)={np.mean(errors, axis=0)[:3] * 1000}"
+            lo = np.maximum(model_limits[:, 0], arm.limits[:, 0])
+            hi = np.minimum(model_limits[:, 1], arm.limits[:, 1])
+            errors = []
+            for q in rng.uniform(lo, hi, (200, 8)):
+                actual = kin.fk(side, q)
+                expected = arm.fk(q)
+                delta = actual[:3] - expected[:3]
+                rotations = Rotation.from_quat(
+                    np.stack([actual[3:], expected[3:]])[:, [1, 2, 3, 0]]
+                )
+                degrees = np.rad2deg((rotations[0].inv() * rotations[1]).magnitude())
+                errors.append([np.linalg.norm(delta) * 1000, degrees])
+            translation, rotation = np.max(errors, axis=0)
+            limit_error = np.abs(model_limits - arm.limits).max()
+            print(
+                f"{arm_type} {side} n=200 max translation={translation:.6f} mm, "
+                f"rotation={rotation:.6f} deg, max limit delta={limit_error:.8g}"
+            )
+            maxima.append([translation, rotation, limit_error])
+        translation_mm, rotation_deg, limit_delta = np.max(maxima, axis=0)
+        assert limit_delta == 0, (arm_type, maxima)
+        assert translation_mm < (1.0 if arm_type == "v1.0" else 2.0), (
+            arm_type,
+            maxima,
         )
-        maxima.append([maximum[3], maximum[4], limit_error])
-    translation_mm, rotation_deg, limit_delta = np.max(maxima, axis=0)
-    assert limit_delta == 0, maxima
-    assert rotation_deg < 0.5, maxima
-    # MJCF shoulder mounts sit 1 mm outward from the URDF (measured max 1.000027 mm).
-    assert translation_mm < 2.0, maxima
+        assert rotation_deg < 0.5, (arm_type, maxima)

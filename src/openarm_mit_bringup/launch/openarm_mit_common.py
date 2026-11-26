@@ -43,7 +43,7 @@ def launch_description(nodes, rviz_default):
     return LaunchDescription(
         [
             DeclareLaunchArgument(
-                "arm_type", default_value="v2.0", choices=list(ARM_VERSIONS)
+                "arm_type", default_value="v1.0", choices=list(ARM_VERSIONS)
             ),
             DeclareLaunchArgument("use_fake_hardware", default_value="true"),
             DeclareLaunchArgument("right_can_interface", default_value="can0"),

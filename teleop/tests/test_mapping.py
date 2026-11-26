@@ -11,14 +11,15 @@ from openarm_webxr_teleop.mapping import Gripper, limit_reference
 @pytest.mark.parametrize("prismatic", [False, True])
 def test_gripper(sign, prismatic):
     endpoint = 0.044 if prismatic else sign * 0.7854
-    gripper = Gripper(sign * np.pi / 4, endpoint)
+    ik_open = 0.044 if prismatic else sign * np.pi / 4
+    gripper = Gripper(ik_open, endpoint)
     for fraction in (0, 0.25, 0.5, 1):
         position = fraction * endpoint
-        q = fraction * sign * np.pi / 4
+        q = fraction * ik_open
         assert gripper.to_ros(q) == pytest.approx(position)
         assert gripper.to_ik(position) == pytest.approx(q)
-    assert gripper.to_ros(-sign * np.deg2rad(10)) == 0
-    assert gripper.to_ros(sign * 2) == endpoint
+    assert gripper.to_ros(-0.2 * ik_open) == 0
+    assert gripper.to_ros(2 * ik_open) == endpoint
     assert gripper.to_ik(2 * endpoint) == pytest.approx(gripper.ik_open)
 
 

@@ -34,7 +34,7 @@ class Bridge(Node):
             ).value
         )
         self.open_angle = self.declare_parameter(
-            "ik_open_angle", np.pi / 4, ParameterDescriptor(read_only=True)
+            "ik_open_angle", 0.044, ParameterDescriptor(read_only=True)
         ).value
         self.grippers = {}
         self.measured = None
@@ -68,12 +68,14 @@ class Bridge(Node):
 
     def description(self, msg):
         robot = ElementTree.fromstring(msg.data)
-        for side, sign in (("right", -1), ("left", 1)):
+        for side in SIDES:
             limit = robot.find(f"joint[@name='{JOINTS[side][-1]}']/limit")
             endpoint = max(
                 (float(limit.attrib[k]) for k in ("lower", "upper")), key=abs
             )
-            self.grippers[side] = Gripper(sign * self.open_angle, endpoint)
+            self.grippers[side] = Gripper(
+                np.copysign(self.open_angle, endpoint), endpoint
+            )
 
     def feedback(self, msg):
         if not self.grippers:

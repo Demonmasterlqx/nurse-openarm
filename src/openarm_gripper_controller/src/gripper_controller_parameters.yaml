@@ -10,6 +10,11 @@ openarm_gripper_controller:
     read_only: true
     default_value: 5.0
     validation: {gt<>: [0.0]}
+  motor_per_joint_unit:
+    type: double
+    read_only: true
+    default_value: 1.0
+    validation: {gt<>: [0.0]}
   damping:
     type: double
     read_only: true

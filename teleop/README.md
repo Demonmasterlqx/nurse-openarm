@@ -45,7 +45,7 @@ export OPENBLAS_NUM_THREADS=1
 
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
-  arm_type:=v2.0 use_fake_hardware:=true rviz:=false
+  arm_type:=v1.0 use_fake_hardware:=true rviz:=false
 ```
 
 | 模式 | 双臂 | 双夹爪 |
@@ -79,22 +79,22 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 
 ## 数据流、接管与退出
 
-- `webxr_teleop.yaml` 在 2 ms 定时 tick 上工作。每侧目标为 `[x,y,z,qw,qx,qy,qz,gripper]`，位置单位 m。IK 使用 `dora-openarm-kinematics 0.2.4`、`openarm-control 0.6.0` 与 `openarm-mujoco 2.0.1`，开启 `--limit-velocity`，每次双臂求解使用一个 QP 子步。连续信号队列深度为 1，500 Hz 为定时器频率，实际求解和发布频率受主机负载影响。
+- `webxr_teleop.yaml` 在 2 ms 定时 tick 上工作。每侧目标为 `[x,y,z,qw,qx,qy,qz,gripper]`，位置单位 m。默认 IK 使用 `teleop/models/openarm_v1_bimanual.xml`，该模型由 v1 双臂 URDF 生成，控制点为 `openarm_{left,right}_hand`。开启 `--limit-velocity`，每次双臂求解使用一个 QP 子步。连续信号队列深度为 1，500 Hz 为定时器频率，实际求解和发布频率受主机负载影响。v2 保留在 `webxr_teleop_v2.yaml` 和 `scripted_teleop_v2.yaml`。
 - 桥接通过 bringup 安装的 Python 模块复用 CLI 的 `switch_mode()`。一次 `STRICT`、`activate_asap` 请求切换控制器。接管后订阅 `/robot_description` 和 `/joint_states`，每个 tick 调用 `rclpy.spin_once(timeout_sec=0)`。目标源和 IK 均就绪、夹爪限位和完整测量均已收到后，桥接在该 tick 仅发送一次 `position`（右八轴、左八轴），从下一 tick 起才允许目标源发布位姿。IK 从这份测量起步，随后逐步积分自身构型。这样在负载导致关节滞后时，MIT 的位置参考可以继续沿目标运动，PD 控制器可以根据累积的位置误差产生恢复力矩。
 - `JointTrajectoryPoint.positions` 是桥接限幅后的七轴参考。`velocities` 是这些参考按单调时钟计算的有限差分，`accelerations` 留空。首帧从同侧测量位置起步，最多允许 2 ms 的位移。后续每帧逐轴最多移动 `v_max × min(实际间隔, 10 ms)`，输入暂停不会积累下一步可用位移。
 - 上游的死人开关取决于是否收到有效的手柄位姿、扳机数据和头部参考。扳机值为零表示有效的开爪命令。缺任一项时 WebXR 暂停发布该手，连续 0.2 s 无新帧也会暂停。上游双臂 IK 每轮等待两侧新目标，丢一手时双臂可能一起保持。桥接在一侧 IK 输出中断 0.1 s 后将该侧参考速度置零并保持最后的位置，夹爪保持最后的开度。浏览器断开后，HTTPS 托管模式可继续等待重连。[上游节点](third_party/dora-openarm-webxr/src/dora_openarm_webxr/main.py)
 - **B**、`dora run` 的 Ctrl+C、bridge 的 SIGINT、上游输入关闭都走退出清理并切回 trajectory。重新激活的 JTC 从实测状态开始。该恢复需要桥接进程及 ROS 管理器仍能执行服务调用。进程被 SIGKILL 或管理器失联后，应核对控制器列表，按当前状态恢复 trajectory。
 
-桥接启动参数如下。可在 dataflow 的 `id: ros2-bridge` 下增加 `args: '--ros-args -p velocity_limits:=[1.0,1.0,1.5,1.5,2.0,2.0,2.0] -p ik_open_angle:=0.7853981634'`。IK 的 `--limit-velocity` 独立生效。
+桥接启动参数如下。v1 默认 `ik_open_angle:=0.044`，v2 dataflow 显式传入 `--ros-args -p ik_open_angle:=0.7853981634`。其它参数可在 dataflow 的 `id: ros2-bridge` 下覆盖。IK 的 `--limit-velocity` 独立生效。
 
 | 参数 | 单位及默认值 | 作用 |
 | --- | --- | --- |
 | `velocity_limits` | rad/s，`[2, 2, 3.14, 3.14, 6.3, 6.3, 6.3]` | 七轴正速度上限，两臂共用，默认读取 IK 库常量 |
-| `ik_open_angle` | rad，`π/4` | IK 全开角的绝对值。左侧取正、右侧取负，ROS 全开端点从当前 URDF 获取 |
+| `ik_open_angle` | v1 为 `0.044 m`，v2 为 `π/4 rad` | IK 全开位置的绝对值。符号取自本侧 URDF 全开端点 |
 
 ### 夹爪单位与模型坐标
 
-WebXR 将右扳机的 `0…1` 映射为 `−45°…+10°`，左侧映射为 `+45°…−10°`，随后转换为 rad。IK 原样传出第八项。MJCF 的 `finger_joint1` 为铰链，右侧有效开度 `−0.7854…0`，左侧 `0…+0.7854`。穿过零点的闭合余量在桥接处截断。设 `s` 是带符号的 IK 全开角，`e` 是对应 ROS 关节的全开端点，命令为 `e × clip(qpos[7] / s, 0, 1)`。同步回 IK 时使用 `s × clip(实测位置 / e, 0, 1)`。
+v1 dataflow 选择 `parallel_link`，扳机从释放到按到底时，两侧滑动关节均由 `0.044 m` 线性变为 `0 m`。v2 保留 `pinch_gripper` 的角度标定，右侧由 `−45°` 到 `+10°`，左侧由 `+45°` 到 `−10°`。IK 透传第八项。设 `s` 为带符号的 IK 全开位置，`e` 为当前 URDF 的全开位置，桥接发送 `e × clip(qpos[7] / s, 0, 1)`，同步反馈时使用 `s × clip(实测位置 / e, 0, 1)`。
 
 | 当前 ROS preset | 左 `finger_joint1` 闭 → 开 | 右 `finger_joint1` 闭 → 开 | OpenArmHW 命令约定 |
 | --- | --- | --- | --- |
@@ -103,7 +103,7 @@ WebXR 将右扳机的 `0…1` 映射为 `−45°…+10°`，左侧映射为 `+45
 
 硬件的转换由 `ee_type` 选择。桥接从两侧主动关节各自的 URDF 限位确定 `e`，同步与命令使用同一对端点。[OpenArmHW 换算实现](../src/openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp)
 
-IK 在 cell 场景的 `arm_origin` 表达 `left_ee_control_point` 和 `right_ee_control_point`。两个 site 各自在 `openarm_{side}_ee_base_link` 的原点，轴向相同。`arm_origin` 位于双肩座中点，对齐到 ROS `openarm_body_link0` 时，原点为 `(0, 0, 0.697) m`，旋转为单位阵。cell 世界系还含升降柱的安装位移。v2 URDF 的左右肩座距中线各 30 mm，MJCF 为 31 mm，故在共同基座下，各末端向外偏 1 mm。每侧采样 200 组随机关节角，左、右臂的最大平移误差分别为 1.000023 mm、1.000027 mm。测试采用 `< 2 mm` 的平移阈值以容纳肩座偏差，同时要求姿态误差 `< 0.5°`、关节限位一致。v1 已验证夹爪映射，所用 IK 仍为 v2 双臂模型。[校验实现](tests/test_model_consistency.py)
+默认 v1 MJCF 在双肩中点设置 `arm_origin`，相对 `openarm_body_link0` 为 `(0, 0, 0.697) m`，坐标轴平行。两侧控制点与 MIT 使用的 `openarm_{side}_hand` 原点和朝向重合。WebXR 用 `targetRaySpace` 的 `−Z` 表示指向；v1 的 TCP 沿 hand 的 `+Z`，v2 夹爪则朝工具的 `−Z`。v1 在 WebXR 目标端绕工具本地 Y 轴补偿 180°，保留两指开合方向。脚本目标直接用 hand 的 FK。每侧 200 组随机构型中，v1 最大平移误差为 `0.000084 mm`，最大姿态误差为 `0.000004°`。v2 保留原有约 1 mm 的肩座差异。[模型生成脚本](scripts/build_v1_mjcf.py) · [一致性测试](tests/test_model_consistency.py)
 
 ## 无头显验证
 
@@ -115,11 +115,13 @@ python -m pytest -q teleop/tests/test_mapping.py teleop/tests/test_bridge.py
 python -m pytest -q -s teleop/tests/test_model_consistency.py
 ```
 
-也可在已经启动的 v2 假硬件上运行下列验收脚本。它检查硬件插件，启动并停止 dataflow，以 `/joint_states` 时间戳将 KDL FK 与同一时刻的脚本目标相比较，报告两圈的平移和姿态误差、行程及切回后的控制器状态。
+也可在已经启动的 v1 假硬件上运行下列验收脚本。它检查硬件插件，启动并停止 v1 dataflow，以 `/joint_states` 时间戳将 KDL FK 与同一时刻的脚本目标相比较，报告两圈的平移和姿态误差、行程及切回后的控制器状态。
 
 ```bash
 mkdir -p processing/webxr_teleop
-python teleop/tests/check_scripted.py processing/webxr_teleop/scripted-run.log
+python teleop/tests/check_scripted.py processing/webxr_teleop/scripted-run-v1.log --arm-type v1.0
 ```
+
+使用 v2 时，先以 `arm_type:=v2.0 use_fake_hardware:=true` 启动控制链。头显使用 `webxr_teleop_v2.yaml`；脚本验收运行 `python teleop/tests/check_scripted.py processing/webxr_teleop/scripted-run-v2.log --arm-type v2.0`。
 
 本次验证覆盖假硬件、HTTPS 页面及无位姿的 WebRTC 按键退出。头显实际追踪、真实负载和硬实时性能仍待实测。

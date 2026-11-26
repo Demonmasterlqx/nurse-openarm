@@ -24,9 +24,12 @@ inline double position_command(double position, double target,
 }
 
 inline double allowed_error(double max_effort, double stiffness,
+                            double motor_per_joint_unit,
                             double max_position_error) {
-  return max_effort > 0.0 ? std::min(max_effort / stiffness, max_position_error)
-                          : max_position_error;
+  return max_effort > 0.0
+             ? std::min(max_effort / (stiffness * motor_per_joint_unit),
+                        max_position_error)
+             : max_position_error;
 }
 
 }  // namespace openarm_gripper_controller::control

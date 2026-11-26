@@ -67,7 +67,7 @@ def wait_for_chain(node):
 
 def run_smoke(launch_file, domain, description, check):
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument('--arm-type', choices=['v1.0', 'v2.0'], default='v2.0')
+    parser.add_argument('--arm-type', choices=['v1.0', 'v2.0'], default='v1.0')
     parser.add_argument('--domain', type=int, default=domain)
     args = parser.parse_args()
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')

@@ -222,7 +222,20 @@ TEST_F(Gripper, ReachedGoalAndFeedbackAllocateNothingInUpdate) {
   EXPECT_FALSE(result.result->stalled);
 }
 
-TEST_F(Gripper, DetectsContinuousStallFromMeasuredDisplacement) {
+TEST_F(Gripper, QuantizedSlowMotionDoesNotStall) {
+  Activate();
+  auto goal = Send(1.0);
+  ASSERT_TRUE(goal);
+  for (int cycle = 0; cycle < 30; ++cycle) {
+    ASSERT_TRUE(state->set_value(0.25 + cycle * 0.005));
+    CheckCycles(100);
+  }
+  auto pending = client->async_get_result(goal);
+  EXPECT_EQ(executor.spin_until_future_complete(pending, 30ms),
+            rclcpp::FutureReturnCode::TIMEOUT);
+}
+
+TEST_F(Gripper, DetectsStallAfterTheMeasuredWindow) {
   Activate();
   auto goal = Send(1.0);
   ASSERT_TRUE(goal);
@@ -232,12 +245,14 @@ TEST_F(Gripper, DetectsContinuousStallFromMeasuredDisplacement) {
   auto pending = client->async_get_result(goal);
   EXPECT_EQ(executor.spin_until_future_complete(pending, 30ms),
             rclcpp::FutureReturnCode::TIMEOUT);
+  // One encoder count of jitter within the window still indicates a stall.
+  ASSERT_TRUE(state->set_value(0.3001));
   CheckCycles(102);
   auto result = Result(goal);
   EXPECT_EQ(result.code, rclcpp_action::ResultCode::SUCCEEDED);
   EXPECT_FALSE(result.result->reached_goal);
   EXPECT_TRUE(result.result->stalled);
-  EXPECT_DOUBLE_EQ(result.result->position, 0.3);
+  EXPECT_DOUBLE_EQ(result.result->position, 0.3001);
 }
 
 TEST_F(Gripper, NewActionPreemptsEvenBeforeUpdate) {

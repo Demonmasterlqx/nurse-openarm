@@ -36,7 +36,15 @@ def main():
         if event["id"] == "position" and starts is None:
             q = np.asarray(event["value"]).reshape(2, 8)
             starts = kin.fk_bimanual(*q)
-            endpoints = np.array([-np.pi / 4, np.pi / 4])
+            endpoints = np.array(
+                [
+                    max(
+                        kin.setup.model.joint(f"openarm_{side}_finger_joint1").range,
+                        key=abs,
+                    )
+                    for side in SIDES
+                ]
+            )
             finger_phases = np.arccos(1 - 2 * np.clip(q[:, 7] / endpoints, 0, 1))
             start_time = None
         elif event["id"] == "tick" and starts is not None:

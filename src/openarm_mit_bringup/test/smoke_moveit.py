@@ -103,7 +103,7 @@ def check(node, arm_type):
           f'peak sampled speed {max(abs(v) for q, v in moving):.4f} rad/s.')
 
     fk = service(node, GetPositionFK, '/compute_fk')
-    tip = 'openarm_right_link7' if arm_type == 'v1.0' else 'openarm_right_ee_base_link'
+    tip = 'openarm_right_hand' if arm_type == 'v1.0' else 'openarm_right_ee_base_link'
 
     def right_pose(positions):
         request = GetPositionFK.Request()

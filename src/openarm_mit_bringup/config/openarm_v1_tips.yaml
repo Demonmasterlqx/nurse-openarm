@@ -10,12 +10,14 @@
 
 /**/left_gripper_controller:
   ros__parameters:
+    motor_per_joint_unit: 23.8
     max_velocity: 0.15
     max_position_error: 0.011
     goal_tolerance: 0.001
     stall_velocity_threshold: 0.0005
 /**/right_gripper_controller:
   ros__parameters:
+    motor_per_joint_unit: 23.8
     max_velocity: 0.15
     max_position_error: 0.011
     goal_tolerance: 0.001
