@@ -35,17 +35,21 @@ sudo grub-editenv list
 
 `minipc` 已加入 `realtime` 组。`ros2_control_node` 启动时日志应出现 `Successful set up FIFO RT scheduling policy with priority 50`。
 
-## 实测结果（2026-11-26，空载）
+`controller_manager` 4.50.0 在 `ros2_control_node.cpp` 中用 `realtime_tools::has_realtime_kernel()` 作为 `lock_memory` 默认值。本机该函数返回 `true`。v2 假硬件压力测试中，`/proc/<pid>/status` 的 `VmLck` 为 1,734,832 kB，控制线程的调度策略为 FIFO、优先级为 50。使用 bringup 原有参数即可锁页。
 
-| 项目 | 结果 |
-| --- | --- |
-| `cyclictest -m -S -p 95 -i 1000 -D 60` | 4 核最大延迟 26–35 µs，平均 2 µs |
-| 1 kHz 假硬件控制冒烟 (v2) | 通过，1 次 overrun（控制器激活期间） |
-| MoveIt 冒烟 (v2) | 通过，1 次 overrun（控制器激活期间） |
-| 遥操作脚本圆周 (v2) | 左/右 RMS 1.033 / 1.050 mm，切回 trajectory 正常 |
-| `gs_usb`、`can0`/`can1` | 驱动加载，接口存在 |
+## 实测结果（2026-11-26）
 
-非实时 7.0 generic 内核下同样测试每次 7–14 次 overrun。剩余 overrun 出现在控制器激活时（KDL 初始化与内存分配），稳态循环未见超时。
+空载 `cyclictest -m -S -p 95 -i 1000 -D 60` 的既有记录为四核最大延迟 26–35 µs、平均 2 µs。`gs_usb` 已加载，`can0`、`can1` 存在。本轮 1 kHz 控制验证全部使用双臂 `mock_components/GenericSystem`。下表计数取自每次运行的 `Overrun detected` 日志。
+
+| 项目 | 修复前 | 修复后 | 验证结果 |
+| --- | ---: | ---: | --- |
+| 控制冒烟，v1 | 1 | 0 | 轨迹、直接参考、在线改参、重新激活保持均通过 |
+| 控制冒烟，v2 | 1 | 0 | 同上 |
+| MoveIt 冒烟，v2 | 1 | 0 | 双臂和夹爪规划执行通过 |
+| 遥操作脚本圆周，v2 | 3 | 1 | 左/右 RMS 1.032 / 1.027 mm，恢复 trajectory 成功 |
+| v2 稳态，`stress-ng --cpu 3 --vm 1 --vm-bytes 256M -t 60` | — | 1 | 周期 1.489 ms，压力窗口外 0 条 |
+
+修复前四次运行均在首次激活左臂 MIT 时超期，遥操作另在接管和交还时各超期一次。修复后四次首次激活均在期限内。遥操作交还时仍有一次 1.603 ms 的控制周期，管理器在这拍切换双臂及双夹爪控制器，切换合计 1.345 ms。压力测试中的另一条超期出现在加载约 1.9 s 时，此拍的 `read`、`update` 和 `write` 分别用时 390、684 和 28 µs。单次 MIT 激活回调和参数不变时的两种 `update` 路径均已测得零堆分配。此前使用 7.0 generic 内核的测试每次记录 7–14 条 overrun。[分配计数、压力窗口和测试条件](../processing/rt_alloc/REPORT.md)
 
 ## 后续可选
 
