@@ -4,7 +4,7 @@ This package provides launch files to bring up the OpenArm robot system.
 
 ## Quick Start
 
-Launch the OpenArm with v2.0 configuration and fake hardware:
+Launch the OpenArm with v1.0 configuration and fake hardware:
 
 ```bash
 ros2 launch openarm_bringup openarm.bimanual.launch.py
@@ -22,7 +22,7 @@ ros2 launch openarm_bringup openarm.bimanual.launch.py arm_type:=v10 use_fake_ha
 
 ## Key Parameters
 
-- `arm_type` - Arm type: `v1.0`/`v10`/`openarm_v1.0` or `v2.0`/`v20`/`openarm_v2.0` (default: openarm_v2.0)
+- `arm_type` - Arm type: `v1.0`/`v10`/`openarm_v1.0` or `v2.0`/`v20`/`openarm_v2.0` (default: openarm_v1.0)
 - `use_fake_hardware` - Use fake hardware instead of real hardware (default: true)
 - `right_can_interface` - CAN interface to use for the right arm (default: can0)
 - `left_can_interface` - CAN interface to use for the left arm (default: can1)

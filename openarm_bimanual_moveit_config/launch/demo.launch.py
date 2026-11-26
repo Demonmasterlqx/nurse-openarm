@@ -13,6 +13,8 @@
 # limitations under the License.
 
 import os
+import sys
+from pathlib import Path
 import xacro
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription, LaunchContext
@@ -20,29 +22,9 @@ from launch.actions import DeclareLaunchArgument, TimerAction, OpaqueFunction
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
-from moveit_configs_utils import MoveItConfigsBuilder
 
-# All accepted arm_type values
-VALID_ARM_TYPES = {
-    "v1.0", "v10", "v1_0", "openarm_v1.0", "openarm_v10", "openarm_v1_0",
-    "v2.0", "v20", "v2_0", "openarm_v2.0", "openarm_v20", "openarm_v2_0",
-}
-
-
-def resolve_arm_config(arm_type_str: str) -> tuple[str, str]:
-    """
-    Resolve folder name and xacro file name from arm_type.
-    Accepts: v1.0, v10, v1_0, openarm_v1.0, openarm_v10, openarm_v1_0 (and v2.0 variants)
-    Raises ValueError if arm_type is not recognized.
-    """
-    if arm_type_str not in VALID_ARM_TYPES:
-        raise ValueError(
-            f"Invalid arm_type: '{arm_type_str}'. "
-            f"Please specify openarm_v1.0 or openarm_v2.0."
-        )
-    if any(x in arm_type_str for x in ("1.0", "10", "1_0")):
-        return "openarm_v1.0", "openarm_v10.urdf.xacro"
-    return "openarm_v2.0", "openarm_v20.urdf.xacro"
+sys.path.insert(0, str(Path(__file__).parent))
+from openarm_moveit_launch import resolve_arm_config, build_config
 
 
 def generate_robot_description(
@@ -153,64 +135,13 @@ def moveit_nodes_spawner(context: LaunchContext, arm_type, use_fake_hardware,
     left_can_interface_str = context.perform_substitution(left_can_interface)
     can_fd_str = context.perform_substitution(can_fd)
 
-    description_pkg_path = get_package_share_directory("openarm_description")
-    moveit_pkg_path = get_package_share_directory(
-        "openarm_bimanual_moveit_config")
-
-    folder_name, file_name = resolve_arm_config(arm_type_str)
-
-    xacro_path = os.path.join(
-        description_pkg_path, "assets", "robot", folder_name, "urdf", file_name
-    )
-
-    if any(x in arm_type_str for x in ("1.0", "10", "1_0")):
-        config_dir = "openarm_v1.0"
-    else:
-        config_dir = "openarm_v2.0"
-
-    moveit_config = (
-        MoveItConfigsBuilder(
-            "openarm", package_name="openarm_bimanual_moveit_config")
-        .robot_description(
-            file_path=xacro_path,
-            mappings={
-                "arm_type": arm_type_str,
-                "bimanual": "true",
-                "use_fake_hardware": use_fake_hardware_str,
-                "ros2_control": "true",
-                "left_can_interface": left_can_interface_str,
-                "right_can_interface": right_can_interface_str,
-                "can_fd": can_fd_str,
-            }
-        )
-        .robot_description_semantic(file_path=f"config/{config_dir}/openarm_bimanual.srdf")
-        .robot_description_kinematics(file_path=f"config/{config_dir}/kinematics.yaml")
-        .joint_limits(file_path=f"config/{config_dir}/joint_limits.yaml")
-        .trajectory_execution(file_path=f"config/{config_dir}/moveit_controllers.yaml")
-        .planning_pipelines(
-            pipelines=["ompl"],
-            default_planning_pipeline="ompl"
-        )
-        .to_moveit_configs()
-    )
-
-    moveit_params = moveit_config.to_dict()
-
-    pilz_cartesian_limits_path = os.path.join(
-        moveit_pkg_path, "config", config_dir, "pilz_cartesian_limits.yaml"
-    )
-
-    if os.path.exists(pilz_cartesian_limits_path):
-        import yaml
-        with open(pilz_cartesian_limits_path, 'r') as f:
-            config_data = yaml.safe_load(f)
-            if "cartesian_limits" in config_data:
-                if "robot_description_planning" not in moveit_params:
-                    moveit_params["robot_description_planning"] = {}
-                moveit_params["robot_description_planning"].update(config_data)
-
-    rviz_cfg = os.path.join(moveit_pkg_path, "config",
-                            config_dir, "moveit.rviz")
+    moveit, rviz_cfg = build_config(arm_type_str, {
+        'use_fake_hardware': use_fake_hardware_str,
+        'left_can_interface': left_can_interface_str,
+        'right_can_interface': right_can_interface_str,
+        'can_fd': can_fd_str,
+    })
+    moveit_params = moveit.to_dict()
 
     return [
         Node(
@@ -224,7 +155,7 @@ def moveit_nodes_spawner(context: LaunchContext, arm_type, use_fake_hardware,
             executable="rviz2",
             name="rviz2",
             output="log",
-            arguments=["-d", rviz_cfg],
+            arguments=["-d", str(rviz_cfg)],
             parameters=[moveit_params],
         ),
     ]
@@ -236,7 +167,7 @@ def generate_launch_description():
                               default_value="openarm_description"),
         DeclareLaunchArgument(
             "arm_type",
-            default_value="openarm_v2.0",
+            default_value="openarm_v1.0",
             description="Arm type. Accepts: v1.0, v10, openarm_v1.0, v2.0, v20, openarm_v2.0, etc."
         ),
         DeclareLaunchArgument("use_fake_hardware", default_value="true"),
