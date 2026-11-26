@@ -22,11 +22,11 @@ A preset is a YAML file under `presets/` that lists the components of a robot an
 
 | Preset | Robot |
 | --- | --- |
-| `v2/default_bimanual` | OpenArm 2.0 body, both arms with pinch grippers and the body camera (default) |
+| `v2/default_bimanual` | OpenArm 2.0 body, both arms with pinch grippers and the body camera |
 | `v2/cell_bimanual` | OpenArm Cell with its lifter, both arms with pinch grippers and the body camera |
 | `v2/left_arm`, `v2/right_arm` | One OpenArm 2.0 arm |
 | `v2/left_arm_with_pinch_gripper`, `v2/right_arm_with_pinch_gripper` | One OpenArm 2.0 arm with a pinch gripper |
-| `v1/default_bimanual` | OpenArm 1.0 body and both arms with parallel-link grippers |
+| `v1/default_bimanual` | OpenArm 1.0 body and both arms with parallel-link grippers (default) |
 | `v1/default_single` | One OpenArm 1.0 arm with a parallel-link gripper |
 | `v1/left_arm`, `v1/right_arm` | One OpenArm 1.0 arm |
 | `v1/left_arm_with_parallel_link`, `v1/right_arm_with_parallel_link` | One OpenArm 1.0 arm with a parallel-link gripper |
@@ -38,21 +38,21 @@ To describe your own robot, copy a preset to a new file in the same directory, e
 Preview a preset in RViz with a joint state GUI:
 
 ```bash
-ros2 launch openarm_description display_openarm.launch.py robot_preset:=v2/default_bimanual
+ros2 launch openarm_description display_openarm.launch.py robot_preset:=v1/default_bimanual
 ```
 
 Generate a URDF:
 
 ```bash
 xacro $(ros2 pkg prefix openarm_description)/share/openarm_description/urdf/openarm.urdf.xacro \
-  robot_preset:=v2/default_bimanual > openarm.urdf
+  robot_preset:=v1/default_bimanual > openarm.urdf
 ```
 
 `urdf/openarm.urdf.xacro` accepts the following arguments:
 
 | Argument | Default | Description |
 | --- | --- | --- |
-| `robot_preset` | `v2/default_bimanual` | Preset to generate. |
+| `robot_preset` | `v1/default_bimanual` | Preset to generate. |
 | `emit_grasp_frame` | `false` | Add a grasp frame to each end effector. |
 | `ros2_control` | `true` | Emit the `ros2_control` section. |
 | `use_fake_hardware` | `true` | Use mock hardware instead of the real hardware interface. |

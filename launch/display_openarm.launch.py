@@ -157,7 +157,7 @@ def robot_state_publisher_spawner(
 def generate_launch_description():
     arm_type_arg = DeclareLaunchArgument(
         'arm_type',
-        default_value='v20',
+        default_value='v10',
         description='Arm type used to complete a short preset name. '
                     'Accepts: v1.0, v10, openarm_v1.0, v2.0, v20, openarm_v2.0, etc.',
     )

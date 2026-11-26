@@ -16,7 +16,7 @@ limitations under the License.
 
   <xacro:include filename="$(find openarm_description)/assets/common/robot.xacro" />
 
-  <xacro:arg name="robot_preset" default="v2/default_bimanual" />
+  <xacro:arg name="robot_preset" default="v1/default_bimanual" />
   <xacro:arg name="emit_grasp_frame" default="false" />
 
   <xacro:arg name="ros2_control" default="true" />
