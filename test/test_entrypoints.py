@@ -13,23 +13,24 @@
 # limitations under the License.
 
 import pytest
+from support import expand, near, pinch, pose, transform
 import xacro
-
-from support import expand, pinch, pose, transform, near
 
 
 @pytest.mark.parametrize('product', ['parallel_link', 'pinch_gripper'])
 def test_component_entry_uses_own_configuration(product):
     data = pinch()
-    reference = dict(parent='base_link', emit=True,
-                     origin=pose(.01, .02, .10, .2, .3, .4))
+    reference = {
+        'parent': 'base_link',
+        'emit': True,
+        'origin': pose(0.01, 0.02, 0.10, 0.2, 0.3, 0.4),
+    }
     data['struct/reference_points.yaml'] = {
         'hand_tcp': reference,
-        'hidden': dict(parent='base_link', emit=False, origin=pose())}
+        'hidden': {'parent': 'base_link', 'emit': False, 'origin': pose()}}
     files = {f'end_effector/{product}/config/{name}': value
              for name, value in data.items()}
-    arguments = dict(entry='urdf/component.urdf.xacro',
-                     component=f'end_effector/{product}')
+    arguments = {'entry': 'urdf/component.urdf.xacro', 'component': f'end_effector/{product}'}
     robot = expand(files=files, **arguments)
     assert robot.find("link[@name='world']") is not None
     assert robot.find("link[@name='hidden']") is None

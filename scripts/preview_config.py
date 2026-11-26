@@ -32,7 +32,9 @@ def expand_preview_model(path, mappings, preset):
             for key in joints:
                 node = doc.createElement('preview_binding')
                 node.setAttribute(
-                    'name', '${component_descriptions[%r]["joint_name_map"][%r]}' % (component, key))
+                    'name',
+                    '${component_descriptions[%r]["joint_name_map"][%r]}' % (component, key),
+                )
                 doc.documentElement.appendChild(node)
                 bindings.append((component, key, node))
     xacro.process_doc(doc, mappings=mappings)
@@ -44,7 +46,8 @@ def expand_preview_model(path, mappings, preset):
 
 
 def resolve_initial_positions(preset, joint_name_maps, robot_description, overrides=None):
-    """Resolve init_pos, optionally overridden by {system_name: {idx: position}}.
+    """
+    Resolve init_pos, optionally overridden by {system_name: {idx: position}}.
 
     Omitted positions stay omitted. Returned names are the generated URDF names.
     """
@@ -72,7 +75,10 @@ def resolve_initial_positions(preset, joint_name_maps, robot_description, overri
                     entries[idx] if idx in entries else config['init_pos'])
                 name = joint_name_maps[component][key]
                 joint = joints[name]
-                if joint.get('type') not in ('revolute', 'continuous', 'prismatic') or joint.find('mimic') is not None:
+                if (
+                    joint.get('type') not in ('revolute', 'continuous', 'prismatic')
+                    or joint.find('mimic') is not None
+                ):
                     raise ValueError(
                         f'Cannot initialize dependent or fixed joint {name}')
                 if not math.isfinite(value):

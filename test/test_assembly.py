@@ -14,10 +14,24 @@
 
 from copy import deepcopy
 import itertools
-import pytest
-import xacro
 
-from support import assemble, chain, component, installed_tool, model, multiply, near, physical_equal, pinch, pose, poses, preset, transform
+import pytest
+from support import (
+    assemble,
+    chain,
+    component,
+    installed_tool,
+    model,
+    multiply,
+    near,
+    physical_equal,
+    pinch,
+    pose,
+    poses,
+    preset,
+    transform,
+)
+import xacro
 
 
 @pytest.mark.parametrize('kind', ['arm', 'body'])
@@ -65,8 +79,8 @@ def test_names_and_mimics_follow_configuration(product):
     for joint in data['joint/joint_axes.yaml'].values():
         joint['axis'].update(x=.6, y=.8, z=0.)
     spec = preset(a=component('end_effector', product, 'alpha_'),
-                  b=component('end_effector', product, 'beta_', connection=dict(attach_to='a'),
-                              reflect=dict(x=1, y=-1, z=1)))
+                  b=component('end_effector', product, 'beta_', connection={'attach_to': 'a'},
+                              reflect={'x': 1, 'y': -1, 'z': 1}))
     robot = assemble(spec, {'a': data, 'b': data})
     names = {key: cfg.get('name', key) for key, cfg in
              data['struct/topology.yaml']['joints'].items()}
@@ -108,10 +122,14 @@ def test_names_and_mimics_follow_configuration(product):
 def test_reference_emission_preserves_composed_mount_pose():
     parent, child = model(), model()
     offset = pose(.03, -.02, .01, .1, .2, -.3)
-    spec = preset(parent=component(product='parent', prefix='parent_',
-                                   reflect=dict(x=1, y=-1, z=1)),
-                  child=component(product='child', prefix='child_',
-                                  connection=dict(attach_to='parent', parent_reference_point='port', origin=offset)))
+    spec = preset(
+        parent=component(product='parent', prefix='parent_', reflect={'x': 1, 'y': -1, 'z': 1}),
+        child=component(
+            product='child',
+            prefix='child_',
+            connection={'attach_to': 'parent', 'parent_reference_point': 'port', 'origin': offset},
+        ),
+    )
     reflection = [[float(i == j) * (1, -1, 1, 1)[i]
                    for j in range(4)] for i in range(4)]
     reference = transform(
@@ -140,11 +158,16 @@ def test_overrides_are_applied_before_reflection(tool):
     data = pinch() if tool else chain()
     name = 'joint1' if tool else 'pivot'
     origin = pose(.03, .04, .05, .2, -.3, .4)
-    limit = dict(lower=-.2, upper=.7, effort=12, velocity=4)
-    spec = preset(unit=component('end_effector' if tool else 'arm',
-                                 'pinch_gripper' if tool else 'fixture',
-                                 reflect=dict(x=1, y=-1, z=1),
-                                 origin_override_joints={name: origin}, limit_override_joints={name: limit}))
+    limit = {'lower': -.2, 'upper': .7, 'effort': 12, 'velocity': 4}
+    spec = preset(
+        unit=component(
+            'end_effector' if tool else 'arm',
+            'pinch_gripper' if tool else 'fixture',
+            reflect={'x': 1, 'y': -1, 'z': 1},
+            origin_override_joints={name: origin},
+            limit_override_joints={name: limit},
+        )
+    )
     robot = assemble(spec, {'unit': data})
     emitted_name = data['struct/topology.yaml']['joints'][name].get(
         'name', name)
@@ -164,8 +187,19 @@ def test_reflection_selection_preserves_unselected_joints(product):
     data = pinch()
     for joint in data['joint/joint_axes.yaml'].values():
         joint['axis'].update(x=.6, y=.8, z=0.)
-    spec = preset(tool=component('end_effector', product, 'tool_',
-                                 reflect=dict(x=1, y=-1, z=1, include=dict(links=['base_link'], joints=[], reference_points=[]))))
+    spec = preset(
+        tool=component(
+            'end_effector',
+            product,
+            'tool_',
+            reflect={
+                'x': 1,
+                'y': -1,
+                'z': 1,
+                'include': {'links': ['base_link'], 'joints': [], 'reference_points': []},
+            },
+        )
+    )
     robot = assemble(spec, {'tool': data})
     base = robot.find("link[@name='tool_ee_base_link']/inertial")
     source = data['inertials/nominal.yaml']['base_link']
@@ -199,14 +233,13 @@ def test_folding_preserves_physical_properties_and_frames():
     spec, data = installed_tool(False)
     data['tool']['struct/topology.yaml']['joints']['joint2']['parent'] = 'link1'
     data['arm']['struct/reference_points.yaml']['port']['emit'] = True
-    geometry = dict(mesh='package://fixture_meshes/shape.stl',
-                    scale=dict(x=1, y=1, z=1))
-    shape = dict(origin=pose(.02, -.04, .01, .2, .1, -.3), geometry=geometry)
+    geometry = {'mesh': 'package://fixture_meshes/shape.stl', 'scale': {'x': 1, 'y': 1, 'z': 1}}
+    shape = {'origin': pose(.02, -.04, .01, .2, .1, -.3), 'geometry': geometry}
     data['tool']['link/visuals.yaml']['default']['base_link'] = deepcopy(shape)
     data['tool']['link/collisions.yaml']['default']['base_link'] = deepcopy(
         shape)
-    spec['tool']['reflect'] = dict(x=1, y=-1, z=1, include=dict(
-        links=['base_link'], joints=[], reference_points=[]))
+    spec['tool']['reflect'] = {'x': 1, 'y': -1, 'z': 1, 'include': {
+        'links': ['base_link'], 'joints': [], 'reference_points': []}}
     spec['tool']['origin_override_joints'] = {
         'joint1': pose(.04, .03, .02, .3, .2, .1)}
     first = assemble(spec, data, emit_grasp_frame=True)
@@ -237,20 +270,35 @@ def test_folding_requires_enabled_empty_tip_and_child(mode):
 
 def test_geometry_groups_follow_input_geometry():
     data = model(('root', 'extra'), {
-        'mount': dict(type='fixed', parent='root', child='extra')})
-    boxes = [dict(name='first', origin=pose(x=.2), geometry=dict(box=dict(x=.2, y=.3, z=.4))),
-             dict(name='second', origin=pose(y=.7), geometry=dict(box=dict(x=.1, y=.8, z=.2)))]
-    visual = dict(origin=pose(z=.3), geometry=dict(
-        mesh='package://fixture_meshes/default.stl', scale=dict(x=1, y=1, z=1)))
-    alternate = dict(origin=pose(z=.6), geometry=dict(
-        mesh='package://fixture_meshes/detail.stl', scale=dict(x=2, y=3, z=4)))
-    data['link/visuals.yaml'] = dict(
-        default=dict(root=visual, extra=visual), detail=dict(root=alternate))
-    data['link/collisions.yaml'] = dict(
-        default=dict(root=boxes, extra=boxes[0]), simple=dict(root=boxes[1]))
+        'mount': {'type': 'fixed', 'parent': 'root', 'child': 'extra'}})
+    boxes = [
+        {
+            'name': 'first',
+            'origin': pose(x=0.2),
+            'geometry': {'box': {'x': 0.2, 'y': 0.3, 'z': 0.4}},
+        },
+        {
+            'name': 'second',
+            'origin': pose(y=0.7),
+            'geometry': {'box': {'x': 0.1, 'y': 0.8, 'z': 0.2}},
+        },
+    ]
+    visual = {'origin': pose(z=.3), 'geometry': {
+        'mesh': 'package://fixture_meshes/default.stl', 'scale': {'x': 1, 'y': 1, 'z': 1}}}
+    alternate = {'origin': pose(z=.6), 'geometry': {
+        'mesh': 'package://fixture_meshes/detail.stl', 'scale': {'x': 2, 'y': 3, 'z': 4}}}
+    data['link/visuals.yaml'] = {
+        'default': {'root': visual, 'extra': visual}, 'detail': {'root': alternate}}
+    data['link/collisions.yaml'] = {
+        'default': {'root': boxes, 'extra': boxes[0]}, 'simple': {'root': boxes[1]}}
     spec = preset(unit=component())
-    for visual_group, collision_group in ((None, None), ('default', 'default'),
-                                          ('detail', 'default'), ('default', 'simple'), ('detail', 'simple')):
+    for visual_group, collision_group in (
+        (None, None),
+        ('default', 'default'),
+        ('detail', 'default'),
+        ('default', 'simple'),
+        ('detail', 'simple'),
+    ):
         if visual_group is not None:
             spec['unit'].update(visuals=visual_group,
                                 collisions=collision_group)

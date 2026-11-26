@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def pose(x=0, y=0, z=0, roll=0, pitch=0, yaw=0):
-    return dict(x=x, y=y, z=z, roll=roll, pitch=pitch, yaw=yaw)
+    return {'x': x, 'y': y, 'z': z, 'roll': roll, 'pitch': pitch, 'yaw': yaw}
 
 
 def identity():
@@ -106,7 +106,9 @@ def package_share_at(path):
 
 
 def expand(files=None, version='v2.0', entry=None, **arguments):
-    entry = entry or f'assets/robot/openarm_{version}/urdf/openarm_{"v10" if version == "v1.0" else "v20"}.urdf.xacro'
+    if not entry:
+        name = 'v10' if version == 'v1.0' else 'v20'
+        entry = f'assets/robot/openarm_{version}/urdf/openarm_{name}.urdf.xacro'
     arguments = {k: str(v).lower() if isinstance(v, bool) else str(v)
                  for k, v in arguments.items()}
     with tempfile.TemporaryDirectory() as directory:
@@ -135,33 +137,73 @@ def expand(files=None, version='v2.0', entry=None, **arguments):
 
 def model(links=('root',), joints=None):
     joints = joints or {}
-    return {'struct/topology.yaml': dict(links={name: {} for name in links}, joints=deepcopy(joints)),
-            'struct/reference_points.yaml': {'port': dict(parent=links[-1], emit=False, origin=pose(.1, .2, .3, .2, -.1, .3))},
-            'joint/joint_origins.yaml': {j: dict(origin=pose(z=.1)) for j in joints},
-            'joint/joint_axes.yaml': {j: dict(axis=dict(x=0, y=0, z=1)) for j in joints},
-            'joint/joint_limits.yaml': {j: dict(limit=dict(lower=-.4, upper=.8, effort=8, velocity=2)) for j in joints},
-            'inertials/nominal.yaml': {links[0]: dict(origin=pose(.01, .02, .03), mass=2.3,
-                                                      inertia=dict(xx=.04, yy=.05, zz=.06, xy=.001, xz=.002, yz=.003))},
-            'link/visuals.yaml': {'default': {}}, 'link/collisions.yaml': {'default': {}}}
+    return {
+        'struct/topology.yaml': {
+            'links': {name: {} for name in links},
+            'joints': deepcopy(joints),
+        },
+        'struct/reference_points.yaml': {
+            'port': {
+                'parent': links[-1],
+                'emit': False,
+                'origin': pose(0.1, 0.2, 0.3, 0.2, -0.1, 0.3),
+            }
+        },
+        'joint/joint_origins.yaml': {j: {'origin': pose(z=0.1)} for j in joints},
+        'joint/joint_axes.yaml': {j: {'axis': {'x': 0, 'y': 0, 'z': 1}} for j in joints},
+        'joint/joint_limits.yaml': {
+            j: {'limit': {'lower': -0.4, 'upper': 0.8, 'effort': 8, 'velocity': 2}} for j in joints
+        },
+        'inertials/nominal.yaml': {
+            links[0]: {
+                'origin': pose(0.01, 0.02, 0.03),
+                'mass': 2.3,
+                'inertia': {
+                    'xx': 0.04,
+                    'yy': 0.05,
+                    'zz': 0.06,
+                    'xy': 0.001,
+                    'xz': 0.002,
+                    'yz': 0.003,
+                },
+            }
+        },
+        'link/visuals.yaml': {'default': {}},
+        'link/collisions.yaml': {'default': {}},
+    }
 
 
 def chain():
     return model(('root', 'middle', 'tip'), {
-        'pivot': dict(type='revolute', parent='root', child='middle'),
-        'end': dict(type='revolute', parent='middle', child='tip')})
+        'pivot': {'type': 'revolute', 'parent': 'root', 'child': 'middle'},
+        'end': {'type': 'revolute', 'parent': 'middle', 'child': 'tip'}})
 
 
 def pinch():
-    data = model(('base_link', 'link1', 'link2'), {
-        'joint1': dict(name='finger_joint1', type='revolute', parent='base_link', child='link1'),
-        'joint2': dict(name='finger_joint2', type='revolute', parent='base_link', child='link2')})
+    data = model(
+        ('base_link', 'link1', 'link2'),
+        {
+            'joint1': {
+                'name': 'finger_joint1',
+                'type': 'revolute',
+                'parent': 'base_link',
+                'child': 'link1',
+            },
+            'joint2': {
+                'name': 'finger_joint2',
+                'type': 'revolute',
+                'parent': 'base_link',
+                'child': 'link2',
+            },
+        },
+    )
     data['struct/topology.yaml']['links'] = {
-        'base_link': dict(name='ee_base_link'),
-        'link1': dict(name='ee_link1'), 'link2': dict(name='ee_link2')}
-    data['struct/topology.yaml']['joints']['joint2']['mimic'] = dict(
-        target='joint1', multiplier=-1, offset=.1)
-    data['struct/reference_points.yaml'] = {'grasp_frame': dict(
-        parent='base_link', emit=False, origin=pose(z=.12))}
+        'base_link': {'name': 'ee_base_link'},
+        'link1': {'name': 'ee_link1'}, 'link2': {'name': 'ee_link2'}}
+    data['struct/topology.yaml']['joints']['joint2']['mimic'] = {
+        'target': 'joint1', 'multiplier': -1, 'offset': .1}
+    data['struct/reference_points.yaml'] = {'grasp_frame': {
+        'parent': 'base_link', 'emit': False, 'origin': pose(z=.12)}}
     return data
 
 
@@ -171,7 +213,10 @@ def component(kind='body', product='fixture', prefix='unit_', **extra):
 
 
 def preset(**components):
-    return dict(robot=dict(name='fixture', root_frame='world', components=list(components)), **components)
+    return dict(
+        robot={'name': 'fixture', 'root_frame': 'world', 'components': list(components)},
+        **components,
+    )
 
 
 def files_for(spec, models, version='v2.0'):
@@ -185,7 +230,7 @@ def files_for(spec, models, version='v2.0'):
 
 
 def assemble(spec, models, version='v2.0', **arguments):
-    args = dict(robot_preset='fixture', ros2_control=False)
+    args = {'robot_preset': 'fixture', 'ros2_control': False}
     args.update(arguments)
     return expand(files_for(spec, models, version), version=version, **args)
 
@@ -195,9 +240,19 @@ def installed_tool(collapse=False):
     arm['struct/topology.yaml']['collapse_empty_end'] = collapse
     arm['struct/reference_points.yaml']['port']['origin'] = pose(
         .02, -.03, .04, .2, -.3, .1)
-    spec = preset(arm=component('arm', 'fixture_arm', 'arm_'),
-                  tool=component('end_effector', 'pinch_gripper', 'tool_',
-                                 connection=dict(attach_to='arm', parent_reference_point='port', origin=pose(y=.02, yaw=.4))))
+    spec = preset(
+        arm=component('arm', 'fixture_arm', 'arm_'),
+        tool=component(
+            'end_effector',
+            'pinch_gripper',
+            'tool_',
+            connection={
+                'attach_to': 'arm',
+                'parent_reference_point': 'port',
+                'origin': pose(y=0.02, yaw=0.4),
+            },
+        ),
+    )
     return spec, {'arm': arm, 'tool': tool}
 
 
@@ -241,10 +296,13 @@ def physical_equal(first, second):
                     def world_tensor(element, world):
                         raw = element.find('inertia')
                         tensor = [
-                            [float(raw.get('i'+x+y if x <= y else 'i'+y+x)) for y in 'xyz'] for x in 'xyz']
+                            [float(raw.get('i' + x + y if x <= y else 'i' + y + x)) for y in 'xyz']
+                            for x in 'xyz'
+                        ]
                         rotation = [row[:3] for row in world[:3]]
                         return multiply(multiply(rotation, tensor), list(zip(*rotation)))
                     near(world_tensor(before, wa), world_tensor(after, wb))
                 else:
-                    assert ET.canonicalize(ET.tostring(before.find('geometry')), strip_text=True) == ET.canonicalize(
-                        ET.tostring(after.find('geometry')), strip_text=True)
+                    assert ET.canonicalize(
+                        ET.tostring(before.find('geometry')), strip_text=True
+                    ) == ET.canonicalize(ET.tostring(after.find('geometry')), strip_text=True)

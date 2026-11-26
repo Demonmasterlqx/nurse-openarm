@@ -15,7 +15,7 @@
 from pathlib import Path
 from urllib.parse import urlparse
 
-from support import ROOT, expand, packages
+from support import expand, packages, ROOT
 import yaml
 
 

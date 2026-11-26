@@ -13,10 +13,10 @@
 # limitations under the License.
 
 from xml.parsers.expat import ExpatError
-import pytest
-import xacro
 
+import pytest
 import support
+import xacro
 
 
 def test_zed_adapter_forwards_configuration(tmp_path):
@@ -24,27 +24,46 @@ def test_zed_adapter_forwards_configuration(tmp_path):
     from unittest.mock import patch
     vendor = tmp_path/'zed'
     (vendor/'urdf').mkdir(parents=True)
-    (vendor/'urdf/zed_macro.urdf.xacro').write_text('''<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+    (
+        vendor / 'urdf/zed_macro.urdf.xacro'
+    ).write_text("""<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
       <xacro:macro name="zed_camera" params="name model custom_baseline enable_gnss *origin">
         <link name="${name}_camera_link"/>
-        <delegate name="${name}" model="${model}" baseline="${custom_baseline}" gnss="${enable_gnss}">
+        <delegate name="${name}" model="${model}"
+            baseline="${custom_baseline}" gnss="${enable_gnss}">
           <xacro:insert_block name="origin"/>
         </delegate>
       </xacro:macro>
-    </robot>''')
+    </robot>""")
     original = support.packages.get_package_share_directory
-    config = dict(camera_model='zedm', custom_baseline=.07,
-                  enable_gnss=True, gnss_origin=support.pose(x=.02))
+    config = {
+        'camera_model': 'zedm',
+        'custom_baseline': 0.07,
+        'enable_gnss': True,
+        'gnss_origin': support.pose(x=0.02),
+    }
     mount = support.pose(.1, -.2, .3, .2, -.1, .4)
     for camera_name in (None, 'inspection'):
         cfg = deepcopy(config)
         if camera_name is not None:
             cfg['camera_name'] = camera_name
-        spec = support.preset(support=support.component(product='fixture_support', prefix='support_'),
-                              camera=dict(type='sensor', product='zed', config=cfg, prefix='front_', enabled=True,
-                                          connection=dict(attach_to='support', origin=mount)),
-                              child=support.component(connection=dict(attach_to='camera')))
-        with patch.object(support.packages, 'get_package_share_directory', lambda name: str(vendor) if name == 'zed_description' else original(name)):
+        spec = support.preset(
+            support=support.component(product='fixture_support', prefix='support_'),
+            camera={
+                'type': 'sensor',
+                'product': 'zed',
+                'config': cfg,
+                'prefix': 'front_',
+                'enabled': True,
+                'connection': {'attach_to': 'support', 'origin': mount},
+            },
+            child=support.component(connection={'attach_to': 'camera'}),
+        )
+        with patch.object(
+            support.packages,
+            'get_package_share_directory',
+            lambda name: str(vendor) if name == 'zed_description' else original(name),
+        ):
             robot = support.assemble(
                 spec, {'support': support.model(), 'child': support.model()})
         name = camera_name or 'front_zed'
@@ -60,8 +79,10 @@ def test_zed_adapter_forwards_configuration(tmp_path):
 
 
 def loader_input():
-    spec = support.preset(a=support.component(product='fixture_a', prefix='first_'),
-                          b=support.component(product='fixture_b', prefix='second_', connection=dict(attach_to='a')))
+    spec = support.preset(
+        a=support.component(product='fixture_a', prefix='first_'),
+        b=support.component(product='fixture_b', prefix='second_', connection={'attach_to': 'a'}),
+    )
     second = support.model(('other',))
     second['inertials/nominal.yaml']['other']['mass'] = 4.2
     return support.files_for(spec, {'a': support.model(), 'b': second})
@@ -75,20 +96,26 @@ def test_unknown_product_uses_default_generator():
 
 def test_component_hooks_are_scoped_to_their_component():
     files = loader_input()
-    files['presets/v2/fixture.yaml']['a']['config'] = dict(mass=7.1)
-    files['body/fixture_a/urdf/component.xacro'] = '''<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:macro name="describe_component" params="component_name component_cfg config_root options out_name">
-    <xacro:openarm_describe_config_component component_name="${component_name}" component_cfg="${component_cfg}"
+    files['presets/v2/fixture.yaml']['a']['config'] = {'mass': 7.1}
+    files[
+        'body/fixture_a/urdf/component.xacro'
+    ] = """<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="describe_component"
+        params="component_name component_cfg config_root options out_name">
+    <xacro:openarm_describe_config_component component_name="${component_name}"
+        component_cfg="${component_cfg}"
       config_root="${config_root}" options="${options}" out_name="d"/>
     <xacro:property name="i" value="${d['inertials']}"/>
-    <xacro:property name="i" value="${dict(i, root=dict(i['root'], mass=d['config']['mass']))}" lazy_eval="false"/>
+    <xacro:property name="i" value="${dict(i, root=dict(i['root'], mass=d['config']['mass']))}"
+        lazy_eval="false"/>
     <xacro:property name="${out_name}" value="${dict(d, inertials=i)}" scope="parent"/>
   </xacro:macro>
   <xacro:macro name="emit_component" params="component_desc component_runtime options">
-    <xacro:openarm_emit_config_component component_desc="${component_desc}" component_runtime="${component_runtime}" options="${options}"/>
+    <xacro:openarm_emit_config_component component_desc="${component_desc}"
+        component_runtime="${component_runtime}" options="${options}"/>
     <hook name="${component_desc['prefix']}"/>
   </xacro:macro>
-</robot>'''
+</robot>"""
     robot = support.expand(files, robot_preset='fixture', ros2_control=False)
     assert [item.get('name') for item in robot.findall('hook')] == ['first_']
     assert float(robot.find(
@@ -98,11 +125,13 @@ def test_component_hooks_are_scoped_to_their_component():
         "link[@name='second_other']/inertial/mass").get('value')) == expected
 
 
-@pytest.mark.parametrize('interface', ['<robot><broken', '''<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+@pytest.mark.parametrize('interface', [
+    '<robot><broken',
+    """<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:macro name="emit_component" params="component_desc component_runtime options">
     <xacro:include filename="${component_desc['component_dir']}/missing.xacro"/>
   </xacro:macro>
-</robot>'''])
+</robot>"""])
 def test_broken_component_hook_does_not_use_fallback(interface):
     files = loader_input()
     files['body/fixture_a/urdf/component.xacro'] = interface
@@ -112,16 +141,30 @@ def test_broken_component_hook_does_not_use_fallback(interface):
 
 def control_input(product='openarm_v2.0'):
     names = ['root'] + [f'link{i}' for i in range(1, 8)]
-    data = support.model(names, {f'joint{i}': dict(
-        type='revolute', parent=names[i-1], child=names[i]) for i in range(1, 8)})
+    data = support.model(names, {f'joint{i}': {
+        'type': 'revolute', 'parent': names[i-1], 'child': names[i]} for i in range(1, 8)})
     data['control/control_gains.yaml'] = {
-        f'joint{i}': dict(kp=10+i, kd=i/10) for i in range(1, 8)}
-    spec = support.preset(arm=support.component('arm', product, 'openarm_right_'),
-                          tool=support.component('end_effector', 'pinch_gripper', 'openarm_right_', connection=dict(attach_to='arm')))
-    spec['systems'] = {'fixture_system': dict(
-        hardware_plugin='openarm_hardware/OpenArmHW', can_interface='can_test', can_fd=True,
-        joints=dict(arm={name: dict(idx=i) for i, name in enumerate(data['struct/topology.yaml']['joints'])},
-                    tool=dict(joint1=dict(idx=8))))}
+        f'joint{i}': {'kp': 10+i, 'kd': i/10} for i in range(1, 8)}
+    spec = support.preset(
+        arm=support.component('arm', product, 'openarm_right_'),
+        tool=support.component(
+            'end_effector', 'pinch_gripper', 'openarm_right_', connection={'attach_to': 'arm'}
+        ),
+    )
+    spec['systems'] = {
+        'fixture_system': {
+            'hardware_plugin': 'openarm_hardware/OpenArmHW',
+            'can_interface': 'can_test',
+            'can_fd': True,
+            'joints': {
+                'arm': {
+                    name: {'idx': i}
+                    for i, name in enumerate(data['struct/topology.yaml']['joints'])
+                },
+                'tool': {'joint1': {'idx': 8}},
+            },
+        }
+    }
     return spec, {'arm': data, 'tool': support.pinch()}
 
 
@@ -150,9 +193,13 @@ def test_control_joints_follow_model_names_and_enabled_components():
         assert active == expected
         assert {joint.get('name')
                 for joint in robot.findall('ros2_control/joint')} == active
-        expected_indices = {spec[component]['prefix'] + data[component]['struct/topology.yaml']['joints'][name].get('name', name): cfg['idx']
-                            for component, joints in spec['systems']['fixture_system']['joints'].items()
-                            if spec[component]['enabled'] for name, cfg in joints.items()}
+        expected_indices = {
+            spec[component]['prefix']
+            + data[component]['struct/topology.yaml']['joints'][name].get('name', name): cfg['idx']
+            for component, joints in spec['systems']['fixture_system']['joints'].items()
+            if spec[component]['enabled']
+            for name, cfg in joints.items()
+        }
         actual_indices = {joint.get('name'): int(joint.find("param[@name='idx']").text)
                           for joint in robot.findall('ros2_control/joint')}
         for joint in robot.findall('ros2_control/joint'):
@@ -164,16 +211,21 @@ def test_control_joints_follow_model_names_and_enabled_components():
 
     data['arm']['struct/topology.yaml']['collapse_empty_end'] = True
     spec['tool']['connection']['parent_reference_point'] = 'port'
-    spec['systems']['fixture_system']['joints']['tool']['joint2'] = dict(
-        idx=9)
+    spec['systems']['fixture_system']['joints']['tool']['joint2'] = {
+        'idx': 9}
     files = support.files_for(spec, data)
-    files['end_effector/pinch_gripper/urdf/component.xacro'] = '''<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-      <xacro:macro name="describe_component" params="component_name component_cfg config_root options out_name">
-        <xacro:openarm_describe_config_component component_name="${component_name}" component_cfg="${component_cfg}"
+    files[
+        'end_effector/pinch_gripper/urdf/component.xacro'
+    ] = """<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+      <xacro:macro name="describe_component"
+        params="component_name component_cfg config_root options out_name">
+        <xacro:openarm_describe_config_component component_name="${component_name}"
+        component_cfg="${component_cfg}"
           config_root="${config_root}" options="${options}" out_name="description"/>
-        <xacro:property name="${out_name}" value="${dict(description, joint_mimics=dict())}" scope="parent" lazy_eval="false"/>
+        <xacro:property name="${out_name}" value="${dict(description, joint_mimics=dict())}"
+            scope="parent" lazy_eval="false"/>
       </xacro:macro>
-    </robot>'''
+    </robot>"""
     robot = support.expand(files, robot_preset='fixture',
                            ros2_control=True, use_fake_hardware=True)
     assert robot.find("joint[@name='tool_finger_joint2']/mimic") is None
@@ -187,14 +239,25 @@ def test_control_joints_follow_model_names_and_enabled_components():
     spec, data = control_input()
     joints = list(data['arm']['struct/topology.yaml']['joints'])
     spec['systems'] = {
-        'shoulder': dict(joints=dict(arm={name: dict(idx=2*i-1) for i, name in enumerate(joints[:4], 1)})),
-        'wrist': dict(joints=dict(arm={name: dict(idx=2*i-1) for i, name in enumerate(joints[4:], 1)},
-                                  tool=dict(joint1=dict(idx=7))))}
+        'shoulder': {
+            'joints': {'arm': {name: {'idx': 2 * i - 1} for i, name in enumerate(joints[:4], 1)}}
+        },
+        'wrist': {
+            'joints': {
+                'arm': {name: {'idx': 2 * i - 1} for i, name in enumerate(joints[4:], 1)},
+                'tool': {'joint1': {'idx': 7}},
+            }
+        },
+    }
     robot = support.assemble(
         spec, data, ros2_control=True, use_fake_hardware=True)
     for name, cfg in spec['systems'].items():
-        expected = {spec[component]['prefix'] + data[component]['struct/topology.yaml']['joints'][joint].get('name', joint) for component,
-                    names in cfg['joints'].items() for joint in names}
+        expected = {
+            spec[component]['prefix']
+            + data[component]['struct/topology.yaml']['joints'][joint].get('name', joint)
+            for component, names in cfg['joints'].items()
+            for joint in names
+        }
         assert {joint.get('name') for joint in robot.find(
             f"ros2_control[@name='{name}']").findall('joint')} == expected
     spec['systems']['shoulder'].update(
@@ -202,11 +265,12 @@ def test_control_joints_follow_model_names_and_enabled_components():
     with pytest.raises(xacro.XacroException, match='seven arm joints'):
         support.assemble(spec, data, ros2_control=True,
                          use_fake_hardware=False)
-    spec['systems']['wrist']['joints']['arm'][joints[0]] = dict(idx=9)
+    spec['systems']['wrist']['joints']['arm'][joints[0]] = {'idx': 9}
     with pytest.raises(xacro.XacroException, match='duplicate joint assignment'):
         support.assemble(spec, data, ros2_control=True, use_fake_hardware=True)
-    spec['systems']['wrist']['joints']['arm']['missing'] = spec['systems']['wrist']['joints']['arm'].pop(
-        joints[0])
+    spec['systems']['wrist']['joints']['arm']['missing'] = spec['systems']['wrist']['joints'][
+        'arm'
+    ].pop(joints[0])
     with pytest.raises(xacro.XacroException, match='unknown joint'):
         support.assemble(spec, data, ros2_control=True, use_fake_hardware=True)
     del spec['systems']['wrist']['joints']['arm']['missing']
@@ -247,8 +311,11 @@ def test_hardware_parameters_follow_input():
     for side in ('left', 'right'):
         spec['systems'] = {f'openarm_{side}_hardware_interface': control}
         control.update(can_fd=True)
-        overrides = dict(left_can_interface='runtime_left',
-                         right_can_interface='runtime_right', can_fd=False)
+        overrides = {
+            'left_can_interface': 'runtime_left',
+            'right_can_interface': 'runtime_right',
+            'can_fd': False,
+        }
         robot = support.assemble(spec, data, ros2_control=True,
                                  use_fake_hardware=False, **overrides)
         hardware = robot.find('ros2_control/hardware')
@@ -261,7 +328,7 @@ def test_hardware_parameters_follow_input():
     for name in ('arm', 'tool'):
         spec[name]['prefix'] = 'openarm_'
     for interface in (None, '', 'can3'):
-        overrides = {} if interface is None else dict(can_interface=interface)
+        overrides = {} if interface is None else {'can_interface': interface}
         robot = support.assemble(spec, data, version='v1.0', ros2_control=True,
                                  use_fake_hardware=False, **overrides)
         hardware = robot.find('ros2_control/hardware')
@@ -292,23 +359,40 @@ def test_hardware_parameters_follow_input():
     files['urdf/backend.xacro'] = """<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
       <xacro:include filename="$(find openarm_description)/assets/common/robot.xacro" />
       <xacro:openarm_robot robot_preset="v1/fixture" use_fake_hardware="false"
-        hardware_overrides="${dict(openarm_hardware_interface=dict(hardware_plugin='fixture/Backend', websocket_port=1337, command_interfaces=['position']))}" />
+        hardware_overrides="${dict(openarm_hardware_interface=dict(
+            hardware_plugin='fixture/Backend', websocket_port=1337,
+            command_interfaces=['position']))}" />
     </robot>"""
     overridden = support.expand(files, entry='urdf/backend.xacro')
     hardware = overridden.find('ros2_control/hardware')
     assert hardware.find('plugin').text == 'fixture/Backend'
     assert {p.get('name'): p.text for p in hardware.findall('param')} == {
         'websocket_port': '1337'}
-    assert [(j.get('name'), j.find("param[@name='idx']").text) for j in overridden.findall('ros2_control/joint')] == [
-        (j.get('name'), j.find("param[@name='idx']").text) for j in robot.findall('ros2_control/joint')]
+    assert [
+        (j.get('name'), j.find("param[@name='idx']").text)
+        for j in overridden.findall('ros2_control/joint')
+    ] == [
+        (j.get('name'), j.find("param[@name='idx']").text)
+        for j in robot.findall('ros2_control/joint')
+    ]
 
 
 def test_articulated_body_control_uses_declared_names():
     data = support.chain()
     data['struct/topology.yaml']['joints']['pivot']['type'] = 'prismatic'
     spec = support.preset(lift=support.component(prefix='platform_'))
-    spec['systems'] = {'lift_control': dict(hardware_plugin='fixture/Lift', device='lift_test',
-                                            joints=dict(lift={name: dict(idx=i) for i, name in enumerate(data['struct/topology.yaml']['joints'])}))}
+    spec['systems'] = {
+        'lift_control': {
+            'hardware_plugin': 'fixture/Lift',
+            'device': 'lift_test',
+            'joints': {
+                'lift': {
+                    name: {'idx': i}
+                    for i, name in enumerate(data['struct/topology.yaml']['joints'])
+                }
+            },
+        }
+    }
     robot = support.assemble(spec, {'lift': data},
                              ros2_control=True, use_fake_hardware=False)
     system = robot.find('ros2_control')
@@ -316,8 +400,11 @@ def test_articulated_body_control_uses_declared_names():
     assert system.find(
         'hardware/plugin').text == spec['systems']['lift_control']['hardware_plugin']
     assert system.find("hardware/param[@name='device']").text == 'lift_test'
-    expected = {spec['lift']['prefix']+name for name,
-                joint in data['struct/topology.yaml']['joints'].items() if joint['type'] != 'fixed'}
+    expected = {
+        spec['lift']['prefix'] + name
+        for name, joint in data['struct/topology.yaml']['joints'].items()
+        if joint['type'] != 'fixed'
+    }
     assert {j.get('name') for j in system.findall('joint')} == expected
 
     robot = support.assemble(spec, {'lift': data}, ros2_control=True,
