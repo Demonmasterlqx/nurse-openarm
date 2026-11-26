@@ -15,15 +15,15 @@
 | 启动参数 | v1 | v2 |
 | --- | --- | --- |
 | `joint` | `openarm_{side}_finger_joint1` | 同左 |
-| `stiffness`、`damping` | 5.0、0.1 | 5.0、0.1 |
+| `stiffness`、`damping` | 15.0、0.1 | 5.0、0.1 |
 | `motor_per_joint_unit` | 23.8 rad/m | 1 rad/rad |
 | `max_velocity` | 0.15 m/s | 2.62 rad/s |
-| `max_position_error` | 0.011 m | 0.19635 rad |
-| `goal_tolerance` | 0.001 m | 0.005 rad |
+| `max_position_error` | 0.0036 m | 0.19635 rad |
+| `goal_tolerance` | 0.003 m | 0.005 rad |
 | `stall_velocity_threshold` | 0.0005 m/s | 0.005 rad/s |
 | `stall_timeout` | 0.2 s | 0.2 s |
 
-两版全行程分别为 0.044 m 和 0.7854 rad，按表中速率走完全程约需 0.29 s 和 0.30 s。初始误差上限取全行程的四分之一。参数在配置时读取。[双臂配置](../openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml) · [v1 覆盖](../openarm_mit_bringup/config/openarm_v1_tips.yaml)
+两版全行程分别为 0.044 m 和 0.7854 rad，按表中速率走完全程约需 0.29 s 和 0.30 s。v1 的误差上限对应电机侧位置反馈力矩 1.2852 N·m。参数在配置时读取。[双臂配置](../openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml) · [v1 覆盖](../openarm_mit_bringup/config/openarm_v1_tips.yaml)
 
 当 `|goal − q| < goal_tolerance` 时，action 成功并返回 `reached_goal=true`。目标尚未到达时，控制器以当前实测位置为锚点，在 `stall_velocity_threshold × stall_timeout` 的位移窗口内累计时间。锚点位移超过窗口就重新计时，累计时间达到 `stall_timeout` 时 action 成功并返回 `stalled=true`。完成后继续保持力限位置命令。feedback 和 result 中的 `position` 是实测关节位置，`effort` 为 0，目前硬件没有有效的夹爪力矩反馈。
 

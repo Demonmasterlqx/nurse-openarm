@@ -33,29 +33,34 @@ def launch_description(nodes, rviz_default):
                 "left_can_interface",
                 "right_can_interface",
                 "can_fd",
+                "feedback_timeout_ms",
             )
         }
         mappings.update(
             robot_preset=f"v{version}/default_bimanual", ros2_control="true"
         )
-        return nodes(version, DESCRIPTION / "urdf/openarm.urdf.xacro", mappings)
+        return nodes(version, DESCRIPTION / "urdf/openarm.urdf.xacro", mappings,
+                     LaunchConfiguration("control_mode").perform(context))
 
     return LaunchDescription(
         [
             DeclareLaunchArgument(
                 "arm_type", default_value="v1.0", choices=list(ARM_VERSIONS)
             ),
+            DeclareLaunchArgument("control_mode", default_value="impedance",
+                                  choices=["impedance", "gravity"]),
             DeclareLaunchArgument("use_fake_hardware", default_value="true"),
             DeclareLaunchArgument("right_can_interface", default_value="can_right"),
             DeclareLaunchArgument("left_can_interface", default_value="can_left"),
             DeclareLaunchArgument("can_fd", default_value="true"),
+            DeclareLaunchArgument("feedback_timeout_ms", default_value="20"),
             DeclareLaunchArgument("rviz", default_value=rviz_default),
             OpaqueFunction(function=setup),
         ]
     )
 
 
-def control_nodes(version, robot_description):
+def control_nodes(version, robot_description, control_mode):
     names = [
         "joint_state_broadcaster",
         "left_mit_controller",
@@ -80,6 +85,9 @@ def control_nodes(version, robot_description):
             parameters=[
                 robot_description,
                 str(BRINGUP_CONFIG / "openarm_bimanual_mit_controllers.yaml"),
+                {f"{side}_mit_controller.node_options_args":
+                     ["--ros-args", "-p", f"initial_control_mode:={control_mode}"]
+                 for side in ("left", "right")},
             ],
         ),
         Node(

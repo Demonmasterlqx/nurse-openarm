@@ -13,11 +13,14 @@ find_package(Eigen3 REQUIRED)
 find_package(generate_parameter_library REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(kdl_parser REQUIRED)
+find_package(openarm_control_msgs REQUIRED)
 find_package(orocos_kdl REQUIRED)
 find_package(pluginlib REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcpputils REQUIRED)
 find_package(realtime_tools REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(trajectory_msgs REQUIRED)
 find_package(urdfdom REQUIRED)
 
@@ -33,7 +36,8 @@ add_library(${PROJECT_NAME} SHARED src/mit_controller.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE openarm_dynamics mit_controller_parameters
   controller_interface::controller_interface hardware_interface::hardware_interface
   pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils realtime_tools::realtime_tools
-  ${control_msgs_TARGETS} ${trajectory_msgs_TARGETS})
+  ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS} ${rcl_interfaces_TARGETS}
+  ${std_msgs_TARGETS} ${trajectory_msgs_TARGETS})
 pluginlib_export_plugin_description_file(controller_interface mit_controller.xml)
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
@@ -58,10 +62,12 @@ if(BUILD_TESTING)
       -o "${test_urdf}"
     BYPRODUCTS "${test_urdf}" VERBATIM)
   ament_add_gtest(test_realtime_allocations test/test_realtime_allocations.cpp)
+  target_include_directories(test_realtime_allocations PRIVATE src)
   target_compile_definitions(test_realtime_allocations PRIVATE TEST_URDF="${test_urdf}")
   target_link_libraries(test_realtime_allocations openarm_dynamics
     controller_interface::controller_interface hardware_interface::hardware_interface
-    pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils ${lifecycle_msgs_TARGETS})
+    pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils ${lifecycle_msgs_TARGETS}
+    ${openarm_control_msgs_TARGETS})
   add_dependencies(test_realtime_allocations test_v2_urdf ${PROJECT_NAME})
 endif()
 

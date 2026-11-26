@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from openarm_mit_common import DESCRIPTION, control_nodes, launch_description, rviz_node
 
 
-def launch_nodes(version, xacro_path, mappings):
+def launch_nodes(version, xacro_path, mappings, control_mode):
     robot = {'robot_description': load_xacro(xacro_path, mappings)}
-    return control_nodes(version, robot) + [rviz_node(DESCRIPTION / 'rviz/bimanual.rviz', [])]
+    return control_nodes(version, robot, control_mode) + [rviz_node(DESCRIPTION / 'rviz/bimanual.rviz', [])]
 
 
 def generate_launch_description():

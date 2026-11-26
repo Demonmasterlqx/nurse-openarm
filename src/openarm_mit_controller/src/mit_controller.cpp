@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -15,12 +17,15 @@
 #include "controller/dynamics.hpp"
 #include "controller_interface/chainable_controller_interface.hpp"
 #include "feedforward.hpp"
+#include "openarm_control_msgs/srv/set_control_mode.hpp"
 #include "openarm_mit_controller/mit_controller_parameters.hpp"
 #include "pluginlib/class_list_macros.hpp"
+#include "rcl_interfaces/msg/parameter_descriptor.hpp"
 #include "rcpputils/filesystem_helper.hpp"
 #include "rcpputils/scope_exit.hpp"
 #include "realtime_tools/realtime_publisher.hpp"
 #include "realtime_tools/realtime_thread_safe_box.hpp"
+#include "std_msgs/msg/string.hpp"
 #include "trajectory_msgs/msg/joint_trajectory_point.hpp"
 
 namespace openarm_mit_controller {
@@ -39,6 +44,9 @@ struct Reference {
   double position, velocity, acceleration;
 };
 using References = std::array<Reference, kJoints>;
+enum class Mode { Impedance = 0, Gravity = 1 };
+using SetMode = openarm_control_msgs::srv::SetControlMode;
+using ModeMsg = std_msgs::msg::String;
 using ReferenceBox = realtime_tools::RealtimeThreadSafeBox<References>;
 
 InterfaceConfiguration JointInterfaces(
@@ -89,12 +97,22 @@ class MitController
   InterfaceConfiguration commands_, states_;
   std::unique_ptr<Dynamics> dynamics_;
   JointValues position_, velocity_, gravity_, coriolis_, inertia_;
+  JointValues static_friction_;
+  std::atomic<Mode> requested_mode_{Mode::Impedance};
+  std::optional<Mode> published_mode_;
+  rclcpp::Service<SetMode>::SharedPtr mode_service_;
+  std::unique_ptr<realtime_tools::RealtimePublisher<ModeMsg>> mode_publisher_;
   std::shared_ptr<ReferenceBox> input_;
   rclcpp::Subscription<Point>::SharedPtr subscription_;
   std::unique_ptr<realtime_tools::RealtimePublisher<State>> publisher_;
 };
 
 CallbackReturn MitController::on_init() {
+  rcl_interfaces::msg::ParameterDescriptor descriptor;
+  descriptor.read_only = true;
+  descriptor.description = "Seven breakaway torques in N m";
+  get_node()->declare_parameter("friction.static",
+                                std::vector<double>(kJoints, 0.0), descriptor);
   param_listener_ = std::make_shared<ParamListener>(get_node());
   return CallbackReturn::SUCCESS;
 }
@@ -146,6 +164,21 @@ bool MitController::ConfigureDynamics() {
 
 CallbackReturn MitController::on_configure(const LifecycleState&) {
   params_ = param_listener_->get_params();
+  const auto fs = get_node()->get_parameter("friction.static").as_double_array();
+  if (!ValidField(fs, false) ||
+      std::any_of(fs.begin(), fs.end(), [](double v) { return v < 0; })) {
+    RCLCPP_ERROR(get_node()->get_logger(),
+                 "friction.static requires seven finite nonnegative torques");
+    return CallbackReturn::ERROR;
+  }
+  const auto& es = params_.friction.static_error;
+  if (!std::all_of(es.begin(), es.end(),
+                   [](double v) { return std::isfinite(v) && v > 0; })) {
+    RCLCPP_ERROR(get_node()->get_logger(),
+                 "friction.static_error values must be finite and positive");
+    return CallbackReturn::ERROR;
+  }
+  std::copy(fs.begin(), fs.end(), static_friction_.begin());
   if (!ConfigureDynamics()) return CallbackReturn::ERROR;
   commands_ = JointInterfaces(params_.joints,
                               {"position", "velocity", "effort", "kp", "kd"});
@@ -175,6 +208,26 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
         input->set(references);
       });
 
+  mode_service_ = get_node()->create_service<SetMode>(
+      "~/set_control_mode", [this](SetMode::Request::ConstSharedPtr request,
+                                  SetMode::Response::SharedPtr response) {
+        if (request->mode == "gravity") {
+          requested_mode_.store(Mode::Gravity);
+        } else if (request->mode == "impedance") {
+          requested_mode_.store(Mode::Impedance);
+        } else {
+          response->message = "Expected impedance or gravity";
+          return;
+        }
+        response->success = true;
+        response->message = "Requested " + request->mode;
+      });
+  mode_publisher_ = std::make_unique<realtime_tools::RealtimePublisher<ModeMsg>>(
+      get_node()->create_publisher<ModeMsg>("~/control_mode", rclcpp::QoS(1).transient_local()));
+  {
+    std::lock_guard lock(mode_publisher_->get_mutex());
+    mode_publisher_->msg_.data.reserve(sizeof("impedance") - 1);
+  }
   publisher_ = std::make_unique<realtime_tools::RealtimePublisher<State>>(
       get_node()->create_publisher<State>("~/controller_state",
                                           rclcpp::SystemDefaultsQoS()));
@@ -190,7 +243,8 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
                              "feedback/velocity",
                              "effort",
                              "kp",
-                             "kd"};
+                             "kd",
+                             "mode"};
     joint.values.resize(joint.interface_names.size());
   }
   return CallbackReturn::SUCCESS;
@@ -229,10 +283,15 @@ CallbackReturn MitController::on_activate(const LifecycleState&) {
   }
   if (!SetReferences(hold)) return CallbackReturn::ERROR;
   input_->set(hold);
+  requested_mode_.store(params_.initial_control_mode == "gravity"
+                            ? Mode::Gravity : Mode::Impedance);
+  published_mode_.reset();
   return CallbackReturn::SUCCESS;
 }
 
 CallbackReturn MitController::on_cleanup(const LifecycleState&) {
+  mode_service_.reset();
+  mode_publisher_.reset();
   subscription_.reset();
   input_.reset();
   return CallbackReturn::SUCCESS;
@@ -247,7 +306,8 @@ return_type MitController::update_reference_from_subscribers(
 
 return_type MitController::update_and_write_commands(const rclcpp::Time& time,
                                                      const rclcpp::Duration&) {
-  if (param_listener_->is_old(params_)) params_ = param_listener_->get_params();
+  param_listener_->try_update_params(params_);
+  const Mode mode = requested_mode_.load();
   for (size_t i = 0; i < kJoints; ++i) {
     const auto position = state_interfaces_[2 * i].get_optional();
     const auto velocity = state_interfaces_[2 * i + 1].get_optional();
@@ -256,43 +316,60 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
     velocity_[i] = *velocity;
   }
   dynamics_->GetGravity(position_.data(), gravity_.data());
-  dynamics_->GetCoriolis(position_.data(), velocity_.data(), coriolis_.data());
-  dynamics_->GetMassMatrixDiagonal(position_.data(), inertia_.data());
+  if (mode == Mode::Impedance) {
+    dynamics_->GetCoriolis(position_.data(), velocity_.data(), coriolis_.data());
+    dynamics_->GetMassMatrixDiagonal(position_.data(), inertia_.data());
+  }
   const bool publish = publisher_->trylock();
   auto unlock_on_error = rcpputils::make_scope_exit([&] {
     if (publish) publisher_->unlock();
   });
   for (size_t i = 0; i < kJoints; ++i) {
-    const auto* ref = &ordered_exported_reference_interfaces_[3 * i];
-    const auto qd = ref[0]->get_optional();
-    const auto vd = ref[1]->get_optional();
-    const auto ad = ref[2]->get_optional();
-    if (!qd || !vd || !ad) return return_type::ERROR;
+    Reference target{position_[i], 0.0, 0.0};
     const auto& f = params_.friction;
-    const double friction =
+    double friction = params_.friction_scale *
         Friction(velocity_[i], f.fc[i], f.k[i], f.fv[i], f.fo[i]);
-    const double effort = Feedforward(params_.gravity_scale * gravity_[i],
-                                      params_.coriolis_scale * coriolis_[i],
-                                      params_.friction_scale * friction,
-                                      params_.inertia_scale * inertia_[i] * *ad,
-                                      params_.max_feedforward_effort[i]);
-    const double kp = params_.stiffness[i], kd = params_.damping[i];
+    double coriolis = 0.0, inertia = 0.0;
+    double kp = 0.0, kd = params_.gravity_mode.damping[i];
+    if (mode == Mode::Impedance) {
+      const auto* ref = &ordered_exported_reference_interfaces_[3 * i];
+      const auto qd = ref[0]->get_optional();
+      const auto vd = ref[1]->get_optional();
+      const auto ad = ref[2]->get_optional();
+      if (!qd || !vd || !ad) return return_type::ERROR;
+      target = {*qd, *vd, *ad};
+      kp = params_.stiffness[i];
+      kd = params_.damping[i];
+      friction += params_.friction_static_scale *
+                  StaticFriction(*qd - position_[i], static_friction_[i], f.static_error[i]);
+      coriolis = params_.coriolis_scale * coriolis_[i];
+      inertia = params_.inertia_scale * inertia_[i] * *ad;
+    }
+    const double effort = Feedforward(params_.gravity_scale * gravity_[i], coriolis,
+                                      friction, inertia, params_.max_feedforward_effort[i]);
     auto* command = &command_interfaces_[5 * i];
-    if (!command[0].set_value(*qd) || !command[1].set_value(*vd) ||
+    if (!command[0].set_value(target.position) ||
+        !command[1].set_value(target.velocity) ||
         !command[2].set_value(effort) || !command[3].set_value(kp) ||
         !command[4].set_value(kd))
       return return_type::ERROR;
     if (publish) {
       auto& values = publisher_->msg_.interface_values[i].values;
-      values[0] = *qd;
-      values[1] = *vd;
-      values[2] = *ad;
+      values[0] = target.position;
+      values[1] = target.velocity;
+      values[2] = target.acceleration;
       values[3] = position_[i];
       values[4] = velocity_[i];
       values[5] = effort;
       values[6] = kp;
       values[7] = kd;
+      values[8] = static_cast<double>(mode);
     }
+  }
+  if (published_mode_ != mode && mode_publisher_->trylock()) {
+    mode_publisher_->msg_.data = mode == Mode::Gravity ? "gravity" : "impedance";
+    mode_publisher_->unlockAndPublish();
+    published_mode_ = mode;
   }
   if (publish) {
     publisher_->msg_.header.stamp = time;

@@ -23,6 +23,17 @@ openarm_mit_controller:
     default_value: [2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5]
     read_only: false
     validation: {fixed_size<>: [7], lower_element_bounds<>: [0.0]}
+  initial_control_mode:
+    type: string
+    read_only: true
+    default_value: impedance
+    validation: {one_of<>: [[impedance, gravity]]}
+  gravity_mode:
+    damping:
+      type: double_array
+      # About one tenth of the v1 impedance damping for hand guiding.
+      default_value: [0.275, 0.25, 0.2, 0.2, 0.07, 0.06, 0.05]
+      validation: {fixed_size<>: [7], lower_element_bounds<>: [0.0]}
   gravity_scale:
     type: double
     default_value: 1.0
@@ -32,10 +43,19 @@ openarm_mit_controller:
   friction_scale:
     type: double
     default_value: 1.0
+  friction_static_scale:
+    type: double
+    default_value: 1.0
   inertia_scale:
     type: double
     default_value: 0.0
   friction:
+    # friction.static is declared in C++ because static is a reserved identifier.
+    static_error:
+      type: double_array
+      read_only: true
+      default_value: [0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005]
+      validation: {fixed_size<>: [7]}
     fc:
       type: double_array
       default_value: [0.306, 0.306, 0.40, 0.166, 0.050, 0.093, 0.172]

@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# impedance or gravity. Accepted requests take effect in the next control update.
+string mode
+---
+bool success
+string message

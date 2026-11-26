@@ -65,14 +65,15 @@ def wait_for_chain(node):
     return listing
 
 
-def run_smoke(launch_file, domain, description, check):
+def run_smoke(launch_file, domain, description, check, control_mode="impedance"):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument('--arm-type', choices=['v1.0', 'v2.0'], default='v1.0')
     parser.add_argument('--domain', type=int, default=domain)
     args = parser.parse_args()
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
     launch = subprocess.Popen(['ros2', 'launch', 'openarm_mit_bringup', launch_file, 'rviz:=false',
-                               'use_fake_hardware:=true', 'arm_type:=' + args.arm_type], start_new_session=True)
+                               'use_fake_hardware:=true', 'control_mode:=' + control_mode,
+                               'arm_type:=' + args.arm_type], start_new_session=True)
     try:
         rclpy.init()
         node = rclpy.create_node('mit_smoke_test')

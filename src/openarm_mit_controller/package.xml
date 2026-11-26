@@ -8,6 +8,8 @@
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
   <depend>controller_interface</depend>
+  <depend>openarm_control_msgs</depend>
+  <depend>std_msgs</depend>
   <depend>control_msgs</depend>
   <depend>eigen</depend>
   <depend>generate_parameter_library</depend>
@@ -15,6 +17,7 @@
   <depend>kdl_parser</depend>
   <depend>liborocos-kdl-dev</depend>
   <depend>pluginlib</depend>
+  <depend>rcl_interfaces</depend>
   <depend>rclcpp</depend>
   <depend>rcpputils</depend>
   <depend>realtime_tools</depend>

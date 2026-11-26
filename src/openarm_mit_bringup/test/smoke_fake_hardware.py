@@ -8,14 +8,14 @@ import subprocess
 from action_msgs.msg import GoalStatus
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import DynamicJointState
+from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from controller_manager_msgs.srv import SwitchController
 from openarm_mit_bringup.openarm_mode import switch_mode
 from rclpy.action import ActionClient
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64
-from trajectory_msgs.msg import JointTrajectoryPoint
+from std_msgs.msg import Float64, String
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from smoke_common import controllers, result, run_smoke, service, until, wait_for_chain
 
@@ -60,6 +60,40 @@ def check(node, arm_type):
                        check=True, timeout=15)
 
     until(node, 'initial MIT telemetry', lambda: len(state) == 7 and JOINTS[3] in measured)
+    modes, right = {}, {}
+    for side in ('left', 'right'):
+        node.create_subscription(String, f'/{side}_mit_controller/control_mode',
+                                 lambda msg, side=side: modes.update({side: msg.data}),
+                                 QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    node.create_subscription(DynamicJointState, '/right_mit_controller/controller_state',
+                             lambda msg: right.update({name: dict(zip(j.interface_names, j.values))
+                                 for name, j in zip(msg.joint_names, msg.interface_values)}), 1)
+
+    def both_modes(mode):
+        return modes == {'left': mode, 'right': mode}
+
+    until(node, 'both arms started in gravity with zero kp', lambda:
+          both_modes('gravity') and field('mode') == [1.0] * 7 and field('kp') == [0.0] * 7
+          and len(right) == 7 and all(j['mode'] == 1 and j['kp'] == 0 for j in right.values()))
+    # Move the JTC reference while gravity holds the measured pose.
+    jtc_error = []
+
+    def read_jtc_error(msg):
+        jtc_error[:] = msg.error.positions
+
+    node.create_subscription(JointTrajectoryControllerState, f'/{JTC}/controller_state', read_jtc_error, 1)
+    trajectory = node.create_publisher(JointTrajectory, f'/{JTC}/joint_trajectory', 1)
+    until(node, 'JTC subscriber', lambda: trajectory.get_subscription_count() == 1)
+    offset = [0.0, 0.0, 0.0, 0.04, 0.0, 0.0, 0.0]
+    trajectory.publish(JointTrajectory(joint_names=JOINTS, points=[JointTrajectoryPoint(
+        positions=offset, time_from_start=Duration(nanosec=200_000_000))]))
+    until(node, 'JTC reference displaced from gravity feedback', lambda:
+          len(jtc_error) == 7 and abs(jtc_error[3] - offset[3]) < 1e-6)
+    print('Chained gravity -> impedance, left JTC reference - feedback [rad]:', jtc_error)
+    subprocess.run(['ros2', 'run', 'openarm_mit_bringup', 'openarm_mode', 'impedance'], check=True, timeout=15)
+    until(node, 'both arms in impedance, held JTC point applied', lambda:
+          both_modes('impedance') and field('mode') == [0.0] * 7 and abs(measured[JOINTS[3]] - 0.04) < 1e-6)
+    wait_for_chain(node)
     # Isolate gravity from the constant friction bias at zero measured speed.
     param('friction_scale', 0.0)
     param('gravity_scale', 0.0)
@@ -100,14 +134,20 @@ def check(node, arm_type):
                                                                  msg.interface_values[0].values)), 1)
     finger_ref = node.create_publisher(Float64, gripper + '/reference', 1)
     until(node, 'gripper reference subscription', lambda: finger_ref.get_subscription_count() == 1)
-    endpoint, error = (0.044, 0.011) if arm_type == 'v1.0' else (-0.7854, 0.19635)
+    endpoint, error, kp = (0.044, 0.0036, 15.0) if arm_type == 'v1.0' else (-0.7854, 0.19635, 5.0)
     finger_ref.publish(Float64(data=2 * endpoint))
     until(node, 'gripper reaches its URDF limit', lambda: state_fields.get('goal') == endpoint
-          and state_fields['allowed_error'] == error and abs(state_fields['feedback/position'] - endpoint) < 1e-6)
+          and state_fields['kp'] == kp and state_fields['allowed_error'] == error
+          and abs(state_fields['feedback/position'] - endpoint) < 1e-6)
     direct = node.create_publisher(JointTrajectoryPoint, f'/{MIT}/reference', 1)
     until(node, 'direct reference subscription', lambda: direct.get_subscription_count() == 1)
+    subprocess.run(['ros2', 'run', 'openarm_mit_bringup', 'openarm_mode', 'gravity'], check=True, timeout=15)
+    until(node, 'independent gravity', lambda: both_modes('gravity') and field('kp') == [0.0] * 7)
     target[3] = 0.25
     direct.publish(JointTrajectoryPoint(positions=target))
+    print('Independent gravity -> impedance, left reference - feedback [rad]:',
+          [q - measured[j] for q, j in zip(target, JOINTS)])
+    switch_mode(node, 'impedance')
     until(node, 'direct position command', lambda: abs(measured[JOINTS[3]] - 0.25) < 1e-5
           and field('reference/position') == target)
     assert field('reference/velocity') == field('reference/acceleration') == [0.0] * 7
@@ -121,12 +161,16 @@ def check(node, arm_type):
     direct.publish(JointTrajectoryPoint(positions=[0.0] * 7))
     activation_time = node.get_clock().now().nanoseconds
     switch(start=[MIT])
-    until(node, 'fresh state after reactivation', lambda: stamp >= activation_time)
+    until(node, 'reactivation restores initial gravity', lambda: stamp >= activation_time
+          and field('mode') == [1.0] * 7 and modes['left'] == 'gravity')
     assert field('reference/position') == target
+    switch_mode(node, 'impedance')
+    until(node, 'reactivated hold survives switching back', lambda: field('mode') == [0.0] * 7
+          and field('reference/position') == target)
     switch_mode(node, 'trajectory')
     wait_for_chain(node)
     print('PASS: reactivation holds the measured pose and discards the inactive reference.')
 
 
 if __name__ == '__main__':
-    run_smoke('openarm_mit.bimanual.launch.py', 188, __doc__, check)
+    run_smoke('openarm_mit.bimanual.launch.py', 188, __doc__, check, control_mode='gravity')

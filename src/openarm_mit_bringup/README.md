@@ -27,6 +27,8 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `use_fake_hardware` | `true` | 两侧均使用 `mock_components/GenericSystem` |
 | `left_can_interface`、`right_can_interface` | `can1`、`can0` | 传给描述包的左右臂 CAN 接口名 |
 | `can_fd` | `true` | 传给描述包的 CAN FD 开关 |
+| `feedback_timeout_ms` | `20` | 硬件逐轴反馈超时时间（正整数，ms），检查包括夹爪 |
+| `control_mode` | `impedance` | 两侧 MIT 的初始控制律，可选 `gravity` 进入拖动示教；两侧 JTC 均按常规激活 |
 | `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用对应版本的规划面板 |
 
 ## 轨迹从 MoveIt 到关节的路径
@@ -59,6 +61,12 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 ```
 
 `openarm_mode` 向 `/controller_manager/switch_controller` 发送一次 `STRICT`、`activate_asap` 请求。进入 teleop 时停用两个手臂 JTC，使两侧 MIT 接收 `/{side}_mit_controller/reference`。切回时重新激活两个手臂 JTC。两侧夹爪始终接收 `gripper_cmd` 和 `/{side}_gripper_controller/reference`（`std_msgs/msg/Float64`），后到的有效输入生效。严格切换要求当前处于相反模式。使用 WebXR 或脚本 dataflow 时由桥接统一接管和交还。[遥操作说明](../../teleop/README.md)
+
+### 拖动示教与恢复阻抗
+
+`ros2 run openarm_mit_bringup openarm_mode gravity` 和 `openarm_mode impedance` 分别调用左右 MIT 的 `~/set_control_mode` 服务，JTC 保持当前状态。可用 `ros2 topic echo /left_mit_controller/control_mode --qos-durability transient_local --once` 读取已生效的模式。
+
+**从 gravity 切回 impedance 会立即恢复原参考。** 链式时，手臂会被拉回 JTC 的旧保持点。非链式时，手臂会被拉回 `~/reference` 的最后一个值。切回前可执行 `openarm_mode teleop` 停用 JTC，把双臂当前位置写为直接参考，再恢复阻抗。保留 JTC 时，切回后应从当前位置重新规划，注意旧保持点可能在新轨迹到达前已产生拉力。遥操作期间不要切到 gravity。
 
 ## 假硬件验证
 

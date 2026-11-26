@@ -1,6 +1,6 @@
 # openarm_ros2 控制框架梳理
 
-梳理日期：2026-11-26。基于本地 `openarm_ros2` 提交 `5fd1268`，以及同工作区的 `openarm_description` 提交 `920660a`。以下源码路径以 `/home/minipc/openarm` 为根；前半部分记录上游入口，末两节说明本工作区的 1 kHz MIT 入口。
+梳理日期：2026-11-26。上游入口基于 `openarm_ros2` 提交 `5fd1268`，硬件生命周期与 MIT 入口按工作区补丁更新。以下源码路径以 `/home/minipc/openarm` 为根；前半部分记录上游入口，末两节说明本工作区的 1 kHz MIT 入口。
 
 ## 控制链路
 
@@ -67,13 +67,11 @@ flowchart TD
 
 源码：`src/openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp`。
 
-1. `on_init()`（123 行）：读取 CAN 接口、左右前缀、夹爪开关、CAN-FD、Kp/Kd，生成关节名称，创建 CAN 对象，注册七个关节电机和可选夹爪，分配状态和命令数组。
-2. `on_configure()`（180 行）：请求并接收电机状态。
-3. `on_activate()`（223 行）：启用状态回调和全部电机，然后调用 `return_to_zero()`。**激活真机即会发送运动目标**，不需要先从 MoveIt 发轨迹。
-4. 循环 `read()`（253 行）：`refresh_all()` / `recv_all()` 后复制关节位置、速度、力矩；夹爪进行坐标换算。
-5. 控制器 `update()`：按轨迹或直通输入更新命令缓冲。
-6. `write()`（285 行）：构造每轴 `{kp, kd, q_des, dq_des, tau_ff}`，通过 `mit_control_all()` 下发，最后 `recv_all(100)`；此处 100 的单位是微秒。
-7. `on_deactivate()`（238 行）：重复三次禁用电机并接收反馈。
+1. `on_init()` 注册七轴和可选夹爪，保存驱动 `MotorLinkStats` 的引用。ros2_control xacro 参数 `feedback_timeout_ms` 默认 20 ms，可在每个系统的 preset 中覆盖。
+2. `on_configure()` 请求并接收状态。`on_activate()` 在使能后等待每个关节的新反馈，缺帧则禁用电机并返回 `ERROR`。七轴和夹爪从各自实测位置插值回零，时长约 2 s。激活真机会发送运动目标。
+3. 循环 `read()` 排空队列，逐轴检查反馈年龄，超时则记录关节与无回复时长并返回 `ERROR`。如果管理器在另一侧回零期间推迟了首拍读取，先进行一次有时限的新反馈确认。
+4. 控制器 `update()` 产生目标和增益。`write()` 发送 MIT 命令并收取已到达的早期回复，余下的在下拍更新前收取。周期读写的首帧等待均为 0 µs。
+5. `on_deactivate()` 重复三次禁用电机并接收反馈。
 
 MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write()` 本身不实现机械臂逆动力学或重力补偿，也没有在该函数内计算最终电机力矩。默认位置控制器只更新 `q_des`；其余命令缓冲初始化为零。
 
@@ -101,9 +99,9 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 ## 上游入口需要注意的实际问题
 
 1. **MoveIt 夹爪 action 不匹配。** 两个版本的 `moveit_controllers.yaml` 指向 `GripperCommand` / `gripper_cmd`，但 demo 实际读取的 bringup YAML 将夹爪加载为 `JointTrajectoryController`，提供的是 `FollowJointTrajectory` / `follow_joint_trajectory`。直接发送夹爪轨迹与 MoveIt 夹爪执行不是同一条接口。应统一两侧接口后再验证 MoveIt 夹爪执行。
-2. **真机启动自动回零。** `return_to_zero()` 先下发一次全零目标，再读取当前位置，之后执行约 2 秒线性插值。它没有等待已到位的反馈判据；日志 `Reached zero position` 不能证明真实到位。回零循环内夹爪又使用头文件固定增益。
+2. **真机启动自动回零。** `Reached zero position` 表示约 2 s 的插值已结束。实际到位误差需从反馈读取，夹爪回零仍使用硬件固定增益。
 3. **模型版本不等于电机型号切换。** launch 支持 v1/v2，URDF 也传递 `arm_type`，但当前硬件 `parse_config()` 不读取该参数，始终使用头文件固定的电机型号与 CAN ID；实际硬件需单独核对。
-4. **故障处理有限。** `read()` / `write()` 正常路径直接返回 OK，没有在此插件中检查通信新鲜度、电机错误码或总线健康状态；命令切换逻辑、NaN/Inf 与具体限位处理也未在该类中实现。不能据此认定系统具有完整故障保护。本次 controller_manager 日志还显示命令限位强制执行关闭，URDF 命令限位在这一层被忽略；这与 MoveIt 自身的规划限位是不同层次。
+4. **反馈超时的覆盖范围。** 陈旧反馈会触发硬件错误。电机故障码、指尖夹持力和机械到位误差仍需单独检查。
 5. **命名空间支持不一致。** 普通 bringup 使用 `arm_prefix` 设置节点命名空间，默认 YAML 用 `/**/` 匹配；它不会改 URDF 的左右关节名或 TF frame ID。MoveIt demo 虽声明 `arm_prefix`，节点和 spawner 仍使用根命名空间。
 6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 MoveIt 入口默认读取 `config/openarm_v1.0/`，传入 `arm_type:=v2.0` 可加载 v2 配置。
 
@@ -113,7 +111,9 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 
 `openarm_mit_bringup/openarm_mit.bimanual.launch.py` 是独立的双臂入口。每侧保留原有 `FollowJointTrajectory` action 名称，由标准 JTC 做样条插值。JTC 的 `joints` 对应物理关节反馈，`command_joints` 依次指向 `<mit_controller>/<joint>`，将期望位置、速度、加速度写给下游 MIT 控制器。每侧另有一个始终 active 的 `openarm_gripper_controller/GripperController`，占用主动指关节的 position、kp 和 kd。它在 URDF 行程内限速，再按实测位置钳位允许误差。
 
-每个 MIT 控制器读取七轴测量位置和速度，用 KDL 计算重力、科氏力和质量矩阵对角项，摩擦补偿使用测量速度。控制器将各项加权后逐轴限幅，并向 OpenArmHW 写入期望位置、期望速度、前馈力矩、kp、kd。七个臂关节的增益命令缓冲由 URDF 增益初始化，原有 position 控制器可继续直接使用硬件。新的调试话题 `/{left,right}_mit_controller/controller_state` 同时给出参考值、反馈和前馈及增益命令。
+每个 MIT 控制器读取七轴测量位置和速度，用 KDL 计算重力、科氏力和质量矩阵对角项，阻抗模式的摩擦补偿分别使用测量速度和位置误差。控制器将各项加权后逐轴限幅，并向 OpenArmHW 写入期望位置、期望速度、前馈力矩、kp、kd。七个臂关节的增益命令缓冲由 URDF 增益初始化，原有 position 控制器可继续直接使用硬件。新的调试话题 `/{left,right}_mit_controller/controller_state` 同时给出参考值、反馈和前馈及增益命令。
+
+`control_mode:=gravity` 让两侧 MIT 在激活时进入拖动示教。实时回路采用实测位置、零期望速度、零 kp 和示教阻尼，前馈保留重力与速度摩擦。`~/set_control_mode` 可在两种参考来源下调用，`~/control_mode` 发布已生效的控制律。恢复 impedance 会重新跟踪 JTC 的保持点或最后一个直接参考。[切换注意事项](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
 
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true

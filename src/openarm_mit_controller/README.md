@@ -2,7 +2,7 @@
 
 # OpenArm MIT 前馈控制器
 
-`openarm_mit_controller/MitController` 为一侧七个臂关节输出 MIT 命令。双臂各运行一个实例，两个夹爪继续使用独立的轨迹控制器。
+`openarm_mit_controller/MitController` 为一侧七个臂关节输出 MIT 命令。双臂各运行一个实例，两个夹爪使用独立的 `GripperController`。
 
 ## 启动与指令
 
@@ -31,23 +31,30 @@ ros2 control switch_controllers --strict --activate left_joint_trajectory_contro
 
 ## 控制律与接口
 
-给定测量位置 $q$、测量速度 $\dot q$ 和期望加速度 $\ddot q_d$，每轴使用以下模型。符号 $c$ 表示 KDL 计算的科氏和离心广义力，$L_i$ 为该轴前馈限幅，单位 N·m。
+给定测量位置 $q$、测量速度 $\dot q$ 和期望加速度 $\ddot q_d$，impedance 模式下每轴使用以下模型。符号 $c$ 表示 KDL 计算的科氏和离心广义力，$L_i$ 为该轴前馈限幅，单位 N·m。
 
 $$
 f_i = F_{c,i}\tanh(0.1 k_i\dot q_i) + F_{v,i}\dot q_i + F_{o,i}
 $$
 
 $$
-\tau_{ff,i}=\operatorname{clip}\!\left(s_g g_i(q)+s_c c_i(q,\dot q)+s_f f_i+s_m M_{ii}(q)\ddot q_{d,i},\;-L_i,\;L_i\right)
+\tau_{ff,i}=\operatorname{clip}\!\left(s_g g_i(q)+s_c c_i(q,\dot q)+s_f f_i+s_s F_{s,i}\tanh((q_{d,i}-q_i)/e_{s,i})+s_m M_{ii}(q)\ddot q_{d,i},\;-L_i,\;L_i\right)
 $$
+
+| 控制律 | 位置与速度命令 | kp / kd | 限幅前的前馈项 |
+| --- | --- | --- | --- |
+| `impedance` | 当前输入参考 | `stiffness` / `damping` | 上式五项 |
+| `gravity`（拖动示教） | 实测位置 / 0 | 0 / `gravity_mode.damping` | 重力与速度摩擦，沿用各自的 scale |
+
+通过 `~/set_control_mode`（`openarm_control_msgs/srv/SetControlMode`）请求模式。未知名称返回 `success=false`。链式和非链式都在下一控制拍采用最新请求，参考值继续由原输入源维护。`~/control_mode`（`std_msgs/msg/String`，transient local）在命令写入后发布，可供晚加入的订阅者读回。切回 impedance 时会恢复 JTC 旧保持点或最后一个直接参考。[拖动后恢复阻抗的步骤](../openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
 
 | 每轴接口 | 含义 |
 | --- | --- |
 | `<mit>/<joint>/{position,velocity,acceleration}` | 下游 MIT 导出的期望位置、速度、加速度，单位 rad、rad/s、rad/s² |
 | `<joint>/{position,velocity}` 状态 | 来自硬件的测量反馈 |
-| `<joint>/{position,velocity,effort,kp,kd}` 命令 | 分别写入 $q_d$、$\dot q_d$、限幅后的 $\tau_{ff}$、stiffness、damping。电机固件执行关节阻抗反馈 |
+| `<joint>/{position,velocity,effort,kp,kd}` 命令 | 写入当前控制律选定的位置、速度、限幅前馈力矩及增益。电机固件执行关节阻抗反馈 |
 
-`~/controller_state` 使用 `control_msgs/msg/DynamicJointState`。每个 `joint_names[i]` 对应一组具名的 `interface_values[i]`，一次采样即可对齐三项 reference、两项 feedback，以及本周期成功写入的 `effort`、`kp`、`kd`。其中 `effort` 是前馈命令，单位 N·m。状态通过 `RealtimePublisher` 发布，发布线程忙时可以跳过一个样本。
+`~/controller_state` 使用 `control_msgs/msg/DynamicJointState`。每个 `joint_names[i]` 对应一组具名的 `interface_values[i]`，一次采样即可对齐三项 reference、两项 feedback，以及本周期成功写入的 `effort`、`kp`、`kd`。`mode` 为 0（impedance）或 1（gravity），三项 `reference/*` 表示本拍采用的目标。其中 `effort` 是前馈命令，单位 N·m。状态通过 `RealtimePublisher` 发布，发布线程忙时可以跳过一个样本。
 
 ## 参数与调试
 
@@ -58,9 +65,15 @@ $$
 | `stiffness`、`damping` | 七个位置增益和速度增益。默认采用描述包 v1 控制增益，kp 为 `[70, 70, 70, 60, 10, 10, 10]`，kd 为 `[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]` |
 | `gravity_scale`、`coriolis_scale`、`friction_scale`、`inertia_scale` | 分别为 $s_g,s_c,s_f,s_m$，默认 `1, 0, 1, 0`，可在线调整 |
 | `friction.fc`、`.k`、`.fv`、`.fo` | 库仑摩擦幅值、tanh 斜率、黏滞系数、常值偏置。默认取 teleop `config/follower.yaml` 的前七项。速度取测量值，静止时摩擦项为 `fo` |
+| `friction.static`、`friction.static_error` | 七轴静摩擦幅值 $F_s$（N·m）和误差尺度 $e_s$（rad，正值），配置时读取。默认分别全 0、全 0.005 |
+| `friction_static_scale` | $s_s$，默认 1.0，可在线调节 |
+| `initial_control_mode` | 只读，每次激活采用，默认 `impedance` |
+| `gravity_mode.damping` | 默认 `[0.275, 0.25, 0.2, 0.2, 0.07, 0.06, 0.05]` N·m·s/rad，取 v1 阻抗阻尼的十分之一，给手动拖动保留少量速度阻尼，待真机评估手感 |
 | `max_feedforward_effort` | 启动时配置的七个对称限幅，默认 `[10, 10, 4.5, 4.5, 1.5, 1.5, 1.5]` N·m。依次取 DM8009(P)、DM4340、DM4310 额定输出力矩（20、9、3 N·m）的 50%，为阻抗反馈留出余量。该限幅只作用于前馈分量 |
 
-双臂配置在 `openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml`。两侧共享的参数默认值集中在 `src/mit_controller_parameters.yaml`，每个实例可单独覆盖。参数库验证所有数组长度为七。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
+双臂配置在 `openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml`。通用增益来自 `src/mit_controller_parameters.yaml`，v1 覆盖在 `openarm_v1_tips.yaml`，每个实例可单独配置。每个关节数组需要七个值。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
+
+标定静摩擦时，先在支撑手臂、低速的条件下逐轴测出正反向刚起动的力矩。用略小于实测静摩擦力矩的 $F_s$，从 `friction_static_scale=0` 缓慢增加，观察保持误差和换向振荡。$e_s$ 越小，零点附近的力矩斜率越陡。若出现极限环，降低有效幅值或增大 $e_s$。v1 右臂 joint2 先取 0.8 N·m，其余轴取零。此项作用于 MIT 控制器激活后的阻抗控制，硬件激活阶段的回零仍用原有增益。
 
 可先在假硬件上关闭 `friction_scale`，在两个静止姿态比较 `effort`，单独观察重力项。以小幅轨迹检查 `reference/position` 和 `feedback/position`。在线修改增益时，可从状态消息读回七轴写入值：
 
@@ -73,7 +86,7 @@ ros2 topic echo /left_mit_controller/controller_state --once
 
 双臂启动包将管理器设为 1 kHz。每侧的 `Dynamics::Init()` 为重力、科氏力和质量矩阵计算预分配 KDL 工作区。配置阶段确定状态消息中的关节名、接口名和数组长度。控制线程取得 `RealtimePublisher` 的锁后，直接填写数值和时间戳，发布线程负责复制消息并发送。
 
-在 v2 假硬件模型上，`test_realtime_allocations` 测得直接激活回调、1000 拍非链式更新和 1000 拍链式更新的调用线程堆分配均为 0。**在线改参会在控制线程采用新参数的那一拍分配堆内存**，因为 `get_params()` 会复制参数数组。参数未变更时只用 `is_old()` 在互斥锁下检查版本。整条控制链的超时次数见[实时内核实测表](../../docs/RT_KERNEL.zh-CN.md)。
+`test_realtime_allocations` 检查激活回调、两种控制律的链式和非链式更新，以及服务切换和采用在线 `friction_static_scale` 的那一拍。控制线程通过 `try_update_params()` 在原有容量中复制定长参数。整条控制链的超时次数见[实时内核实测表](../../docs/RT_KERNEL.zh-CN.md)。
 
 动力学使用指定根到末端的刚体链。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
 
