@@ -38,13 +38,16 @@ def listing(node, service, name):
     return wait(node, client.call_async(service.Request()))
 
 
-def require_fake_trajectory(node, model):
+PLUGINS = {"mock": "mock_components/GenericSystem", "real": "openarm_hardware/OpenArmHW"}
+
+
+def require_trajectory(node, model, hardware_kind):
+    plugin = PLUGINS[hardware_kind]
     hardware = listing(node, ListHardwareComponents, "list_hardware_components").component
     if len(hardware) != 2 or any(
-        h.plugin_name != "mock_components/GenericSystem" or h.state.label != "active"
-        for h in hardware
+        h.plugin_name != plugin or h.state.label != "active" for h in hardware
     ):
-        raise RuntimeError("both active hardware components must be GenericSystem mocks")
+        raise RuntimeError(f"both hardware components must be active {plugin}")
     controllers = listing(node, ListControllers, "list_controllers").controller
     active = {c.name for c in controllers if c.state == "active"}
     if not all(
@@ -115,9 +118,9 @@ def positions(msg):
     return np.array([fields[n] for n in JOINTS + FINGERS])
 
 
-def play(node, name, speed, options):
+def play(node, name, speed, hardware_kind, options):
     model = Model()
-    require_fake_trajectory(node, model)
+    require_trajectory(node, model, hardware_kind)
     frames = load(name, model, **options)
     checker = SafetyCheck(model)
     arms = [
@@ -144,7 +147,8 @@ def play(node, name, speed, options):
     results = [h.get_result_async() if h.accepted else None for h in handles]
     events = iter(finger_events(path))
     event = next(events, None)
-    grip_results = []
+    # A newer finger goal preempts the older one on the same side; only the last counts.
+    grip_results = {}
     completed = [False, False]
     deadline = time.monotonic() + path.times[-1] + 7.0
     try:
@@ -165,15 +169,16 @@ def play(node, name, speed, options):
                             f"{response.result.error_code}): {response.result.error_string}"
                         )
                     completed[i] = True
-            for future in grip_results.copy():
+            for side, future in list(grip_results.items()):
                 if future.done():
                     response = future.result()
-                    if (
-                        response.status != GoalStatus.STATUS_SUCCEEDED
-                        or not response.result.reached_goal
+                    result = response.result
+                    # A real finger may stop on rack friction or an object before the target.
+                    if response.status != GoalStatus.STATUS_SUCCEEDED or not (
+                        result.reached_goal or result.stalled
                     ):
-                        raise RuntimeError(f"finger command failed: {response.result}")
-                    grip_results.remove(future)
+                        raise RuntimeError(f"{SIDES[side]} finger command failed: {result}")
+                    del grip_results[side]
             if event and (node.get_clock().now() - start).nanoseconds * 1e-9 >= event[0]:
                 for i, target in event[1]:
                     goal = GripperCommand.Goal()
@@ -181,7 +186,7 @@ def play(node, name, speed, options):
                     handle = wait(node, fingers[i].send_goal_async(goal))
                     if not handle.accepted:
                         raise RuntimeError(f"{SIDES[i]} finger command rejected")
-                    grip_results.append(handle.get_result_async())
+                    grip_results[i] = handle.get_result_async()
                 event = next(events, None)
             rclpy.spin_once(node, timeout_sec=0.01)
     finally:
@@ -196,6 +201,12 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("motion", choices=NAMES)
     parser.add_argument("--speed-scale", type=float, default=1.0)
+    parser.add_argument(
+        "--hardware",
+        choices=PLUGINS,
+        default="mock",
+        help="real plays on both active OpenArmHW arms; keep the workspace clear",
+    )
     parser.add_argument("--side", choices=SIDES, default="right")
     parser.add_argument("--reach", type=float, default=REACH, help="handover TCP x in world metres")
     parser.add_argument(
@@ -217,7 +228,7 @@ def main():
     rclpy.init()
     node = rclpy.create_node("care_motion_player")
     try:
-        play(node, name, args.pop("speed_scale"), args)
+        play(node, name, args.pop("speed_scale"), args.pop("hardware"), args)
         print(f"{name} succeeded")
     except (ValueError, RuntimeError, TimeoutError) as exc:
         raise SystemExit(f"{name} failed: {exc}") from None

@@ -26,7 +26,7 @@ def main():
 
     node.create_subscription(JointState, "/joint_states", record, qos_profile_sensor_data)
     try:
-        start, path, results = play(node, name, speed, options)
+        start, path, results = play(node, name, speed, "mock", options)
     finally:
         node.destroy_node()
         rclpy.shutdown()
