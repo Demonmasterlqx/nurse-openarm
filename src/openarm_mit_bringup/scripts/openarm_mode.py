@@ -10,12 +10,8 @@ from controller_manager_msgs.srv import SwitchController
 from rclpy.duration import Duration
 
 CONTROLLERS = {
-    "trajectory": [
-        f"{side}_{kind}_controller"
-        for side in ("left", "right")
-        for kind in ("joint_trajectory", "gripper")
-    ],
-    "teleop": [f"{side}_gripper_forward_controller" for side in ("left", "right")],
+    "trajectory": [f"{side}_joint_trajectory_controller" for side in ("left", "right")],
+    "teleop": [],
 }
 
 

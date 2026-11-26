@@ -11,7 +11,7 @@ flowchart LR
     script[脚本圆周目标] -->|替代 WebXR| ik
     ik -->|每侧七轴 + 夹爪| bridge[dora / rclpy 桥接]
     bridge -->|直接 reference| mit[左右 MIT 控制器]
-    bridge -->|position| fingers[左右夹爪 forward 控制器]
+    bridge -->|Float64 reference| fingers[左右独立夹爪控制器]
     mit --> hw[ros2_control · 1 kHz]
     fingers --> hw
     hw -->|/joint_states| bridge
@@ -41,7 +41,7 @@ export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export OPENBLAS_NUM_THREADS=1
 ```
 
-第一个终端启动控制链。等待两个 spawner 退出，`ros2 control list_controllers` 应显示七个 active 控制器和两个 inactive 的 gripper forward 控制器。需要 MoveIt 时可换用同包的 `openarm_mit_moveit.launch.py`，同样传 `use_fake_hardware:=true rviz:=false`。
+第一个终端启动控制链。等待 spawner 退出，`ros2 control list_controllers` 应显示七个 active 控制器。需要 MoveIt 时可换用同包的 `openarm_mit_moveit.launch.py`，同样传 `use_fake_hardware:=true rviz:=false`。
 
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
@@ -50,10 +50,10 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 
 | 模式 | 双臂 | 双夹爪 |
 | --- | --- | --- |
-| trajectory，启动默认 | JTC action → MIT 导出的参考接口 | 夹爪 JTC action |
-| teleop | 独立 MIT 订阅 `/{side}_mit_controller/reference` | `/{side}_gripper_forward_controller/commands` |
+| trajectory，启动默认 | JTC action → MIT 导出的参考接口 | `/{side}_gripper_controller/gripper_cmd` |
+| teleop | 独立 MIT 订阅 `/{side}_mit_controller/reference` | `/{side}_gripper_controller/reference`（`Float64`） |
 
-桥接启动时从 trajectory 接管，两侧手臂和夹爪同时切换。先结束正在执行的轨迹。单独调试模式切换时使用 `ros2 run openarm_mit_bringup openarm_mode teleop` 或 `trajectory`。运行 dataflow 前保持 trajectory 模式。[启动包说明](../src/openarm_mit_bringup/README.md)
+桥接启动时从 trajectory 接管，同时停用两个手臂 JTC。夹爪持续 active，第一条有效流式参考中止正在执行的夹爪 action。先结束正在执行的轨迹。单独调试模式切换时使用 `ros2 run openarm_mit_bringup openarm_mode teleop` 或 `trajectory`。运行 dataflow 前保持 trajectory 模式。[启动包说明](../src/openarm_mit_bringup/README.md)
 
 ## Quest 2 操作
 

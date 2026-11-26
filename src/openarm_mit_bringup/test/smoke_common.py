@@ -56,6 +56,11 @@ def wait_for_chain(node):
                 for kind in ('position', 'velocity', 'acceleration')}
         assert chain[mit].is_chained and set(jtc.claimed_interfaces) == refs, jtc
         assert len(chain[mit].claimed_interfaces) == 35
+        gripper = chain[side + '_gripper_controller']
+        assert gripper.type == 'openarm_gripper_controller/GripperController'
+        assert set(gripper.claimed_interfaces) == {
+            f'openarm_{side}_finger_joint1/{kind}' for kind in ('position', 'kp', 'kd')}
+    assert set(chain) == expected
     print('Both GenericSystems and all seven controllers active; each JTC claims 21 MIT references.')
     return listing
 

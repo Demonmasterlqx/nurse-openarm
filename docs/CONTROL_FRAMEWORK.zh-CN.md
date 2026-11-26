@@ -1,6 +1,6 @@
 # openarm_ros2 控制框架梳理
 
-梳理日期：2026-11-26。基于本地 `openarm_ros2` 提交 `5fd1268`，以及同工作区的 `openarm_description` 提交 `920660a`。以下源码路径以 `/home/minipc/openarm` 为根；这是对当前代码实际行为的说明。
+梳理日期：2026-11-26。基于本地 `openarm_ros2` 提交 `5fd1268`，以及同工作区的 `openarm_description` 提交 `920660a`。以下源码路径以 `/home/minipc/openarm` 为根；前半部分记录上游入口，末两节说明本工作区的 1 kHz MIT 入口。
 
 ## 控制链路
 
@@ -54,7 +54,7 @@ flowchart TD
 | 左臂轨迹执行 | `/left_joint_trajectory_controller/follow_joint_trajectory` | `control_msgs/action/FollowJointTrajectory` |
 | 右臂轨迹执行 | `/right_joint_trajectory_controller/follow_joint_trajectory` | 同上 |
 | 左右臂轨迹话题输入 | `/{left,right}_joint_trajectory_controller/joint_trajectory` | `trajectory_msgs/msg/JointTrajectory` |
-| 夹爪轨迹执行（当前 bringup） | `/{left,right}_gripper_controller/follow_joint_trajectory` | `control_msgs/action/FollowJointTrajectory` |
+| 夹爪轨迹执行（上游 bringup） | `/{left,right}_gripper_controller/follow_joint_trajectory` | `control_msgs/action/FollowJointTrajectory` |
 | 直接位置输入（切换控制器后） | `/{left,right}_forward_position_controller/commands` | `std_msgs/msg/Float64MultiArray`，七个位置值 |
 | 关节状态 | `/joint_states` | `sensor_msgs/msg/JointState` |
 | 坐标变换 | `/tf`、`/tf_static` | `tf2_msgs/msg/TFMessage` |
@@ -84,7 +84,7 @@ MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write
 - 默认 Kp：`[70, 70, 70, 60, 10, 10, 10]`；Kd：`[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]`。描述包会把 YAML 增益写入 URDF 硬件参数，再由 `parse_config()` 覆盖默认值。
 - 当前模型仓库的增益文件：`src/openarm_description/assets/arm/openarm_v2.0/config/control/control_gains.yaml`；v1 对应 `openarm_v1.0`。
 
-夹爪转换：`pinch_gripper` 使用关节角与电机角直接对应；`parallel_link` 使用 `joint / 0.044 × (-1.0472)` 的近似映射。反馈中夹爪速度、力矩仍被写为零，不能视作真实测量。
+夹爪增益命令以 `kp_hand` 和 `kd_hand` 初始化，`write()` 读取命令值下发 MIT。夹爪转换：`pinch_gripper` 使用关节角与电机角直接对应；`parallel_link` 使用 `joint / 0.044 × (-1.0472)` 的近似映射。反馈中夹爪速度、力矩仍被写为零，不能视作真实测量。
 
 ## MoveIt 的职责与配置位置
 
@@ -98,7 +98,7 @@ MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write
 
 MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库负责电机协议。若要增加在线遥操作，可在控制器话题/action 接口接入；若要做完整力矩或阻抗控制，需要同时设计控制器、接口切换和底层增益策略。
 
-## 当前代码需要注意的实际问题
+## 上游入口需要注意的实际问题
 
 1. **MoveIt 夹爪 action 不匹配。** 两个版本的 `moveit_controllers.yaml` 指向 `GripperCommand` / `gripper_cmd`，但 demo 实际读取的 bringup YAML 将夹爪加载为 `JointTrajectoryController`，提供的是 `FollowJointTrajectory` / `follow_joint_trajectory`。直接发送夹爪轨迹与 MoveIt 夹爪执行不是同一条接口。应统一两侧接口后再验证 MoveIt 夹爪执行。
 2. **真机启动自动回零。** `return_to_zero()` 先下发一次全零目标，再读取当前位置，之后执行约 2 秒线性插值。它没有等待已到位的反馈判据；日志 `Reached zero position` 不能证明真实到位。回零循环内夹爪又使用头文件固定增益。
@@ -111,7 +111,7 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 
 ## 带前馈的 MIT 控制链路
 
-`openarm_mit_bringup/openarm_mit.bimanual.launch.py` 是独立的双臂入口。每侧保留原有 `FollowJointTrajectory` action 名称，由标准 JTC 做样条插值。JTC 的 `joints` 对应物理关节反馈，`command_joints` 依次指向 `<mit_controller>/<joint>`，将期望位置、速度、加速度写给下游 MIT 控制器。每侧夹爪仍由自己的轨迹控制器直接控制。
+`openarm_mit_bringup/openarm_mit.bimanual.launch.py` 是独立的双臂入口。每侧保留原有 `FollowJointTrajectory` action 名称，由标准 JTC 做样条插值。JTC 的 `joints` 对应物理关节反馈，`command_joints` 依次指向 `<mit_controller>/<joint>`，将期望位置、速度、加速度写给下游 MIT 控制器。每侧另有一个始终 active 的 `openarm_gripper_controller/GripperController`，占用主动指关节的 position、kp 和 kd。它在 URDF 行程内限速，再按实测位置钳位允许误差。
 
 每个 MIT 控制器读取七轴测量位置和速度，用 KDL 计算重力、科氏力和质量矩阵对角项，摩擦补偿使用测量速度。控制器将各项加权后逐轴限幅，并向 OpenArmHW 写入期望位置、期望速度、前馈力矩、kp、kd。七个臂关节的增益命令缓冲由 URDF 增益初始化，原有 position 控制器可继续直接使用硬件。新的调试话题 `/{left,right}_mit_controller/controller_state` 同时给出参考值、反馈和前馈及增益命令。
 
@@ -122,10 +122,10 @@ ros2 control list_controllers --chained-interfaces
 
 停用一侧 JTC 后，激活的 MIT 控制器通过该侧 `~/reference` 接收七轴 `JointTrajectoryPoint`。MIT 入口控制频率为 1 kHz，重力和摩擦补偿开启。假硬件已覆盖 v1、v2 的轨迹、直接话题与在线增益切换。公式、限幅、末端参数与调试命令见 [MIT 控制器说明](../src/openarm_mit_controller/README.md)。
 
-`openarm_mit_bringup/openarm_mit_moveit.launch.py` 在同一条控制链上启动 `move_group`，默认开启 RViz。v1、v2 各自的双臂 preset 生成一份 URDF，规划与控制共用该模型。MoveIt 复用上游对应版本的 SRDF、运动学和限位，以 OMPL 规划。左右臂轨迹经 JTC 插值后进入 MIT，左右夹爪轨迹由各自的 JTC 直接执行。该入口已将夹爪 action 映射修正为 `/{left,right}_gripper_controller/follow_joint_trajectory`，类型为 `FollowJointTrajectory`。完整参数和验证命令见[双臂启动包说明](../src/openarm_mit_bringup/README.md)。
+`openarm_mit_bringup/openarm_mit_moveit.launch.py` 在同一条控制链上启动 `move_group`，默认开启 RViz。v1、v2 各自的双臂 preset 生成一份 URDF，规划与控制共用该模型。MoveIt 复用上游对应版本的 SRDF、运动学和限位，以 OMPL 规划。左右臂轨迹经 JTC 插值后进入 MIT。MoveIt 将夹爪轨迹的终点通过 `/{left,right}_gripper_controller/gripper_cmd` 交给 `GripperCommand` action。到位或持续堵转均成功，结果字段区分两种情况。完整参数和验证命令见[双臂启动包说明](../src/openarm_mit_bringup/README.md)。
 
 ## Quest 2 双臂遥操作
 
-`teleop/` 中的 dora dataflow 通过 WebRTC 接收手柄目标，在 MJCF 的 `arm_origin` 坐标系用 mink 求解带速度限制的双臂 IK。桥接从 `/joint_states` 读回两臂的实测关节和夹爪开度，先同步 IK，再开放手柄或脚本的 500 Hz 目标 tick。它向两个 MIT 的 `~/reference` 发布逐关节限幅的位置与速度，向两个夹爪 forward 控制器发布按当前 URDF 行程换算的位置。ROS 控制循环保持 1 kHz。
+`teleop/` 中的 dora dataflow 通过 WebRTC 接收手柄目标，在 MJCF 的 `arm_origin` 坐标系用 mink 求解带速度限制的双臂 IK。桥接从 `/joint_states` 读回两臂的实测关节和夹爪开度，先同步 IK，再开放手柄或脚本的 500 Hz 目标 tick。它向两个 MIT 的 `~/reference` 发布逐关节限幅的位置与速度，向 `/{side}_gripper_controller/reference` 发布按当前 URDF 行程换算的 `Float64`。ROS 控制循环保持 1 kHz。
 
-默认轨迹模式继续使用四个 JTC。遥操作期间，一次 STRICT 服务请求停用四个 JTC 并激活两个夹爪 forward 控制器，MIT 转为独立模式。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。当前 v2 MJCF 的左右肩座相对 URDF 各向外偏 1 mm，完整坐标约定、两版夹爪单位和测试命令见[遥操作说明](../teleop/README.md)。
+默认轨迹模式使用两个手臂 JTC。遥操作接管时，一次 STRICT 请求停用两者，MIT 转为独立模式。夹爪保持 active，流式目标接管当前 action。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。当前 v2 MJCF 的左右肩座相对 URDF 各向外偏 1 mm，完整坐标约定、两版夹爪单位和测试命令见[遥操作说明](../teleop/README.md)。

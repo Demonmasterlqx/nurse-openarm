@@ -1,0 +1,37 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+openarm_gripper_controller:
+  joint:
+    type: string
+    read_only: true
+  stiffness:
+    type: double
+    read_only: true
+    default_value: 5.0
+    validation: {gt<>: [0.0]}
+  damping:
+    type: double
+    read_only: true
+    default_value: 0.1
+    validation: {gt_eq<>: [0.0]}
+  max_velocity:
+    type: double
+    read_only: true
+    validation: {gt<>: [0.0]}
+  max_position_error:
+    type: double
+    read_only: true
+    validation: {gt<>: [0.0]}
+  goal_tolerance:
+    type: double
+    read_only: true
+    validation: {gt<>: [0.0]}
+  stall_velocity_threshold:
+    type: double
+    read_only: true
+    validation: {gt<>: [0.0]}
+  stall_timeout:
+    type: double
+    read_only: true
+    validation: {gt<>: [0.0]}

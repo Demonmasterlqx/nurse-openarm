@@ -5,13 +5,14 @@
 
 from math import acos, dist
 
-from action_msgs.msg import GoalStatus
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from control_msgs.msg import DynamicJointState
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import (BoundingVolume, Constraints, JointConstraint, MoveItErrorCodes,
                              OrientationConstraint, PositionConstraint)
 from moveit_msgs.srv import GetPositionFK
 from rclpy.action import ActionClient
+from rclpy.qos import qos_profile_action_status_default
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
@@ -127,8 +128,13 @@ def check(node, arm_type):
 
     finger = 'openarm_left_finger_joint1'
     opening = 0.025 if arm_type == 'v1.0' else 0.25
+    statuses = set()
+    node.create_subscription(GoalStatusArray, '/left_gripper_controller/gripper_cmd/_action/status',
+                             lambda msg: statuses.update(s.status for s in msg.status_list),
+                             qos_profile_action_status_default)
     execute('left_gripper', joint_goal([finger], [opening]))
     until(node, 'left gripper joint feedback', lambda: abs(measured[finger] - opening) < 0.001)
+    until(node, 'MoveIt GripperCommand success', lambda: GoalStatus.STATUS_SUCCEEDED in statuses)
     print(f'Left gripper feedback: {measured[finger]:.6f}. PASS')
 
 

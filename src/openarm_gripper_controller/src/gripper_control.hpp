@@ -1,0 +1,32 @@
+// Copyright 2026 linge
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <algorithm>
+
+namespace openarm_gripper_controller::control {
+
+inline double clamp_target(double target, double lower, double upper) {
+  return std::clamp(target, lower, upper);
+}
+
+inline double rate_limit(double current, double target, double max_velocity,
+                         double dt) {
+  const double step = max_velocity * dt;
+  return current + std::clamp(target - current, -step, step);
+}
+
+inline double position_command(double position, double target,
+                               double allowed_error) {
+  return position +
+         std::clamp(target - position, -allowed_error, allowed_error);
+}
+
+inline double allowed_error(double max_effort, double stiffness,
+                            double max_position_error) {
+  return max_effort > 0.0 ? std::min(max_effort / stiffness, max_position_error)
+                          : max_position_error;
+}
+
+}  // namespace openarm_gripper_controller::control

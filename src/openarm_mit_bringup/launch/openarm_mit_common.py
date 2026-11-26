@@ -67,7 +67,6 @@ def control_nodes(version, robot_description):
     ]
     if version == 1:
         names.extend(["-p", str(BRINGUP_CONFIG / "openarm_v1_tips.yaml")])
-    forward = [f"{side}_gripper_forward_controller" for side in ("left", "right")]
     return [
         Node(
             package="robot_state_publisher",
@@ -88,12 +87,6 @@ def control_nodes(version, robot_description):
             executable="spawner",
             output="screen",
             arguments=names,
-        ),
-        Node(
-            package="controller_manager",
-            executable="spawner",
-            output="screen",
-            arguments=[*forward, "--inactive"],
         ),
     ]
 

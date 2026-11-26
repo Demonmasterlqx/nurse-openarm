@@ -14,11 +14,10 @@ flowchart TB
     quest[Quest 2 WebXR] --> dora[dora: webxr → IK → ros2 桥接]
     dora -->|~/reference| mit
     jtc -->|链式参考接口<br/>position / velocity / acceleration| mit[左/右 openarm_mit_controller<br/>重力 · 摩擦 · 科氏 · 惯量前馈 + 阻抗]
-    moveit -->|FollowJointTrajectory| gjtc[左/右夹爪 JTC]
-    dora -->|commands| gfwd[左/右夹爪 ForwardCommandController]
+    moveit -->|GripperCommand| grip[左/右独立夹爪控制器]
+    dora -->|Float64 reference| grip
     mit -->|q_d, q̇_d, τ_ff, kp, kd| hw[OpenArmHW]
-    gjtc --> hw
-    gfwd --> hw
+    grip -->|position, kp, kd| hw
     hw --> can[openarm_can] --> motor[达妙电机 MIT 模式]
 ```
 
@@ -35,14 +34,15 @@ flowchart TB
 
 | 模式 | 双臂 | 双夹爪 |
 | --- | --- | --- |
-| `trajectory`（默认） | JTC → MIT 链式参考接口，供 MoveIt 使用 | 夹爪 JTC |
-| `teleop` | MIT 直接订阅 `/{side}_mit_controller/reference` | 夹爪 forward 控制器 |
+| `trajectory`（默认） | JTC → MIT 链式参考接口，供 MoveIt 使用 | 常驻控制器接收 `~/gripper_cmd` |
+| `teleop` | MIT 直接订阅 `/{side}_mit_controller/reference` | 同一控制器接收 `~/reference` |
 
 ## 目录
 
 | 路径 | 内容 |
 | --- | --- |
 | `src/openarm_mit_controller/` | MIT 前馈控制器插件，可链式。[说明](src/openarm_mit_controller/README.md) |
+| `src/openarm_gripper_controller/` | 单关节夹爪 action、流式参考、限速与力限钳位。[说明](src/openarm_gripper_controller/README.md) |
 | `src/openarm_mit_bringup/` | 控制器配置、launch（纯控制链 / MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试。[说明](src/openarm_mit_bringup/README.md) |
 | `src/openarm_ros2/` | 子模块：官方 OpenArmHW 等，增加了 `kp`/`kd` 命令接口 |
 | `src/openarm_description/` | 子模块：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
@@ -63,7 +63,7 @@ rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
 CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --base-paths src --symlink-install --parallel-workers 2 \
   --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPython3_EXECUTABLE=/usr/bin/python3
 source setup.bash
-colcon test --base-paths src --packages-select openarm_mit_controller openarm_mit_bringup
+colcon test --base-paths src --packages-select openarm_mit_controller openarm_gripper_controller openarm_mit_bringup
 ```
 
 必须显式指定 `/usr/bin/python3`：本机 `~/.local` 下另有 Python 3.12，CMake 可能选中它而缺少 `catkin_pkg`。遥操作环境另需运行 `teleop/scripts/setup_venv.sh`。
@@ -89,7 +89,7 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 - 内核为 `6.18.65-rt-openarm`（主线 PREEMPT_RT，HZ=1000），GRUB 默认引导；`minipc` 属于 `realtime` 组（rtprio 98，memlock unlimited）。
 - `ros2_control_node` 以 SCHED_FIFO 50 运行并锁页；空载 cyclictest 最大延迟 35 µs。
 - MIT 控制器的 `on_activate` 和 `update` 已由 `test_realtime_allocations` 验证为零堆分配。在线改参的那一拍除外。
-- 假硬件冒烟测试中 overrun 为 0。遥操作交还控制权时，控制器切换会造成 1 次 overrun；60 s 满载压力测试中出现 1 次。详见 [RT_KERNEL](docs/RT_KERNEL.zh-CN.md)。
+- 此前 MIT 假硬件冒烟测试中 overrun 为 0。遥操作交还控制权时，控制器切换会造成 1 次 overrun；60 s 满载压力测试中出现 1 次。详见 [RT_KERNEL](docs/RT_KERNEL.zh-CN.md)。
 
 ## 当前状态与上真机注意事项
 
@@ -106,8 +106,8 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 
 | 子模块 | 分支 | 改动 |
 | --- | --- | --- |
-| `src/openarm_ros2` | `linge/mit-gain-interfaces` | OpenArmHW 导出 `kp`/`kd` 命令接口 |
-| `src/openarm_description` | `linge/mit-gain-interfaces` | ros2_control xacro 声明 `kp`/`kd` |
+| `src/openarm_ros2` | `linge/mit-gain-interfaces` | 臂和夹爪均导出 `kp`/`kd`，夹爪 MIT 写入实时增益 |
+| `src/openarm_description` | `linge/mit-gain-interfaces` | OpenArmHW 与对应假硬件的臂、夹爪关节均声明 `kp`/`kd` |
 | `.../third_party/openarm_teleop` | `linge/rt-dynamics` | `Dynamics` 复用预分配的 KDL 缓冲区 |
 
 `dora-openarm-webxr` 固定在上游提交，未做修改。

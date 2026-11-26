@@ -71,7 +71,6 @@ def check(node, logfile):
         assert controllers[f"{side}_mit_controller"].is_chained
         assert controllers[f"{side}_joint_trajectory_controller"].state == "active"
         assert controllers[f"{side}_gripper_controller"].state == "active"
-        assert controllers[f"{side}_gripper_forward_controller"].state == "inactive"
     log = logfile.read_text()
     match = re.search(r"Circle start unix_ns=(\d+) poses=(\[.*\])", log)
     start = int(match[1]) * 1e-9

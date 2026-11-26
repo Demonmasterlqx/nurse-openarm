@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
+<package format="3">
+  <name>openarm_gripper_controller</name>
+  <version>0.1.0</version>
+  <description>Single-joint OpenArm gripper action and streaming controller.</description>
+  <maintainer email="minipc@linge-umi-nux-14.localdomain">linge</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>control_msgs</depend>
+  <depend>controller_interface</depend>
+  <depend>generate_parameter_library</depend>
+  <depend>hardware_interface</depend>
+  <depend>pluginlib</depend>
+  <depend>rclcpp</depend>
+  <depend>rclcpp_action</depend>
+  <depend>realtime_tools</depend>
+  <depend>std_msgs</depend>
+  <depend>urdfdom</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>rcpputils</test_depend>
+  <test_depend>controller_manager</test_depend>
+  <test_depend>ros2_control_test_assets</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -69,7 +69,7 @@ def test_first_command_uses_measurement_and_rejects_ik_jump():
     np.testing.assert_allclose(reference.positions, start[:7] + 0.002 * limits)
     np.testing.assert_allclose(reference.velocities, limits)
     assert not reference.accelerations
-    assert finger.publish.call_args.args[0].data[0] == pytest.approx(-0.7854)
+    assert finger.publish.call_args.args[0].data == pytest.approx(-0.7854)
     with pytest.raises(ValueError, match="eight finite"):
         Bridge.command(bridge, "right", pa.array([np.nan] * 8))
     arm.publish.assert_called_once()

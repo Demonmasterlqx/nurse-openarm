@@ -44,15 +44,21 @@ moveit_simple_controller_manager:
       - openarm_right_joint7
 
   left_gripper_controller:
-    type: FollowJointTrajectory
-    action_ns: follow_joint_trajectory
+    type: GripperCommand
+    action_ns: gripper_cmd
     default: true
+    parallel: false
+    max_effort: 0.0
+    command_joint: openarm_left_finger_joint1
     joints:
       - openarm_left_finger_joint1
 
   right_gripper_controller:
-    type: FollowJointTrajectory
-    action_ns: follow_joint_trajectory
+    type: GripperCommand
+    action_ns: gripper_cmd
     default: true
+    parallel: false
+    max_effort: 0.0
+    command_joint: openarm_right_finger_joint1
     joints:
       - openarm_right_finger_joint1

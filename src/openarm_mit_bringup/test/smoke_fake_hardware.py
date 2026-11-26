@@ -10,9 +10,11 @@ from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import DynamicJointState
 from controller_manager_msgs.srv import SwitchController
+from openarm_mit_bringup.openarm_mode import switch_mode
 from rclpy.action import ActionClient
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Float64
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from smoke_common import controllers, result, run_smoke, service, until, wait_for_chain
@@ -23,7 +25,7 @@ JTC = 'left_joint_trajectory_controller'
 JOINTS = [f'openarm_left_joint{i}' for i in range(1, 8)]
 
 
-def check(node, _arm_type):
+def check(node, arm_type):
     listing = wait_for_chain(node)
     switching = service(node, SwitchController, '/controller_manager/switch_controller')
 
@@ -84,9 +86,24 @@ def check(node, _arm_type):
     print(f'Action SUCCEEDED, joint4={measured[JOINTS[3]]:.6f} rad; gravity [Nm] at both poses:')
     print(initial_gravity, final_gravity, sep='\n')
 
-    switch(stop=[JTC])
-    mit = controllers(node, listing)[MIT]
-    assert mit.state == 'active' and not mit.is_chained
+    switch_mode(node, 'teleop')
+    teleop = controllers(node, listing)
+    for side in ('left', 'right'):
+        mit = teleop[side + '_mit_controller']
+        assert mit.state == 'active' and not mit.is_chained
+        assert teleop[side + '_joint_trajectory_controller'].state == 'inactive'
+        assert teleop[side + '_gripper_controller'].state == 'active'
+    gripper = '/right_gripper_controller'
+    state_fields = {}
+    node.create_subscription(DynamicJointState, gripper + '/controller_state',
+                             lambda msg: state_fields.update(zip(msg.interface_values[0].interface_names,
+                                                                 msg.interface_values[0].values)), 1)
+    finger_ref = node.create_publisher(Float64, gripper + '/reference', 1)
+    until(node, 'gripper reference subscription', lambda: finger_ref.get_subscription_count() == 1)
+    endpoint, error = (0.044, 0.011) if arm_type == 'v1.0' else (-0.7854, 0.19635)
+    finger_ref.publish(Float64(data=2 * endpoint))
+    until(node, 'gripper reaches its URDF limit', lambda: state_fields.get('goal') == endpoint
+          and state_fields['allowed_error'] == error and abs(state_fields['feedback/position'] - endpoint) < 1e-6)
     direct = node.create_publisher(JointTrajectoryPoint, f'/{MIT}/reference', 1)
     until(node, 'direct reference subscription', lambda: direct.get_subscription_count() == 1)
     target[3] = 0.25
@@ -106,6 +123,8 @@ def check(node, _arm_type):
     switch(start=[MIT])
     until(node, 'fresh state after reactivation', lambda: stamp >= activation_time)
     assert field('reference/position') == target
+    switch_mode(node, 'trajectory')
+    wait_for_chain(node)
     print('PASS: reactivation holds the measured pose and discards the inactive reference.')
 
 

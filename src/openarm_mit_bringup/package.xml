@@ -11,7 +11,6 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
   <exec_depend>controller_manager</exec_depend>
   <exec_depend>controller_manager_msgs</exec_depend>
-  <exec_depend>forward_command_controller</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>joint_state_broadcaster</exec_depend>
   <exec_depend>joint_trajectory_controller</exec_depend>
@@ -24,6 +23,7 @@
   <exec_depend>openarm_bimanual_moveit_config</exec_depend>
   <exec_depend>openarm_description</exec_depend>
   <exec_depend>openarm_hardware</exec_depend>
+  <exec_depend>openarm_gripper_controller</exec_depend>
   <exec_depend>openarm_mit_controller</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>ros2launch</exec_depend>

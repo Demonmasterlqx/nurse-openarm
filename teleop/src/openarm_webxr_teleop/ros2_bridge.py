@@ -17,7 +17,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray, String
+from std_msgs.msg import Float64, String
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from .mapping import JOINTS, SIDES, Gripper, limit_reference
@@ -48,9 +48,7 @@ class Bridge(Node):
             for s in SIDES
         }
         self.finger = {
-            s: self.create_publisher(
-                Float64MultiArray, f"/{s}_gripper_forward_controller/commands", 1
-            )
+            s: self.create_publisher(Float64, f"/{s}_gripper_controller/reference", 1)
             for s in SIDES
         }
 
@@ -106,9 +104,7 @@ class Bridge(Node):
                 positions=position.tolist(), velocities=velocity.tolist()
             )
         )
-        self.finger[side].publish(
-            Float64MultiArray(data=[self.grippers[side].to_ros(q[7])])
-        )
+        self.finger[side].publish(Float64(data=self.grippers[side].to_ros(q[7])))
         self.previous[side], self.last_time[side] = position, now
         self.moving.add(side)
 

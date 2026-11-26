@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<library path="openarm_gripper_controller">
+  <class name="openarm_gripper_controller/GripperController"
+         type="openarm_gripper_controller::GripperController"
+         base_class_type="controller_interface::ControllerInterface" />
+</library>
