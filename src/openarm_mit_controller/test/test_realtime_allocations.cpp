@@ -128,7 +128,7 @@ class ControllerAllocations : public ::testing::Test {
     }
     params.node_options.parameter_overrides({
         {"joints", joints}, {"tip_link", kTip}, {"initial_control_mode", InitialMode()},
-        {"friction.static", std::vector<double>(7, 0.6)}, {"coriolis_scale", 0.7},
+        {"friction.breakaway", std::vector<double>(7, 0.6)}, {"coriolis_scale", 0.7},
         {"inertia_scale", 0.8}, {"gravity_scale", 0.2}, {"friction_scale", 0.4}});
     ASSERT_EQ(controller->init(params), return_type::OK);
     ASSERT_EQ(controller->configure().id(), State::PRIMARY_STATE_INACTIVE);

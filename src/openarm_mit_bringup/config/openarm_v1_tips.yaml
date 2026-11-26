@@ -7,7 +7,7 @@
 /**/right_mit_controller:
   ros__parameters:
     tip_link: openarm_right_hand
-    friction.static: [0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0]  # 真机标定待定
+    friction.breakaway: [0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0]  # 真机标定待定
 
 # Both grippers: 15 N·m/rad × 23.8 rad/m × 0.0036 m = 1.2852 N·m motor-side PD position limit.
 /**/left_gripper_controller:

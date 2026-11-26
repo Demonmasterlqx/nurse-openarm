@@ -16,7 +16,6 @@ find_package(kdl_parser REQUIRED)
 find_package(openarm_control_msgs REQUIRED)
 find_package(orocos_kdl REQUIRED)
 find_package(pluginlib REQUIRED)
-find_package(rcl_interfaces REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcpputils REQUIRED)
 find_package(realtime_tools REQUIRED)
@@ -31,12 +30,15 @@ target_include_directories(openarm_dynamics PUBLIC ${teleop_src})
 target_link_libraries(openarm_dynamics PUBLIC Eigen3::Eigen ${orocos_kdl_LIBRARIES}
   kdl_parser::kdl_parser urdfdom::urdfdom_model)
 
-generate_parameter_library(mit_controller_parameters src/mit_controller_parameters.yaml)
+# The generator copies its custom validator header at configure time.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/friction_validators.hpp)
+generate_parameter_library(mit_controller_parameters src/mit_controller_parameters.yaml
+  src/friction_validators.hpp)
 add_library(${PROJECT_NAME} SHARED src/mit_controller.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE openarm_dynamics mit_controller_parameters
   controller_interface::controller_interface hardware_interface::hardware_interface
   pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils realtime_tools::realtime_tools
-  ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS} ${rcl_interfaces_TARGETS}
+  ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS}
   ${std_msgs_TARGETS} ${trajectory_msgs_TARGETS})
 pluginlib_export_plugin_description_file(controller_interface mit_controller.xml)
 install(TARGETS ${PROJECT_NAME} LIBRARY DESTINATION lib)
@@ -52,7 +54,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_feedforward test/test_feedforward.cpp)
   target_include_directories(test_feedforward PRIVATE src)
   ament_add_gtest(test_load_controller test/test_load_controller.cpp)
-  target_link_libraries(test_load_controller controller_manager::controller_manager
+  target_link_libraries(test_load_controller mit_controller_parameters controller_manager::controller_manager
     ros2_control_test_assets::ros2_control_test_assets)
 
   set(test_urdf "${CMAKE_CURRENT_BINARY_DIR}/test_v2_bimanual.urdf")

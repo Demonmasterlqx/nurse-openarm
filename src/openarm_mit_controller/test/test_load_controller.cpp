@@ -3,11 +3,13 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "controller_manager/controller_manager.hpp"
+#include "openarm_mit_controller/mit_controller_parameters.hpp"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 #include "rcpputils/scope_exit.hpp"
 #include "ros2_control_test_assets/descriptions.hpp"
@@ -41,4 +43,23 @@ TEST(MitController, LoadPluginAndRejectMismatchedChain) {
   // outputs.
   EXPECT_EQ(manager.configure_controller("left_mit_controller"),
             controller_interface::return_type::ERROR);
+}
+
+TEST(MitController, RejectInvalidBreakawayParametersAtStartup) {
+  rclcpp::init(0, nullptr);
+  RCPPUTILS_SCOPE_EXIT(rclcpp::shutdown());
+  const std::vector<std::string> joints{"j1", "j2", "j3", "j4", "j5", "j6", "j7"};
+  auto rejects = [&](const char* name, std::vector<double> values) {
+    rclcpp::NodeOptions options;
+    options.parameter_overrides({{"joints", joints}, {"tip_link", "tool"}, {name, values}});
+    auto node = std::make_shared<rclcpp::Node>("friction_parameters", options);
+    EXPECT_THROW(openarm_mit_controller::ParamListener{node},
+                 rclcpp::exceptions::InvalidParameterValueException) << name;
+  };
+  rejects("friction.breakaway", std::vector<double>(6, 0.0));
+  rejects("friction.breakaway", {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1});
+  rejects("friction.breakaway", std::vector<double>(7, std::numeric_limits<double>::quiet_NaN()));
+  rejects("friction.static_error", std::vector<double>(6, 0.005));
+  rejects("friction.static_error", {0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.0});
+  rejects("friction.static_error", std::vector<double>(7, std::numeric_limits<double>::infinity()));
 }

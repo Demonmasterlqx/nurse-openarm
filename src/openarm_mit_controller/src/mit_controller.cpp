@@ -20,7 +20,6 @@
 #include "openarm_control_msgs/srv/set_control_mode.hpp"
 #include "openarm_mit_controller/mit_controller_parameters.hpp"
 #include "pluginlib/class_list_macros.hpp"
-#include "rcl_interfaces/msg/parameter_descriptor.hpp"
 #include "rcpputils/filesystem_helper.hpp"
 #include "rcpputils/scope_exit.hpp"
 #include "realtime_tools/realtime_publisher.hpp"
@@ -97,7 +96,6 @@ class MitController
   InterfaceConfiguration commands_, states_;
   std::unique_ptr<Dynamics> dynamics_;
   JointValues position_, velocity_, gravity_, coriolis_, inertia_;
-  JointValues static_friction_;
   std::atomic<Mode> requested_mode_{Mode::Impedance};
   std::optional<Mode> published_mode_;
   rclcpp::Service<SetMode>::SharedPtr mode_service_;
@@ -108,11 +106,6 @@ class MitController
 };
 
 CallbackReturn MitController::on_init() {
-  rcl_interfaces::msg::ParameterDescriptor descriptor;
-  descriptor.read_only = true;
-  descriptor.description = "Seven breakaway torques in N m";
-  get_node()->declare_parameter("friction.static",
-                                std::vector<double>(kJoints, 0.0), descriptor);
   param_listener_ = std::make_shared<ParamListener>(get_node());
   return CallbackReturn::SUCCESS;
 }
@@ -164,21 +157,6 @@ bool MitController::ConfigureDynamics() {
 
 CallbackReturn MitController::on_configure(const LifecycleState&) {
   params_ = param_listener_->get_params();
-  const auto fs = get_node()->get_parameter("friction.static").as_double_array();
-  if (!ValidField(fs, false) ||
-      std::any_of(fs.begin(), fs.end(), [](double v) { return v < 0; })) {
-    RCLCPP_ERROR(get_node()->get_logger(),
-                 "friction.static requires seven finite nonnegative torques");
-    return CallbackReturn::ERROR;
-  }
-  const auto& es = params_.friction.static_error;
-  if (!std::all_of(es.begin(), es.end(),
-                   [](double v) { return std::isfinite(v) && v > 0; })) {
-    RCLCPP_ERROR(get_node()->get_logger(),
-                 "friction.static_error values must be finite and positive");
-    return CallbackReturn::ERROR;
-  }
-  std::copy(fs.begin(), fs.end(), static_friction_.begin());
   if (!ConfigureDynamics()) return CallbackReturn::ERROR;
   commands_ = JointInterfaces(params_.joints,
                               {"position", "velocity", "effort", "kp", "kd"});
@@ -341,7 +319,7 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
       kp = params_.stiffness[i];
       kd = params_.damping[i];
       friction += params_.friction_static_scale *
-                  StaticFriction(*qd - position_[i], static_friction_[i], f.static_error[i]);
+                  StaticFriction(*qd - position_[i], f.breakaway[i], f.static_error[i]);
       coriolis = params_.coriolis_scale * coriolis_[i];
       inertia = params_.inertia_scale * inertia_[i] * *ad;
     }

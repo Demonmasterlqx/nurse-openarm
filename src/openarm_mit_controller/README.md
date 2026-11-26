@@ -65,7 +65,7 @@ $$
 | `stiffness`、`damping` | 七个位置增益和速度增益。默认采用描述包 v1 控制增益，kp 为 `[70, 70, 70, 60, 10, 10, 10]`，kd 为 `[2.75, 2.5, 2, 2, 0.7, 0.6, 0.5]` |
 | `gravity_scale`、`coriolis_scale`、`friction_scale`、`inertia_scale` | 分别为 $s_g,s_c,s_f,s_m$，默认 `1, 0, 1, 0`，可在线调整 |
 | `friction.fc`、`.k`、`.fv`、`.fo` | 库仑摩擦幅值、tanh 斜率、黏滞系数、常值偏置。默认取 teleop `config/follower.yaml` 的前七项。速度取测量值，静止时摩擦项为 `fo` |
-| `friction.static`、`friction.static_error` | 七轴静摩擦幅值 $F_s$（N·m）和误差尺度 $e_s$（rad，正值），配置时读取。默认分别全 0、全 0.005 |
+| `friction.breakaway`、`friction.static_error` | 七轴静摩擦幅值 $F_s$（N·m，非负）和误差尺度 $e_s$（rad，正值），均为只读参数。默认分别全 0、全 0.005 |
 | `friction_static_scale` | $s_s$，默认 1.0，可在线调节 |
 | `initial_control_mode` | 只读，每次激活采用，默认 `impedance` |
 | `gravity_mode.damping` | 默认 `[0.275, 0.25, 0.2, 0.2, 0.07, 0.06, 0.05]` N·m·s/rad，取 v1 阻抗阻尼的十分之一，给手动拖动保留少量速度阻尼，待真机评估手感 |
