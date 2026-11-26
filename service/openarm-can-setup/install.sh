@@ -11,7 +11,7 @@ if [[ ${1:-} == --interval ]]; then
     shift 2
 fi
 if (( $# == 0 )); then
-    set -- can0 can1
+    set -- can_left can_right
 fi
 for port in "$@"; do
     if [[ ! $port =~ ^[[:alnum:]_][[:alnum:]_.-]{0,14}$ ]]; then

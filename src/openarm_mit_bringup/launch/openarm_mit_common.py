@@ -46,8 +46,8 @@ def launch_description(nodes, rviz_default):
                 "arm_type", default_value="v1.0", choices=list(ARM_VERSIONS)
             ),
             DeclareLaunchArgument("use_fake_hardware", default_value="true"),
-            DeclareLaunchArgument("right_can_interface", default_value="can0"),
-            DeclareLaunchArgument("left_can_interface", default_value="can1"),
+            DeclareLaunchArgument("right_can_interface", default_value="can_right"),
+            DeclareLaunchArgument("left_can_interface", default_value="can_left"),
             DeclareLaunchArgument("can_fd", default_value="true"),
             DeclareLaunchArgument("rviz", default_value=rviz_default),
             OpaqueFunction(function=setup),

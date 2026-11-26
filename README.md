@@ -95,7 +95,7 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 
 所有功能只在 `use_fake_hardware:=true` 下验证过，真实 CAN 和 Quest 2 头显均未实测。上真机前：
 
-1. 拉起 CAN（左臂 `can1`、右臂 `can0`，CAN FD），先单臂测试，并调低 `stiffness`、`damping`、`max_feedforward_effort`。
+1. 拉起 CAN（左臂 `can_left`、右臂 `can_right`，CAN FD，接口名由 `service/openarm-can-names` 按序列号固定），先单臂测试，并调低 `stiffness`、`damping`、`max_feedforward_effort`。
 2. OpenArmHW 激活时会执行 `return_to_zero`，要保证机械臂周围有足够空间。
 3. 先在实机上标定 `gravity_scale`。科氏和惯量项未标定，默认系数为 0。
 4. Quest 2 第一次使用时先低速验证位姿链路；按 B 键退出遥操作并切回 trajectory。
