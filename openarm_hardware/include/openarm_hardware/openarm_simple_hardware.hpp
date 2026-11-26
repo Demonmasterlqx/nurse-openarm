@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <memory>
 #include <openarm/can/socket/openarm.hpp>
@@ -122,6 +123,9 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   std::string ee_type_;
   bool hand_;
   bool can_fd_;
+  std::chrono::milliseconds feedback_timeout_{20};
+  bool first_read_after_activation_ = false;
+  std::vector<const openarm::damiao_motor::MotorLinkStats*> links_;
 
   // OpenArm instance
   std::unique_ptr<openarm::can::socket::OpenArm> openarm_;
@@ -151,6 +155,9 @@ class OpenArmHW : public hardware_interface::SystemInterface {
 
   // Helper methods
   void return_to_zero();
+  using FeedbackSnapshot = std::array<openarm::damiao_motor::MotorLinkStats, ARM_DOF + 1>;
+  FeedbackSnapshot feedback_snapshot() const;
+  bool wait_for_feedback(const FeedbackSnapshot& before);
   bool parse_config(const hardware_interface::HardwareInfo& info);
   void generate_joint_names();
 

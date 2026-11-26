@@ -16,11 +16,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <thread>
 #include <vector>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
+#include "motor_feedback.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/rclcpp.hpp"
 
@@ -58,6 +60,20 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
     std::string value = it->second;
     std::transform(value.begin(), value.end(), value.begin(), ::tolower);
     can_fd_ = (value == "true");
+  }
+
+  it = info.hardware_parameters.find("feedback_timeout_ms");
+  if (it != info.hardware_parameters.end()) {
+    int ms;
+    const auto& text = it->second;
+    const char* end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, ms);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || ms <= 0) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"),
+                   "feedback_timeout_ms must be a positive integer, got '%s'", text.c_str());
+      return false;
+    }
+    feedback_timeout_ = std::chrono::milliseconds(ms);
   }
 
   // Parse control gains
@@ -162,6 +178,11 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
                                  DEFAULT_GRIPPER_RECV_CAN_ID);
   }
 
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    links_.push_back(&openarm_->get_arm().get_link_stats(i));
+  }
+  if (hand_) links_.push_back(&openarm_->get_gripper().get_link_stats(0));
+
   // Initialize state and command vectors based on generated joint count
   const size_t total_joints = joint_names_.size();
   pos_commands_.resize(total_joints, 0.0);
@@ -232,12 +253,17 @@ hardware_interface::CallbackReturn OpenArmHW::on_activate(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Activating OpenArm V10...");
   openarm_->set_callback_mode_all(openarm::damiao_motor::CallbackMode::STATE);
+  openarm_->recv_all(0);
+  const auto before_enable = feedback_snapshot();
   openarm_->enable_all();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  openarm_->recv_all();
-
-  // Return to zero position
+  openarm_->recv_all(0);
+  if (!wait_for_feedback(before_enable)) {
+    openarm_->disable_all();
+    return CallbackReturn::ERROR;
+  }
   return_to_zero();
+  first_read_after_activation_ = true;
 
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "OpenArm V10 activated");
   return CallbackReturn::SUCCESS;
@@ -258,11 +284,57 @@ hardware_interface::CallbackReturn OpenArmHW::on_deactivate(
   return CallbackReturn::SUCCESS;
 }
 
+OpenArmHW::FeedbackSnapshot OpenArmHW::feedback_snapshot() const {
+  FeedbackSnapshot snapshot{};
+  for (size_t i = 0; i < links_.size(); ++i) snapshot[i] = *links_[i];
+  return snapshot;
+}
+
+bool OpenArmHW::wait_for_feedback(const FeedbackSnapshot& before) {
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (!received_state(before[i], *links_[i])) openarm_->get_arm().refresh_one(i);
+  }
+  if (hand_ && !received_state(before[ARM_DOF], *links_.back())) {
+    openarm_->get_gripper().refresh_one(0);
+  }
+  const auto deadline = std::chrono::steady_clock::now() + feedback_timeout_;
+  for (size_t i = 0; i < links_.size(); ++i) {
+    while (!received_state(before[i], *links_[i])) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no new state within %ld ms",
+                     joint_names_[i].c_str(), feedback_timeout_.count());
+        return false;
+      }
+      openarm_->recv_all(100);
+    }
+  }
+  return true;
+}
+
 hardware_interface::return_type OpenArmHW::read(
     const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
   // In STATE callback mode every MIT command in write() is answered with a
   // state frame. A per-cycle refresh doubles the bus load at 1 kHz.
-  openarm_->recv_all();
+  // When the manager homes the second arm, our last homing reply can be seconds old.
+  const bool resync = first_read_after_activation_ &&
+      std::any_of(links_.begin(), links_.end(), [this](const auto* link) {
+        return link->is_stale(feedback_timeout_);
+      });
+  first_read_after_activation_ = false;
+  openarm_->recv_all(0);
+  if (resync && !wait_for_feedback(feedback_snapshot())) return hardware_interface::return_type::ERROR;
+  for (size_t i = 0; i < links_.size(); ++i) {
+    if (links_[i]->is_stale(feedback_timeout_)) {
+      if (links_[i]->ever_responded()) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms",
+                     joint_names_[i].c_str(), links_[i]->since_last_response().count() / 1000.0);
+      } else {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback received (timeout %ld ms)",
+                     joint_names_[i].c_str(), feedback_timeout_.count());
+      }
+      return hardware_interface::return_type::ERROR;
+    }
+  }
 
   // Read arm joint states
   const auto& arm_motors = openarm_->get_arm().get_motors();
@@ -306,35 +378,16 @@ hardware_interface::return_type OpenArmHW::write(
     openarm_->get_gripper().mit_control_all(
         {{kp_commands_[ARM_DOF], kd_commands_[ARM_DOF], motor_command, 0.0, 0.0}});
   }
-  openarm_->recv_all(100);
+  // Collect early replies now. The next read drains the rest before update.
+  openarm_->recv_all(0);
   return hardware_interface::return_type::OK;
 }
 
 void OpenArmHW::return_to_zero() {
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Returning to zero position...");
 
-  openarm_->refresh_all();
-  // Return arm to zero with MIT control
-  std::vector<openarm::damiao_motor::MITParam> arm_params;
-  for (size_t i = 0; i < ARM_DOF; ++i) {
-    arm_params.push_back({kp_[i], kd_[i], 0.0, 0.0, 0.0});
-  }
-  openarm_->get_arm().mit_control_all(arm_params);
-
-  // Return gripper to zero if enabled
-  if (hand_) {
-    openarm_->get_gripper().mit_control_all(
-        {{gripper_kp_, gripper_kd_, joint_to_motor_radians(0.0), 0.0, 0.0}});
-  }
-  std::this_thread::sleep_for(std::chrono::microseconds(1000));
-  openarm_->recv_all();
-  const auto& arm_motors = openarm_->get_arm().get_motors();
-
-  std::vector<double> start_pos(ARM_DOF, 0.0);
-  for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
-    start_pos[i] = arm_motors[i].get_position();
-  }
-
+  const auto arm_motors = openarm_->get_arm().get_motors();
+  const double gripper_start = hand_ ? openarm_->get_gripper().get_motor()->get_position() : 0.0;
   const int steps = 200;
   const int step_ms = 10;
 
@@ -343,14 +396,16 @@ void OpenArmHW::return_to_zero() {
 
     std::vector<openarm::damiao_motor::MITParam> arm_params;
     for (size_t i = 0; i < ARM_DOF; ++i) {
-      double target = start_pos[i] + t * (ZERO_POSITION[i] - start_pos[i]);
+      const double start = arm_motors[i].get_position();
+      double target = start + t * (ZERO_POSITION[i] - start);
       arm_params.push_back({kp_[i], kd_[i], target, 0.0, 0.0});
     }
     openarm_->get_arm().mit_control_all(arm_params);
 
     if (hand_) {
+      const double target = gripper_start + t * (joint_to_motor_radians(0.0) - gripper_start);
       openarm_->get_gripper().mit_control_all(
-          {{GRIPPER_KP, GRIPPER_KD, joint_to_motor_radians(0.0), 0.0, 0.0}});
+          {{GRIPPER_KP, GRIPPER_KD, target, 0.0, 0.0}});
     }
 
     openarm_->recv_all();
