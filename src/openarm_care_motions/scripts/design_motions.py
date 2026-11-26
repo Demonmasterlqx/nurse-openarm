@@ -8,15 +8,19 @@ from openarm_care_motions.design import design
 from openarm_care_motions.model import Model
 
 COMMENTS = {
+    "carry": "Bring the object forward at waist height.",
+    "fold": "Fold the forearm upward toward the forehead.",
+    "outer_arc": "Pass between the outside and the center of the swing.",
+    "inner_arc": "Pass between the center and the inside of the swing.",
     "rest": "Relax both arms, slightly forward.",
     "welcome": "Lift and open to shoulder height.",
+    "elbow_out": "Through-point with the elbow outside the shoulder line.",
     "embrace": "Close slowly around the free torso space.",
     "hold": "Maintain this pose.",
     "reopen": "Open both arms before lowering.",
     "rest_holding": "At rest with the active claw closed.",
-    "lift": "Carry the object upward close to the body.",
+    "lift": "Pass the lift waypoint.",
     "back": "Back away horizontally with the fingers open.",
-    "lower": "Lower along the outbound path with open fingers.",
     "present": "Finish lifting, 10 cm short of the offer.",
     "offer": "Complete the slow final approach.",
     "wait": "Wait for the recipient.",
@@ -25,9 +29,9 @@ COMMENTS = {
     "withdraw": "Retract with open fingers.",
     "forehead": "Bent elbow out, fingers toward the forehead.",
     "raised": "Raise both open palms.",
-    "out": "First lateral wrist extreme.",
-    "in": "Opposite lateral wrist extreme.",
-    "center": "Cross the middle; settle only on the final cycle.",
+    "out": "Forearm swing toward the outside.",
+    "in": "Forearm swing toward the inside.",
+    "center": "Cross the middle without stopping.",
 }
 
 

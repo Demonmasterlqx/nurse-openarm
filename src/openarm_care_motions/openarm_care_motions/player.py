@@ -1,7 +1,6 @@
 """Play one checked v1 gesture on the fake bimanual trajectory chain."""
 
 import argparse
-import json
 import time
 from xml.etree import ElementTree as ET
 
@@ -13,7 +12,6 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
-from rclpy.time import Time
 from rclpy.wait_for_message import wait_for_message
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
@@ -23,7 +21,7 @@ from .design import AMPLITUDE, CYCLES, HEIGHT, REACH
 from .model import Model
 from .motions import NAMES, load
 from .safety import SafetyCheck
-from .trajectory import FINGERS, JOINTS, SIDES, generate
+from .trajectory import ACTION_PROFILES, FINGERS, JOINTS, SIDES, generate
 
 
 def wait(node, future, timeout=5.0):
@@ -134,22 +132,11 @@ def play(node, name, speed, options):
     )
     if not ok:
         raise TimeoutError("missing /joint_states")
-    nominal = generate(frames, current=positions(msg))
+    nominal = generate(frames, current=positions(msg), profile=ACTION_PROFILES[name])
     path = nominal.slowed(speed)
     checker.validate(nominal, name, entry=True)
     goals = arm_goals(path)
     start = node.get_clock().now() + Duration(seconds=0.75)
-    peak = np.zeros(16)
-    observations = 0
-
-    def observe(state):
-        nonlocal observations
-        t = (Time.from_msg(state.header.stamp).nanoseconds - start.nanoseconds) * 1e-9
-        if 0 <= t <= path.times[-1]:
-            np.maximum(peak, abs(positions(state) - path.spline(t)), out=peak)
-            observations += 1
-
-    node.create_subscription(JointState, "/joint_states", observe, qos_profile_sensor_data)
     for g in goals:
         g.trajectory.header.stamp = start.to_msg()
     requests = [arm.send_goal_async(g) for arm, g in zip(arms, goals)]
@@ -159,7 +146,6 @@ def play(node, name, speed, options):
     event = next(events, None)
     grip_results = []
     completed = [False, False]
-    statuses = {}
     deadline = time.monotonic() + path.times[-1] + 7.0
     try:
         if not all(h.accepted for h in handles):
@@ -170,13 +156,13 @@ def play(node, name, speed, options):
             for i, future in enumerate(results):
                 if not completed[i] and future.done():
                     response = future.result()
-                    statuses[SIDES[i]] = [response.status, response.result.error_code]
-                    if statuses[SIDES[i]] != [
-                        GoalStatus.STATUS_SUCCEEDED,
-                        FollowJointTrajectory.Result.SUCCESSFUL,
-                    ]:
+                    if (
+                        response.status != GoalStatus.STATUS_SUCCEEDED
+                        or response.result.error_code != FollowJointTrajectory.Result.SUCCESSFUL
+                    ):
                         raise RuntimeError(
-                            f"{SIDES[i]} trajectory failed: {statuses[SIDES[i]]} {response.result.error_string}"
+                            f"{SIDES[i]} trajectory failed ({response.status}, "
+                            f"{response.result.error_code}): {response.result.error_string}"
                         )
                     completed[i] = True
             for future in grip_results.copy():
@@ -203,21 +189,10 @@ def play(node, name, speed, options):
             if future is not None and not future.done():
                 wait(node, handle.cancel_goal_async())
                 wait(node, future)
-    print(
-        json.dumps(
-            dict(
-                motion=name,
-                arms=statuses,
-                samples=observations,
-                max_error=peak.tolist(),
-                entry_s=path.times[1],
-                total_s=path.times[-1],
-            )
-        )
-    )
+    return start, path, [future.result() for future in results]
 
 
-def main():
+def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("motion", choices=NAMES)
     parser.add_argument("--speed-scale", type=float, default=1.0)
@@ -227,14 +202,25 @@ def main():
         "--height", type=float, default=HEIGHT, help="handover TCP z in world metres"
     )
     parser.add_argument(
-        "--amplitude", type=float, default=AMPLITUDE, help="wave wrist half-amplitude in rad"
+        "--amplitude",
+        type=float,
+        default=AMPLITUDE,
+        help="wave forearm half-amplitude at J4 in rad",
     )
     parser.add_argument("--cycles", type=int, default=CYCLES)
-    args = vars(parser.parse_args())
+    return vars(parser.parse_args())
+
+
+def main():
+    args = arguments()
+    name = args.pop("motion")
     rclpy.init()
     node = rclpy.create_node("care_motion_player")
     try:
-        play(node, args.pop("motion"), args.pop("speed_scale"), args)
+        play(node, name, args.pop("speed_scale"), args)
+        print(f"{name} succeeded")
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        raise SystemExit(f"{name} failed: {exc}") from None
     finally:
         node.destroy_node()
         rclpy.shutdown()

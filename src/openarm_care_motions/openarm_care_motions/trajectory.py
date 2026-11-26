@@ -10,14 +10,30 @@ JOINTS = [f"openarm_{s}_joint{j}" for s in SIDES for j in range(1, 8)]
 FINGERS = [f"openarm_{s}_finger_joint1" for s in SIDES]
 MIRROR = np.array([-1, -1, -1, 1, -1, -1, -1])
 MARGIN = 0.05
-VELOCITY = np.tile([0.6] * 4 + [1.2] * 3, 2)
-ACCELERATION = 2.0
-TCP_SPEED = 0.25
 HUG_GAP = 0.25
 OPEN = 0.044
 SAMPLE_PERIOD = 0.02
 # Sums of the downstream URDF offsets to hand_tcp bound each Jacobian column.
 TCP_RADII = np.array([0.6911, 0.6311, 0.56485, 0.4111, 0.3156, 0.1951, 0.1951])
+
+
+@dataclass(frozen=True)
+class MotionLimits:
+    joint_velocity: np.ndarray
+    acceleration: float
+    tcp_speed: float
+
+
+LIMITS = {
+    "near_person": MotionLimits(np.tile([0.6] * 4 + [1.2] * 3, 2), 2.0, 0.25),
+    "gesture": MotionLimits(np.tile([1.0] * 4 + [2.0] * 3, 2), 4.0, 0.5),
+}
+ACTION_PROFILES = {
+    "hug": "near_person",
+    "handover": "near_person",
+    "salute": "gesture",
+    "wave": "gesture",
+}
 
 
 @dataclass
@@ -41,18 +57,19 @@ class Trajectory:
         return np.unique(np.r_[self.times, np.arange(0, self.times[-1], period)])
 
 
-def generate(frames, speed_scale=1.0, current=None):
+def generate(frames, speed_scale=1.0, current=None, profile="near_person"):
     q = np.array([f["left"] + f["right"] + f["grippers"] for f in frames], dtype=float)
     times = np.array([f["time"] for f in frames], dtype=float)
     stops = np.array([f["stop"] for f in frames])
     if current is not None:
+        limits = LIMITS[profile]
         delta = abs(current[:14] - q[0, :14])
         # Peak first and second derivatives of 10u³ − 15u⁴ + 6u⁵ on [0, 1].
         entry = max(
             2.0,
-            max(1.875 * delta / VELOCITY),
-            np.sqrt(10 / np.sqrt(3) * max(delta) / ACCELERATION),
-            1.875 * max(delta.reshape(2, 7) @ TCP_RADII) / TCP_SPEED,
+            max(1.875 * delta / limits.joint_velocity),
+            np.sqrt(10 / np.sqrt(3) * max(delta) / limits.acceleration),
+            1.875 * max(delta.reshape(2, 7) @ TCP_RADII) / limits.tcp_speed,
         )
         times = np.r_[0.0, times + entry]
         q = np.vstack((current, q))

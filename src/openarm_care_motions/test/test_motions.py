@@ -6,7 +6,7 @@ from openarm_care_motions.model import Model
 from openarm_care_motions.motions import NAMES, load
 from openarm_care_motions.player import finger_events
 from openarm_care_motions.safety import SafetyCheck
-from openarm_care_motions.trajectory import MIRROR, OPEN, SIDES, generate
+from openarm_care_motions.trajectory import ACTION_PROFILES, LIMITS, MIRROR, OPEN, SIDES, generate
 
 
 @pytest.fixture(scope="module")
@@ -30,15 +30,33 @@ def test_complete_motion(name, model, check):
     stopped = [f["stop"] for f in frames]
     np.testing.assert_allclose(v[stopped], 0, atol=1e-12)
     np.testing.assert_allclose(a[stopped], 0, atol=1e-12)
-    check.validate(path, name)
+    profile = ACTION_PROFILES[name]
+    print(name, profile, LIMITS[profile], check.validate(path, name))
+    labels = np.array([f["label"] for f in frames])
     if name == "hug":
-        assert frames[2]["time"] - frames[1]["time"] >= 3
-        assert frames[3]["time"] - frames[2]["time"] == 3
+        welcome, embrace, hold = [
+            path.times[labels == label].item() for label in ("welcome", "embrace", "hold")
+        ]
+        assert embrace - welcome >= 3
+        assert hold - embrace == pytest.approx(3)
+    if name == "salute":
+        elbow = "openarm_right_link4"
+        x, y, _ = model.fk(q[labels == "hold"], [elbow])[elbow][0, :3, 3]
+        assert x > 0 and y < -0.1525
     if name == "wave":
-        # Center crossings carry velocity; an extreme reverses with acceleration.
-        assert np.all(abs(v[3:-2:2, 12]) > 0.1)
-        assert np.all(abs(a[2:-1:2, 12]) > 0.1)
+        assert np.all(abs(v[labels == "center", 10]) > 0.1)
+        assert np.all(abs(a[np.isin(labels, ["in", "out"]) & ~np.array(stopped), 10]) > 0.1)
         assert np.allclose(q[:, :7], q[:, 7:14] * MIRROR)
+        assert sum(labels == "in") == 3
+        frequency = 1 / np.diff(path.times[labels == "in"])
+        assert np.all((frequency >= 0.7) & (frequency <= 1))
+        for side in SIDES:
+            tip = f"openarm_{side}_hand_tcp"
+            y = model.fk(q, [tip])[tip][:, 1, 3]
+            center = y[labels == "center"][0]
+            offsets = y[np.isin(labels, ["in", "out"])] - center
+            print(tip, "lateral excursion (m)", offsets.min(), offsets.max())
+            assert offsets.min() <= -0.10 and offsets.max() >= 0.10
 
 
 def test_reproduce_checked_in_data(model):
@@ -64,15 +82,18 @@ def test_motion_parameters(name, options, model, check):
         tip = "openarm_left_hand_tcp"
         ps = model.fk(q, [tip])[tip]
         np.testing.assert_allclose(
-            ps[2:4, :3, 3], [[0.37, 0.115, 0.68], [0.47, 0.115, 0.68]], atol=0.001
+            ps[3:5, :3, 3], [[0.37, 0.115, 0.68], [0.47, 0.115, 0.68]], atol=0.001
         )
-        np.testing.assert_allclose(ps[3, :3, 2], [1, 0, 0], atol=0.001)
-        events = [(t, v) for t, v in finger_events(path) if 16.5 < t <= 19.0]
-        assert len(events) == 25 and events[-1][1] == [(0, OPEN)]
+        np.testing.assert_allclose(ps[4, :3, 2], [1, 0, 0], atol=0.001)
+        wait = next(f["time"] for f in frames if f["label"] == "wait")
+        release = next(f["time"] for f in frames if f["label"] == "release")
+        events = [(t, v) for t, v in finger_events(path) if wait < t <= release]
+        assert len(events) == 15 and events[-1][1] == [(0, OPEN)]
         assert np.all(np.diff([v[0][1] for _, v in events]) > 0)
     if name == "wave":
-        assert len(frames) == 4 * 8 + 3
-        assert np.isclose(q[:, 12].max() - q[:, 12].min(), 0.70)
+        swing = q[[f["label"] in ("in", "out") for f in frames], 10]
+        assert len(swing) == 2 * options["cycles"]
+        assert np.ptp(swing) == pytest.approx(2 * options["amplitude"])
 
 
 def test_entry_and_speed_scale(model, check):
@@ -94,7 +115,7 @@ def test_crossed_forearms_collide(check):
     q = [0.5, 0, -1.0, 1.8, 0, 0, 0]
     path = generate([frame("crossed", t, q) for t in (0, 1)])
     with pytest.raises(ValueError, match="collision.*openarm_left_.*openarm_right_"):
-        check.validate(path, "crossed")
+        check.validate(path, "wave")
 
 
 def test_unreachable_offer(model):

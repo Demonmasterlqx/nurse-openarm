@@ -6,72 +6,86 @@ frames:
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
     grippers: [0.044, 0.0]
-  # Carry the object upward close to the body.
-  - label: lift
-    time: 6
+  # Bring the object forward at waist height.
+  - label: carry
+    time: 1.86
     stop: false
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [-0.436312, 0.467789, -0.186636, 2.125944, 0.04804, -0.153647, -0.753812]
+    right: [-0.138844, 0.118993, -0.102266, 0.907134, -0.024333, -0.122617, -0.348936]
+    grippers: [0.044, 0.0]
+  # Pass the lift waypoint.
+  - label: lift
+    time: 4.19
+    stop: false
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [-0.236336, 0.157535, -0.174581, 1.915069, -0.111312, -0.317599, -0.719234]
     grippers: [0.044, 0.0]
   # Finish lifting, 10 cm short of the offer.
   - label: present
-    time: 10.5
+    time: 6.2
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.324515, 0.138176, -0.297382, 2.228405, -0.072075, -0.31928, -0.972954]
     grippers: [0.044, 0.0]
   # Complete the slow final approach.
   - label: offer
-    time: 14.5
+    time: 9.0
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.632187, 0.076781, -0.247707, 1.688008, 0.049172, -0.254494, -0.73353]
     grippers: [0.044, 0.0]
   # Wait for the recipient.
   - label: wait
-    time: 16.5
+    time: 10.0
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.632187, 0.076781, -0.247707, 1.688008, 0.049172, -0.254494, -0.73353]
     grippers: [0.044, 0.0]
   # Gradually open the active fingers.
   - label: release
-    time: 19.0
+    time: 11.5
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.632187, 0.076781, -0.247707, 1.688008, 0.049172, -0.254494, -0.73353]
     grippers: [0.044, 0.044]
   # Remain open at the delivery point.
   - label: pause
-    time: 20.5
+    time: 12.3
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.632187, 0.076781, -0.247707, 1.688008, 0.049172, -0.254494, -0.73353]
     grippers: [0.044, 0.044]
   # Back away horizontally with the fingers open.
   - label: back
-    time: 24.5
+    time: 14.4
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.324515, 0.138176, -0.297382, 2.228405, -0.072075, -0.31928, -0.972954]
     grippers: [0.044, 0.044]
-  # Lower along the outbound path with open fingers.
-  - label: lower
-    time: 29.0
+  # Pass the lift waypoint.
+  - label: lift
+    time: 16.41
     stop: false
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [-0.436312, 0.467789, -0.186636, 2.125944, 0.04804, -0.153647, -0.753812]
+    right: [-0.236336, 0.157535, -0.174581, 1.915069, -0.111312, -0.317599, -0.719234]
+    grippers: [0.044, 0.044]
+  # Bring the object forward at waist height.
+  - label: carry
+    time: 18.74
+    stop: false
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [-0.138844, 0.118993, -0.102266, 0.907134, -0.024333, -0.122617, -0.348936]
     grippers: [0.044, 0.044]
   # Retract with open fingers.
   - label: withdraw
-    time: 35.0
+    time: 20.6
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
     grippers: [0.044, 0.044]
   # At rest with the active claw closed.
   - label: rest_holding
-    time: 37.5
+    time: 21.8
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]

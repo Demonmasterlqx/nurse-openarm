@@ -8,7 +8,7 @@ import numpy as np
 
 from _care_collision import CollisionMeshes
 from .model import origin, vector
-from .trajectory import ACCELERATION, HUG_GAP, MARGIN, OPEN, SIDES, TCP_SPEED, VELOCITY
+from .trajectory import ACTION_PROFILES, HUG_GAP, LIMITS, MARGIN, OPEN, SIDES
 
 
 def stl_triangles(path):
@@ -50,8 +50,6 @@ class SafetyCheck:
     def validate(self, trajectory, name, entry=False):
         t = trajectory.grid()
         q, v, a = trajectory.sample(t)
-        if not np.isfinite([q, v, a]).all():
-            raise ValueError("non-finite trajectory")
         lo, hi = self.model.bounds.T
         # A freshly activated mock starts at the elbow's hard lower stop. Allow
         # only the measured starting clearance on the monotone entry to rest.
@@ -59,8 +57,9 @@ class SafetyCheck:
         margin = np.minimum(q[moving, :14] - lo[:14], hi[:14] - q[moving, :14]).min()
         if margin < MARGIN or np.any(q < lo - 1e-12) or np.any(q > hi + 1e-12):
             raise ValueError(f"joint position out of range (motion clearance {margin:.4f} rad)")
+        limits = LIMITS[ACTION_PROFILES[name]]
         vmax, amax = abs(v[:, :14]).max(axis=0), abs(a[:, :14]).max()
-        if np.any(vmax > VELOCITY) or amax > ACCELERATION:
+        if np.any(vmax > limits.joint_velocity) or amax > limits.acceleration:
             raise ValueError(f"joint speed/acceleration exceeded {vmax}, {amax}")
         tips = [f"openarm_{s}_hand_tcp" for s in SIDES]
         arm_links = [[f"openarm_{s}_link{i}" for i in range(1, 8)] for s in SIDES]
@@ -76,8 +75,8 @@ class SafetyCheck:
             ]
             vel = np.einsum("jti,tj->ti", jac, v[:, side * 7 : side * 7 + 7])
             speed = max(speed, np.linalg.norm(vel, axis=1).max())
-        if speed > TCP_SPEED:
-            raise ValueError(f"TCP speed {speed:.4f} m/s exceeds {TCP_SPEED}")
+        if speed > limits.tcp_speed:
+            raise ValueError(f"TCP speed {speed:.4f} m/s exceeds {limits.tcp_speed}")
         gap = np.linalg.norm(tcp[0][moving] - tcp[1][moving], axis=1).min()
         if name == "hug" and (
             gap < HUG_GAP

@@ -71,7 +71,8 @@ def legend(fig):
 def render(model, name, directory, body):
     frames = load(name, model)
     path = generate(frames)
-    t = path.grid(0.12)
+    animation_times = np.linspace(0, path.times[-1], round(path.times[-1] * 10) + 1)
+    t = np.union1d(path.times, animation_times)
     arms, jaws = skeleton(model, path.spline(t))
     columns = {}
     for i, f in enumerate(frames):
@@ -107,8 +108,7 @@ def render(model, name, directory, body):
     fig.canvas.draw()
     base = fig.canvas.copy_from_bbox(fig.bbox)
     images = []
-    for seconds in np.linspace(0, path.times[-1], round(path.times[-1] * 4) + 1):
-        k = min(np.searchsorted(t, seconds), len(t) - 1)
+    for k in np.searchsorted(t, animation_times):
         fig.canvas.restore_region(base)
         title = fig.text(0.5, 0.96, f"OpenArm v1  /  {name}     {t[k]:.1f} s", ha="center")
         fig.draw_artist(title)

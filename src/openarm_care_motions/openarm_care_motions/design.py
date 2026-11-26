@@ -7,17 +7,17 @@ from .trajectory import MARGIN, MIRROR, OPEN
 
 REST = np.array([0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0])
 REACH, HEIGHT = 0.48, 0.66
-AMPLITUDE, CYCLES = 0.27, 3
+AMPLITUDE, CYCLES = 0.16, 3
 
 
-def solve(model, point, direction, normal=None, seed=(0.7, 1.1, 0.0, 1.7, 0.0, 0.0, 0.0)):
+def solve(model, point, direction=None, normal=None, seed=(0.7, 1.1, 0.0, 1.7, 0.0, 0.0, 0.0)):
     tip = "openarm_right_hand_tcp"
 
     def errors(q):
         frame = model.fk(np.r_[np.zeros(7), q, 0.0, 0.0], [tip])[tip][0]
         return np.r_[
             10 * (frame[:3, 3] - point),
-            frame[:3, 2] - direction,
+            frame[:3, 2] - direction if direction is not None else [],
             frame[:3, 0] - normal if normal is not None else [],
             0.012 * (q - seed),
         ]
@@ -46,74 +46,122 @@ def handover(model, reach, height):
     pre, give = [
         solve(model, [x, -0.115, height], [1, 0, 0], [0, 0, 1], seed) for x in (reach - 0.10, reach)
     ]
-    lift = solve(
-        model, [reach - 0.21, -0.17, height - 0.26], [np.sqrt(1 - 0.62**2), 0, -0.62], seed=pre
-    )
+    carry = solve(model, [0.20, -0.21, 0.15], seed=0.7 * REST + 0.3 * pre)
+    lift = solve(model, [reach - 0.16, -0.18, height - 0.26], seed=0.35 * REST + 0.65 * pre)
     return [
-        frame(label, t, pose, both=False, grip=g, stop=label not in ("lift", "lower"))
+        frame(label, t, pose, both=False, grip=g, stop=label not in ("carry", "lift"))
         for label, t, pose, g in (
             ("rest_holding", 0, REST, 0.0),
-            ("lift", 6, lift, 0.0),
-            ("present", 10.5, pre, 0.0),
-            ("offer", 14.5, give, 0.0),
-            ("wait", 16.5, give, 0.0),
-            ("release", 19.0, give, OPEN),
-            ("pause", 20.5, give, OPEN),
-            ("back", 24.5, pre, OPEN),
-            ("lower", 29.0, lift, OPEN),
-            ("withdraw", 35.0, REST, OPEN),
-            ("rest_holding", 37.5, REST, 0.0),
+            ("carry", 1.86, carry, 0.0),
+            ("lift", 4.19, lift, 0.0),
+            ("present", 6.2, pre, 0.0),
+            ("offer", 9.0, give, 0.0),
+            ("wait", 10.0, give, 0.0),
+            ("release", 11.5, give, OPEN),
+            ("pause", 12.3, give, OPEN),
+            ("back", 14.4, pre, OPEN),
+            ("lift", 16.41, lift, OPEN),
+            ("carry", 18.74, carry, OPEN),
+            ("withdraw", 20.6, REST, OPEN),
+            ("rest_holding", 21.8, REST, 0.0),
         )
     ]
 
 
-def wave(center, amplitude, cycles):
+def wave(model, amplitude, cycles):
     if not np.isfinite(amplitude) or amplitude <= 0 or cycles < 1:
         raise ValueError("wave amplitude and cycle count must be positive")
-    frames = [frame("rest", 0, REST), frame("raised", 10, center)]
-    for i in range(1, 4 * cycles + 1):
-        q = np.array(center, dtype=float)
-        phase = i % 4
-        q[5] += (0, -amplitude, 0, amplitude)[phase]
-        frames.append(
-            frame(("center", "out", "center", "in")[phase], 10 + i * 1.10, q, stop=i == 4 * cycles)
-        )
-    frames.append(frame("rest", frames[-1]["time"] + 10, REST))
+    center = solve(
+        model,
+        [0.14, -0.37, 0.935],
+        [0, 0, 1],
+        [-1, 0, 0],
+        seed=[0.57, 0.63, 0.83, 1.85, 0.93, 0.42, 0.22],
+    )
+    swing = amplitude * np.array([0, 0, -1, 1, 0, 0.7, 0])
+    outside = center - swing
+    via = solve(model, [0.25, -0.33, 0.42], seed=(REST + outside) / 2)
+    rise = 4.1
+    frames = [
+        frame("rest", 0, REST),
+        frame("lift", rise / 2, via, stop=False),
+        frame("raised", rise, outside),
+    ]
+    # Four equal phase intervals per half-turn; ease into and out of the oscillation.
+    t = rise
+    stretch = max(1.0, amplitude / AMPLITUDE)
+    for half in range(2 * cycles):
+        duration = 0.78 if half in (0, 2 * cycles - 1) else 0.70
+        for step in range(1, 5):
+            phase = (4 * half + step) % 8
+            pose = center - swing * np.cos(phase * np.pi / 4)
+            label = (
+                "out",
+                "outer_arc",
+                "center",
+                "inner_arc",
+                "in",
+                "inner_arc",
+                "center",
+                "outer_arc",
+            )[phase]
+            t += duration * stretch / 4
+            frames.append(frame(label, t, pose, stop=half == 2 * cycles - 1 and step == 4))
+    frames.extend([frame("lift", t + rise / 2, via, stop=False), frame("rest", t + rise, REST)])
     return frames
 
 
 def design(model):
     welcome = solve(
         model,
-        [0.30, -0.49, 0.70],
-        np.array([0.85, -0.5, 0.16]) / np.linalg.norm([0.85, -0.5, 0.16]),
+        [0.30, -0.49, 0.65],
+        np.array([0.8, -0.5, 0.3]) / np.linalg.norm([0.8, -0.5, 0.3]),
+        seed=np.array([-0.1, 0.6, 0.8, 1.6, 0.0, 0.1, 0.0]),
     )
     embrace = solve(
-        model, [0.43, -0.16, 0.69], np.array([0.38, 0.92, 0]) / np.linalg.norm([0.38, 0.92, 0])
+        model,
+        [0.38, -0.20, 0.65],
+        [0.6, 0.8, 0],
+        seed=np.array([0.7, 1.0, -0.4, 1.0, -0.6, 0.1, 1.4]),
     )
-    salute = solve(model, [0.125, -0.09, 0.875], [0, 1, 0], [-np.sqrt(0.75), 0, 0.5])
-    raised = solve(model, [0.11, -0.325, 0.945], [0, 0, 1], [-1, 0, 0])
+    tilt, slant = np.deg2rad([15, 20])
+    salute = solve(
+        model,
+        [0.15, -0.09, 0.865],
+        [np.sin(tilt) * np.sin(slant), np.cos(slant), np.cos(tilt) * np.sin(slant)],
+        [-np.cos(tilt), 0, np.sin(tilt)],
+        seed=[0.6, 1, 0.1, 1.9, 1, 0.1, 1],
+    )
+    welcome_via = solve(model, [0.29, -0.38, 0.30], seed=(REST + welcome) / 2)
+    elbow_out = solve(model, [0.22, -0.28, 0.23], seed=0.7 * REST + 0.3 * salute)
+    fold = solve(model, [0.28, -0.26, 0.66], seed=0.35 * REST + 0.65 * salute)
     return {
         "hug": [
-            frame(s, t, q)
-            for s, t, q in (
-                ("rest", 0, REST),
-                ("welcome", 7.5, welcome),
-                ("embrace", 17, embrace),
-                ("hold", 20, embrace),
-                ("reopen", 27, welcome),
-                ("rest", 34.5, REST),
+            frame(label, t, q, stop=stop)
+            for label, t, q, stop in (
+                ("rest", 0, REST, True),
+                ("elbow_out", 2.3, welcome_via, False),
+                ("welcome", 4.6, welcome, True),
+                ("embrace", 9.0, embrace, True),
+                ("hold", 12.0, embrace, True),
+                ("reopen", 15.4, welcome, True),
+                ("elbow_out", 17.7, welcome_via, False),
+                ("rest", 20.0, REST, True),
             )
         ],
         "handover": handover(model, REACH, HEIGHT),
         "salute": [
-            frame(s, t, q, both=False)
-            for s, t, q in (
-                ("rest", 0, REST),
-                ("forehead", 11.5, salute),
-                ("hold", 13.5, salute),
-                ("rest", 25, REST),
+            frame(label, t, q, both=False, stop=stop)
+            for label, t, q, stop in (
+                ("rest", 0, REST, True),
+                ("elbow_out", 1.12, elbow_out, False),
+                ("fold", 2.21, fold, False),
+                ("forehead", 3.4, salute, True),
+                ("hold", 5.4, salute, True),
+                ("fold", 6.59, fold, False),
+                ("elbow_out", 7.68, elbow_out, False),
+                ("rest", 8.8, REST, True),
             )
         ],
-        "wave": wave(raised, AMPLITUDE, CYCLES),
+        "wave": wave(model, AMPLITUDE, CYCLES),
     }
