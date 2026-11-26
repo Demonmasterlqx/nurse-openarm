@@ -1,0 +1,113 @@
+<!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
+
+# OpenArm 双臂 MIT 前馈控制工作区
+
+在 [OpenArm](https://github.com/enactic) 官方 `OpenArmHW` 硬件接口之上，用 ros2_control 实现带前馈的完整 MIT 控制。上层接入 MoveIt 轨迹执行，以及基于 Quest 2 + WebXR 的双臂遥操作。控制主机运行 PREEMPT_RT 内核，`controller_manager` 以 1 kHz 运行。
+
+本仓库根目录既是 git 仓库，也是 colcon 工作区（ROS 2 Jazzy，Ubuntu 24.04）。
+
+## 架构
+
+```mermaid
+flowchart TB
+    moveit[MoveIt move_group] -->|FollowJointTrajectory| jtc[左/右 JTC<br/>样条插值]
+    quest[Quest 2 WebXR] --> dora[dora: webxr → IK → ros2 桥接]
+    dora -->|~/reference| mit
+    jtc -->|链式参考接口<br/>position / velocity / acceleration| mit[左/右 openarm_mit_controller<br/>重力 · 摩擦 · 科氏 · 惯量前馈 + 阻抗]
+    moveit -->|FollowJointTrajectory| gjtc[左/右夹爪 JTC]
+    dora -->|commands| gfwd[左/右夹爪 ForwardCommandController]
+    mit -->|q_d, q̇_d, τ_ff, kp, kd| hw[OpenArmHW]
+    gjtc --> hw
+    gfwd --> hw
+    hw --> can[openarm_can] --> motor[达妙电机 MIT 模式]
+```
+
+每个关节的输出力矩为：
+
+```
+τ = kp·(q_d − q) + kd·(q̇_d − q̇) + τ_ff
+τ_ff = clamp( g(q)·s_g + C(q,q̇)·s_c + f(q̇)·s_f + diag(M(q))·q̈_d·s_m , ±τ_max )
+```
+
+动力学复用 `openarm_teleop` 的 KDL `Dynamics` 类。摩擦模型和系数来自 teleop 的 follower 配置。
+
+控制有两种模式，用 `openarm_mode` 原子切换（STRICT）：
+
+| 模式 | 双臂 | 双夹爪 |
+| --- | --- | --- |
+| `trajectory`（默认） | JTC → MIT 链式参考接口，供 MoveIt 使用 | 夹爪 JTC |
+| `teleop` | MIT 直接订阅 `/{side}_mit_controller/reference` | 夹爪 forward 控制器 |
+
+## 目录
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/openarm_mit_controller/` | MIT 前馈控制器插件，可链式。[说明](src/openarm_mit_controller/README.md) |
+| `src/openarm_mit_bringup/` | 控制器配置、launch（纯控制链 / MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试。[说明](src/openarm_mit_bringup/README.md) |
+| `src/openarm_ros2/` | 子模块：官方 OpenArmHW 等，增加了 `kp`/`kd` 命令接口 |
+| `src/openarm_description/` | 子模块：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
+| `src/openarm_mit_controller/third_party/openarm_teleop/` | 子模块：`Dynamics` 类，补丁改为预分配缓冲区，实时回路内零分配 |
+| `teleop/` | Quest 2 WebXR 遥操作（uv 环境 + dora 数据流 + ROS 2 桥接），不是 colcon 包。[说明](teleop/README.md) |
+| `teleop/third_party/dora-openarm-webxr/` | 子模块：官方 WebXR / IK dora 节点 |
+| `docs/` | [ROS 2 环境](docs/ROS2_SETUP.zh-CN.md) · [控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [实时内核](docs/RT_KERNEL.zh-CN.md) |
+| `setup.bash` | 加载 Jazzy 和本工作区 |
+
+`build/`、`install/`、`log/`、`setup_logs/`、`processing/`（任务说明与验证记录）不纳入版本控制。
+
+## 构建
+
+```bash
+git clone --recurse-submodules <本仓库> openarm && cd openarm
+source /opt/ros/jazzy/setup.bash
+rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --base-paths src --symlink-install --parallel-workers 2 \
+  --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPython3_EXECUTABLE=/usr/bin/python3
+source setup.bash
+colcon test --base-paths src --packages-select openarm_mit_controller openarm_mit_bringup
+```
+
+必须显式指定 `/usr/bin/python3`：本机 `~/.local` 下另有 Python 3.12，CMake 可能选中它而缺少 `catkin_pkg`。遥操作环境另需运行 `teleop/scripts/setup_venv.sh`。
+
+## 快速开始（假硬件）
+
+```bash
+# 控制链：1 kHz controller_manager + 双臂 MIT + JTC + 夹爪
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v2.0 use_fake_hardware:=true
+
+# 控制链 + MoveIt + RViz
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v2.0 use_fake_hardware:=true
+
+# 切换模式
+ros2 run openarm_mit_bringup openarm_mode teleop
+ros2 run openarm_mit_bringup openarm_mode trajectory
+```
+
+`arm_type` 可选 `v1.0` / `v2.0`。不带头显时可以跑脚本圆周数据流，验证遥操作全链路：`dora run teleop/dataflows/scripted_teleop.yaml --stop-after 28s`。Quest 2 实际操作步骤见 [teleop/README.md](teleop/README.md)。
+
+## 实时性
+
+- 内核为 `6.18.65-rt-openarm`（主线 PREEMPT_RT，HZ=1000），GRUB 默认引导；`minipc` 属于 `realtime` 组（rtprio 98，memlock unlimited）。
+- `ros2_control_node` 以 SCHED_FIFO 50 运行并锁页；空载 cyclictest 最大延迟 35 µs。
+- MIT 控制器的 `on_activate` 和 `update` 已由 `test_realtime_allocations` 验证为零堆分配。在线改参的那一拍除外。
+- 假硬件冒烟测试中 overrun 为 0。遥操作交还控制权时，控制器切换会造成 1 次 overrun；60 s 满载压力测试中出现 1 次。详见 [RT_KERNEL](docs/RT_KERNEL.zh-CN.md)。
+
+## 当前状态与上真机注意事项
+
+所有功能只在 `use_fake_hardware:=true` 下验证过，真实 CAN 和 Quest 2 头显均未实测。上真机前：
+
+1. 拉起 CAN（左臂 `can1`、右臂 `can0`，CAN FD），先单臂测试，并调低 `stiffness`、`damping`、`max_feedforward_effort`。
+2. OpenArmHW 激活时会执行 `return_to_zero`，要保证机械臂周围有足够空间。
+3. 先在实机上标定 `gravity_scale`。科氏和惯量项未标定，默认系数为 0。
+4. Quest 2 第一次使用时先低速验证位姿链路；按 B 键退出遥操作并切回 trajectory。
+
+## 子模块分支
+
+三个子模块带本地补丁，提交只保存在本机，推送前需要先 fork，再修改 `.gitmodules` 的 URL：
+
+| 子模块 | 分支 | 改动 |
+| --- | --- | --- |
+| `src/openarm_ros2` | `linge/mit-gain-interfaces` | OpenArmHW 导出 `kp`/`kd` 命令接口 |
+| `src/openarm_description` | `linge/mit-gain-interfaces` | ros2_control xacro 声明 `kp`/`kd` |
+| `.../third_party/openarm_teleop` | `linge/rt-dynamics` | `Dynamics` 复用预分配的 KDL 缓冲区 |
+
+`dora-openarm-webxr` 固定在上游提交，未做修改。
