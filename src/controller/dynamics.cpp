@@ -71,6 +71,8 @@ bool Dynamics::Init() {
     std::cout << "[GetGravity] kdl_chain.getNrOfJoints() = " << kdl_chain.getNrOfJoints()
               << std::endl;
 
+    q.resize(kdl_chain.getNrOfJoints());
+    q_d.resize(kdl_chain.getNrOfJoints());
     coriolis_forces.resize(kdl_chain.getNrOfJoints());
     gravity_forces.resize(kdl_chain.getNrOfJoints());
     inertia_matrix.resize(kdl_chain.getNrOfJoints());
@@ -85,15 +87,11 @@ bool Dynamics::Init() {
 }
 
 void Dynamics::GetGravity(const double *motor_position, double *gravity) {
-    const auto njoints = kdl_chain.getNrOfJoints();
-
-    KDL::JntArray q_(kdl_chain.getNrOfJoints());
-
     for (size_t i = 0; i < kdl_chain.getNrOfJoints(); i++) {
-        q_(i) = motor_position[i];
+        q(i) = motor_position[i];
     }
 
-    solver->JntToGravity(q_, gravity_forces);
+    solver->JntToGravity(q, gravity_forces);
     for (size_t i = 0; i < kdl_chain.getNrOfJoints(); i++) {
         gravity[i] = gravity_forces(i);
     }
@@ -101,15 +99,12 @@ void Dynamics::GetGravity(const double *motor_position, double *gravity) {
 
 void Dynamics::GetCoriolis(const double *motor_position, const double *motor_velocity,
                            double *coriolis) {
-    KDL::JntArray q_(kdl_chain.getNrOfJoints());
-    KDL::JntArray q_dot(kdl_chain.getNrOfJoints());
-
     for (size_t i = 0; i < kdl_chain.getNrOfJoints(); i++) {
-        q_(i) = motor_position[i];
-        q_dot(i) = motor_velocity[i];
+        q(i) = motor_position[i];
+        q_d(i) = motor_velocity[i];
     }
 
-    solver->JntToCoriolis(q_, q_dot, coriolis_forces);
+    solver->JntToCoriolis(q, q_d, coriolis_forces);
 
     for (size_t i = 0; i < kdl_chain.getNrOfJoints(); i++) {
         coriolis[i] = coriolis_forces(i);
@@ -117,13 +112,11 @@ void Dynamics::GetCoriolis(const double *motor_position, const double *motor_vel
 }
 
 void Dynamics::GetMassMatrixDiagonal(const double *motor_position, double *inertia_diag) {
-    KDL::JntArray q_(kdl_chain.getNrOfJoints());
-    KDL::JntSpaceInertiaMatrix inertia_matrix(kdl_chain.getNrOfJoints());
     for (size_t i = 0; i < kdl_chain.getNrOfJoints(); i++) {
-        q_(i) = motor_position[i];
+        q(i) = motor_position[i];
     }
 
-    solver->JntToMass(q_, inertia_matrix);
+    solver->JntToMass(q, inertia_matrix);
 
     for (size_t i = 0; i < kdl_chain.getNrOfJoints(); i++) {
         inertia_diag[i] = inertia_matrix(i, i);
