@@ -77,6 +77,42 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 3. 在 Quest 2 的 Meta Quest Browser 打开 `https://<主机名>.local:8443/`。自签名证书首次访问会提示警告，核对主机名后继续，并允许进入沉浸式会话。如果浏览器将页面判作不安全上下文，须使浏览器信任 `root.crt` 后重新加载。主机可用 `curl -k https://localhost:8443/` 查看页面。
 4. 唤醒两个 Touch 控制器，点击 **Start**。页面向浏览器查询 `isSessionSupported` 后请求配置指定的模式。Meta 的 Quest 2 设备配置列出 `immersive-vr`、`immersive-ar` 和 Touch v3。上游页面识别 `oculus-touch-v3`。本配置使用沉浸式 VR，Quest 2 的黑白透视不参与操作。扳机从释放到按到底对应夹爪从开到闭。按右手 **B** 结束整条 dataflow。[Meta Quest 2 设备配置](https://github.com/meta-quest/immersive-web-emulation-runtime/blob/main/packages/iwer/src/device/configs/headset/meta.ts) · [上游页面](third_party/dora-openarm-webxr/src/dora_openarm_webxr/static/ar.js)
 
+## 头部相机
+
+用 USB 3 数据线将头部的 Orbbec Gemini 335 接到主机。`openarm-orbbec-camera` 是原生 C++20 dora 节点，使用系统 Orbbec SDK（本机为 2.10.6）和 CLI11。WebXR 和 ROS 继续使用 `teleop/.venv` 的 NumPy 1.26.4。
+
+C++ 节点 API 来自 `dora-rs/dora` 的 `v0.5.0` 标签，与 teleop 的 dora 版本一致。本机在 `~/processing/dora-rs-0.5.0` 已有编译产物。首次构建该 API 时运行以下命令。
+
+```bash
+(cd ~/processing/dora-rs-0.5.0 && cargo build --locked --release --package dora-node-api-cxx)
+```
+
+在 OpenArm 仓库根目录构建采集节点并读取相机序列号。若 dora 源码在别处，在配置 CMake 时传 `-DDORA_ROOT=/实际路径`。
+
+```bash
+cmake -S teleop/orbbec_camera -B teleop/orbbec_camera/build -DCMAKE_BUILD_TYPE=Release
+cmake --build teleop/orbbec_camera/build -j2
+lsusb -v -d 2bc5:0800 | grep iSerial
+```
+
+dataflow 中 `camera` 节点的 `--serial` 已填头部相机 `CP0T963000FC`，换相机时改成 `iSerial` 最后一列。默认采集彩色 MJPG，1280×720、30 fps。要调整，在同一行追加例如 `--width 640 --height 480 --fps 30`。若三项参数与相机的 MJPG 模式不匹配，节点会列出可用组合并退出。
+
+按上文生成 TLS 证书后，可在本机单独启动预览。
+
+```bash
+export TLS_CERTIFICATE_FILE="$PWD/teleop/tls/server.crt"
+export TLS_KEY_FILE="$PWD/teleop/tls/server.key"
+dora run teleop/dataflows/camera_preview.yaml
+```
+
+在头显打开 `https://<主机名>.local:8443/` 并按 **Start**。左右眼看到同一画面，面板固定在会话开始时正前方 1.3 m 处，宽 1.5 m。视频走 WebRTC UDP，头显需要通过局域网访问主机。`adb reverse` 只能转发 TCP。按右手 **B** 或在终端按 Ctrl+C 结束预览。
+
+要同时遥操作 v1 双臂，先结束预览，在同一独立 `ROS_DOMAIN_ID` 中按上文启动 `use_fake_hardware:=true` 的 v1 控制链，再运行带相机的 dataflow。它会自动加载 `view_camera.yaml`，沿用无视频配置的手部映射。
+
+```bash
+dora run teleop/dataflows/webxr_teleop_camera.yaml
+```
+
 ## 数据流、接管与退出
 
 - `webxr_teleop.yaml` 在 2 ms 定时 tick 上工作。每侧目标为 `[x,y,z,qw,qx,qy,qz,gripper]`，位置单位 m。默认 IK 使用 `teleop/models/openarm_v1_bimanual.xml`，该模型由 v1 双臂 URDF 生成，控制点为 `openarm_{left,right}_hand`。开启 `--limit-velocity`，每次双臂求解使用一个 QP 子步。连续信号队列深度为 1，500 Hz 为定时器频率，实际求解和发布频率受主机负载影响。v2 保留在 `webxr_teleop_v2.yaml` 和 `scripted_teleop_v2.yaml`。
