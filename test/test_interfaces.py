@@ -156,9 +156,7 @@ def test_control_joints_follow_model_names_and_enabled_components():
         actual_indices = {joint.get('name'): int(joint.find("param[@name='idx']").text)
                           for joint in robot.findall('ros2_control/joint')}
         for joint in robot.findall('ros2_control/joint'):
-            interfaces = ['position', 'velocity', 'effort']
-            if joint.get('name').startswith('drive_'):
-                interfaces += ['kp', 'kd']
+            interfaces = ['position', 'velocity', 'effort', 'kp', 'kd']
             assert [i.get('name') for i in joint.findall('command_interface')] == interfaces
         assert actual_indices == expected_indices
         assert list(actual_indices.values()) == sorted(
@@ -234,6 +232,8 @@ def test_hardware_parameters_follow_input():
                                  use_fake_hardware=False)
         hardware = robot.find('ros2_control/hardware')
         assert hardware.find('plugin').text == control['hardware_plugin']
+        finger = robot.find(f"ros2_control/joint[@name='{prefix}finger_joint1']")
+        assert {i.get('name') for i in finger.findall('command_interface')} >= {'kp', 'kd'}
         params = {p.get('name'): p.text for p in hardware.findall('param')}
         assert len(params) == len(hardware.findall('param'))
         assert params['can_interface'] == control['can_interface']
