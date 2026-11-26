@@ -5,6 +5,9 @@
 __pycache__/
 /processing/
 /teleop/.venv/
+/teleop/orbbec_camera/build/
+/teleop/orbbec_camera/tests/out/
 /teleop/tls/
 /teleop/src/*.egg-info/
 /teleop/dataflows/out/
+/teleop/dataflows/Log/

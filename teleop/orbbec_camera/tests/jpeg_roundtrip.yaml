@@ -1,0 +1,15 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+nodes:
+  - id: source
+    path: ../build/fake-jpeg-source
+    inputs:
+      quit: verify/quit
+    outputs: [image]
+
+  - id: verify
+    path: verify_jpeg.py
+    inputs:
+      camera_head_right: {source: source/image, queue_size: 1}
+    outputs: [quit]
