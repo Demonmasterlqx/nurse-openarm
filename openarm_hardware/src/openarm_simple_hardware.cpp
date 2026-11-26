@@ -169,6 +169,10 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
   tau_commands_.resize(total_joints, 0.0);
   kp_commands_ = kp_;
   kd_commands_ = kd_;
+  if (hand_) {
+    kp_commands_.push_back(gripper_kp_);
+    kd_commands_.push_back(gripper_kd_);
+  }
   pos_states_.resize(total_joints, 0.0);
   vel_states_.resize(total_joints, 0.0);
   tau_states_.resize(total_joints, 0.0);
@@ -217,12 +221,8 @@ OpenArmHW::export_command_interfaces() {
         &vel_commands_[i]));
     command_interfaces.emplace_back(hardware_interface::CommandInterface(
         joint_names_[i], hardware_interface::HW_IF_EFFORT, &tau_commands_[i]));
-    if (i < ARM_DOF) {
-      command_interfaces.emplace_back(joint_names_[i], HW_IF_KP,
-                                      &kp_commands_[i]);
-      command_interfaces.emplace_back(joint_names_[i], HW_IF_KD,
-                                      &kd_commands_[i]);
-    }
+    command_interfaces.emplace_back(joint_names_[i], HW_IF_KP, &kp_commands_[i]);
+    command_interfaces.emplace_back(joint_names_[i], HW_IF_KD, &kd_commands_[i]);
   }
 
   return command_interfaces;
@@ -304,7 +304,7 @@ hardware_interface::return_type OpenArmHW::write(
     // TODO the true mappings are unimplemented.
     double motor_command = joint_to_motor_radians(pos_commands_[ARM_DOF]);
     openarm_->get_gripper().mit_control_all(
-        {{gripper_kp_, gripper_kd_, motor_command, 0.0, 0.0}});
+        {{kp_commands_[ARM_DOF], kd_commands_[ARM_DOF], motor_command, 0.0, 0.0}});
   }
   openarm_->recv_all(100);
   return hardware_interface::return_type::OK;
