@@ -260,8 +260,8 @@ hardware_interface::CallbackReturn OpenArmHW::on_deactivate(
 
 hardware_interface::return_type OpenArmHW::read(
     const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
-  // Receive all motor states
-  openarm_->refresh_all();
+  // In STATE callback mode every MIT command in write() is answered with a
+  // state frame. A per-cycle refresh doubles the bus load at 1 kHz.
   openarm_->recv_all();
 
   // Read arm joint states
