@@ -1,0 +1,12 @@
+[Unit]
+Description=Monitor and restore OpenArm CAN FD interfaces
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/default/openarm-can-setup
+ExecStart=/usr/local/libexec/openarm-can-setup ${CHECK_INTERVAL} $CAN_PORTS
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
