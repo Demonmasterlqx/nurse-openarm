@@ -17,6 +17,17 @@ TEST(MotorFeedback, MissingFreshAndExpiredReplies) {
   EXPECT_GE(link.since_last_response(), 25ms);
 }
 
+TEST(MotorFeedback, IdleAfterHomingDoesNotConsumeTheFirstReplyWindow) {
+  using namespace std::chrono_literals;
+  using openarm_hardware::first_reply_window_elapsed;
+  const std::chrono::steady_clock::time_point homed{};
+  const auto first_write = homed + 2s;
+  EXPECT_FALSE(first_reply_window_elapsed(std::nullopt, homed + 21ms, 20ms));
+  EXPECT_FALSE(first_reply_window_elapsed(std::nullopt, first_write, 20ms));
+  EXPECT_FALSE(first_reply_window_elapsed(first_write, first_write + 20ms, 20ms));
+  EXPECT_TRUE(first_reply_window_elapsed(first_write, first_write + 21ms, 20ms));
+}
+
 TEST(MotorFeedback, HomingNeedsANewDecodedState) {
   openarm::damiao_motor::MotorLinkStats before;
   before.responses = 10;

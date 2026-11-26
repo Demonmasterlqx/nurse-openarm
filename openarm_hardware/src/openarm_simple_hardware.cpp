@@ -263,7 +263,7 @@ hardware_interface::CallbackReturn OpenArmHW::on_activate(
     return CallbackReturn::ERROR;
   }
   return_to_zero();
-  first_read_after_activation_ = true;
+  first_write_.reset();
 
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "OpenArm V10 activated");
   return CallbackReturn::SUCCESS;
@@ -315,23 +315,12 @@ hardware_interface::return_type OpenArmHW::read(
     const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
   // In STATE callback mode every MIT command in write() is answered with a
   // state frame. A per-cycle refresh doubles the bus load at 1 kHz.
-  // When the manager homes the second arm, our last homing reply can be seconds old.
-  const bool resync = first_read_after_activation_ &&
-      std::any_of(links_.begin(), links_.end(), [this](const auto* link) {
-        return link->is_stale(feedback_timeout_);
-      });
-  first_read_after_activation_ = false;
   openarm_->recv_all(0);
-  if (resync && !wait_for_feedback(feedback_snapshot())) return hardware_interface::return_type::ERROR;
-  for (size_t i = 0; i < links_.size(); ++i) {
-    if (links_[i]->is_stale(feedback_timeout_)) {
-      if (links_[i]->ever_responded()) {
-        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms",
-                     joint_names_[i].c_str(), links_[i]->since_last_response().count() / 1000.0);
-      } else {
-        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback received (timeout %ld ms)",
-                     joint_names_[i].c_str(), feedback_timeout_.count());
-      }
+  if (first_reply_window_elapsed(first_write_, std::chrono::steady_clock::now(), feedback_timeout_)) {
+    for (size_t i = 0; i < links_.size(); ++i) {
+      if (!links_[i]->is_stale(feedback_timeout_)) continue;
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms",
+                   joint_names_[i].c_str(), links_[i]->since_last_response().count() / 1000.0);
       return hardware_interface::return_type::ERROR;
     }
   }
@@ -378,6 +367,7 @@ hardware_interface::return_type OpenArmHW::write(
     openarm_->get_gripper().mit_control_all(
         {{kp_commands_[ARM_DOF], kd_commands_[ARM_DOF], motor_command, 0.0, 0.0}});
   }
+  if (!first_write_) first_write_ = std::chrono::steady_clock::now();
   // Collect early replies now. The next read drains the rest before update.
   openarm_->recv_all(0);
   return hardware_interface::return_type::OK;

@@ -19,6 +19,7 @@
 #include <memory>
 #include <openarm/can/socket/openarm.hpp>
 #include <openarm/damiao_motor/dm_motor_constants.hpp>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -124,7 +125,7 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   bool hand_;
   bool can_fd_;
   std::chrono::milliseconds feedback_timeout_{20};
-  bool first_read_after_activation_ = false;
+  std::optional<std::chrono::steady_clock::time_point> first_write_;
   std::vector<const openarm::damiao_motor::MotorLinkStats*> links_;
 
   // OpenArm instance
