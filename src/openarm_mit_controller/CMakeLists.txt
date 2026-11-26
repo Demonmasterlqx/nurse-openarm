@@ -42,11 +42,27 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(controller_manager REQUIRED)
   find_package(ros2_control_test_assets REQUIRED)
+  find_package(lifecycle_msgs REQUIRED)
+  find_package(openarm_description REQUIRED)
+  find_program(XACRO xacro REQUIRED)
   ament_add_gtest(test_feedforward test/test_feedforward.cpp)
   target_include_directories(test_feedforward PRIVATE src)
   ament_add_gtest(test_load_controller test/test_load_controller.cpp)
   target_link_libraries(test_load_controller controller_manager::controller_manager
     ros2_control_test_assets::ros2_control_test_assets)
+
+  set(test_urdf "${CMAKE_CURRENT_BINARY_DIR}/test_v2_bimanual.urdf")
+  add_custom_target(test_v2_urdf
+    COMMAND ${XACRO} "${openarm_description_DIR}/../urdf/openarm.urdf.xacro"
+      robot_preset:=v2/default_bimanual ros2_control:=true use_fake_hardware:=true
+      -o "${test_urdf}"
+    BYPRODUCTS "${test_urdf}" VERBATIM)
+  ament_add_gtest(test_realtime_allocations test/test_realtime_allocations.cpp)
+  target_compile_definitions(test_realtime_allocations PRIVATE TEST_URDF="${test_urdf}")
+  target_link_libraries(test_realtime_allocations openarm_dynamics
+    controller_interface::controller_interface hardware_interface::hardware_interface
+    pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils ${lifecycle_msgs_TARGETS})
+  add_dependencies(test_realtime_allocations test_v2_urdf ${PROJECT_NAME})
 endif()
 
 ament_package()
