@@ -1,0 +1,2 @@
+# DaMiao USB2CANFD with gs_usb firmware: name interfaces by serial number.
+SUBSYSTEM=="net", ACTION=="add", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", TAG+="systemd", ENV{SYSTEMD_WANTS}+="openarm-can-names.service"
