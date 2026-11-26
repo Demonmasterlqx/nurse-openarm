@@ -1,0 +1,106 @@
+frames:
+  # Relax both arms, slightly forward.
+  - label: rest
+    time: 0
+    stop: true
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
+    grippers: [0.044, 0.044]
+  # Raise both open palms.
+  - label: raised
+    time: 10
+    stop: true
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # First lateral wrist extreme.
+  - label: out
+    time: 11.1
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, 0.035854, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, -0.035854, 0.074774]
+    grippers: [0.044, 0.044]
+  # Cross the middle; settle only on the final cycle.
+  - label: center
+    time: 12.2
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Opposite lateral wrist extreme.
+  - label: in
+    time: 13.3
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.504146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.504146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Cross the middle; settle only on the final cycle.
+  - label: center
+    time: 14.4
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # First lateral wrist extreme.
+  - label: out
+    time: 15.5
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, 0.035854, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, -0.035854, 0.074774]
+    grippers: [0.044, 0.044]
+  # Cross the middle; settle only on the final cycle.
+  - label: center
+    time: 16.6
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Opposite lateral wrist extreme.
+  - label: in
+    time: 17.7
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.504146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.504146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Cross the middle; settle only on the final cycle.
+  - label: center
+    time: 18.8
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # First lateral wrist extreme.
+  - label: out
+    time: 19.9
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, 0.035854, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, -0.035854, 0.074774]
+    grippers: [0.044, 0.044]
+  # Cross the middle; settle only on the final cycle.
+  - label: center
+    time: 21.0
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Opposite lateral wrist extreme.
+  - label: in
+    time: 22.1
+    stop: false
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.504146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.504146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Cross the middle; settle only on the final cycle.
+  - label: center
+    time: 23.2
+    stop: true
+    left: [-0.54232, -0.589713, -0.844952, 2.129748, -0.967621, -0.234146, -0.074774]
+    right: [0.54232, 0.589713, 0.844952, 2.129748, 0.967621, 0.234146, 0.074774]
+    grippers: [0.044, 0.044]
+  # Relax both arms, slightly forward.
+  - label: rest
+    time: 33.2
+    stop: true
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
+    grippers: [0.044, 0.044]

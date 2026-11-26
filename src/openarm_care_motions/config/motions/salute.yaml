@@ -1,0 +1,29 @@
+frames:
+  # Relax both arms, slightly forward.
+  - label: rest
+    time: 0
+    stop: true
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
+    grippers: [0.044, 0.044]
+  # Bent elbow out, fingers toward the forehead.
+  - label: forehead
+    time: 11.5
+    stop: true
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [0.562513, 2.40012, -0.202421, 1.894179, 0.874561, 0.710398, 1.472827]
+    grippers: [0.044, 0.044]
+  # Maintain this pose.
+  - label: hold
+    time: 13.5
+    stop: true
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [0.562513, 2.40012, -0.202421, 1.894179, 0.874561, 0.710398, 1.472827]
+    grippers: [0.044, 0.044]
+  # Relax both arms, slightly forward.
+  - label: rest
+    time: 25
+    stop: true
+    left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
+    right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
+    grippers: [0.044, 0.044]

@@ -1,0 +1,49 @@
+#!/usr/bin/python3
+"""Regenerate the four checked-in joint-space definitions."""
+
+import argparse
+from pathlib import Path
+
+from openarm_care_motions.design import design
+from openarm_care_motions.model import Model
+
+COMMENTS = {
+    "rest": "Relax both arms, slightly forward.",
+    "welcome": "Lift and open to shoulder height.",
+    "embrace": "Close slowly around the free torso space.",
+    "hold": "Maintain this pose.",
+    "reopen": "Open both arms before lowering.",
+    "rest_holding": "At rest with the active claw closed.",
+    "lift": "Carry the object upward close to the body.",
+    "back": "Back away horizontally with the fingers open.",
+    "lower": "Lower along the outbound path with open fingers.",
+    "present": "Finish lifting, 10 cm short of the offer.",
+    "offer": "Complete the slow final approach.",
+    "wait": "Wait for the recipient.",
+    "release": "Gradually open the active fingers.",
+    "pause": "Remain open at the delivery point.",
+    "withdraw": "Retract with open fingers.",
+    "forehead": "Bent elbow out, fingers toward the forehead.",
+    "raised": "Raise both open palms.",
+    "out": "First lateral wrist extreme.",
+    "in": "Opposite lateral wrist extreme.",
+    "center": "Cross the middle; settle only on the final cycle.",
+}
+
+
+def write(directory):
+    for name, frames in design(Model()).items():
+        with (directory / f"{name}.yaml").open("w") as f:
+            f.write("frames:\n")
+            for frame in frames:
+                f.write(f"  # {COMMENTS[frame['label']]}\n")
+                for i, (key, value) in enumerate(frame.items()):
+                    if isinstance(value, bool):
+                        value = str(value).lower()
+                    f.write(f"  {'- ' if i == 0 else '  '}{key}: {value}\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    write(parser.parse_args().directory)
