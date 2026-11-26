@@ -303,6 +303,7 @@ def test_hardware_parameters_follow_input():
         assert params['can_interface'] == control['can_interface']
         assert params['can_fd'].lower() == 'false'
         assert params['feedback_timeout_ms'] == '20'
+        assert params['feedback_timeout_action'] == 'warn'
         assert params['arm_prefix'] == prefix.removeprefix('openarm_')
         assert params['ee_type'] == spec['tool']['product']
         for name, gains in data['arm']['control/control_gains.yaml'].items():
@@ -316,6 +317,7 @@ def test_hardware_parameters_follow_input():
             'left_can_interface': 'runtime_left',
             'right_can_interface': 'runtime_right',
             'feedback_timeout_ms': '35',
+            'feedback_timeout_action': 'stop',
             'can_fd': False,
         }
         robot = support.assemble(spec, data, ros2_control=True,
@@ -323,6 +325,7 @@ def test_hardware_parameters_follow_input():
         hardware = robot.find('ros2_control/hardware')
         params = {p.get('name'): p.text for p in hardware.findall('param')}
         assert params['feedback_timeout_ms'] == '35'
+        assert params['feedback_timeout_action'] == 'stop'
         assert params['can_interface'] == overrides[side + '_can_interface']
         assert params['can_fd'].lower() == 'false'
 
