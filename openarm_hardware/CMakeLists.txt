@@ -78,7 +78,7 @@ ament_export_dependencies(
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_motor_feedback test/test_motor_feedback.cpp)
-  target_include_directories(test_motor_feedback PRIVATE src)
+  target_include_directories(test_motor_feedback PRIVATE include)
   target_link_libraries(test_motor_feedback OpenArmCAN::openarm_can)
 endif()
 

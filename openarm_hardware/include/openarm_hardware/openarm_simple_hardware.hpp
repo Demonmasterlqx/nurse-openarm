@@ -27,6 +27,7 @@
 #include "hardware_interface/hardware_info.hpp"
 #include "hardware_interface/system_interface.hpp"
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
+#include "openarm_hardware/motor_feedback.hpp"
 #include "openarm_hardware/visibility_control.h"
 #include "rclcpp/macros.hpp"
 #include "rclcpp_lifecycle/state.hpp"
@@ -125,6 +126,8 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   bool hand_;
   bool can_fd_;
   std::chrono::milliseconds feedback_timeout_{20};
+  TimeoutAction feedback_timeout_action_ = TimeoutAction::Warn;
+  std::array<TimeoutHistory, ARM_DOF + 1> timeout_history_{};
   std::optional<std::chrono::steady_clock::time_point> first_write_;
   std::vector<const openarm::damiao_motor::MotorLinkStats*> links_;
 

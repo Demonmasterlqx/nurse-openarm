@@ -18,11 +18,11 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cinttypes>
 #include <thread>
 #include <vector>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
-#include "motor_feedback.hpp"
 #include "rclcpp/logging.hpp"
 #include "rclcpp/rclcpp.hpp"
 
@@ -74,6 +74,17 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
       return false;
     }
     feedback_timeout_ = std::chrono::milliseconds(ms);
+  }
+
+  it = info.hardware_parameters.find("feedback_timeout_action");
+  if (it != info.hardware_parameters.end()) {
+    const auto action = parse_timeout_action(it->second);
+    if (!action) {
+      RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"),
+                   "feedback_timeout_action must be 'warn' or 'stop', got '%s'", it->second.c_str());
+      return false;
+    }
+    feedback_timeout_action_ = *action;
   }
 
   // Parse control gains
@@ -258,6 +269,7 @@ hardware_interface::CallbackReturn OpenArmHW::on_activate(
   openarm_->enable_all();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   openarm_->recv_all(0);
+  // Both timeout actions require measured starting positions to home safely.
   if (!wait_for_feedback(before_enable)) {
     openarm_->disable_all();
     return CallbackReturn::ERROR;
@@ -316,12 +328,23 @@ hardware_interface::return_type OpenArmHW::read(
   // In STATE callback mode every MIT command in write() is answered with a
   // state frame. A per-cycle refresh doubles the bus load at 1 kHz.
   openarm_->recv_all(0);
-  if (first_reply_window_elapsed(first_write_, std::chrono::steady_clock::now(), feedback_timeout_)) {
+  const auto now = std::chrono::steady_clock::now();
+  if (first_reply_window_elapsed(first_write_, now, feedback_timeout_)) {
     for (size_t i = 0; i < links_.size(); ++i) {
-      if (!links_[i]->is_stale(feedback_timeout_)) continue;
-      RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms",
-                   joint_names_[i].c_str(), links_[i]->since_last_response().count() / 1000.0);
-      return hardware_interface::return_type::ERROR;
+      const auto& link = *links_[i];
+      if (!link.is_stale(feedback_timeout_)) continue;
+      const auto [history, result] = on_feedback_timeout(
+          feedback_timeout_action_, timeout_history_[i], link.responses, now);
+      timeout_history_[i] = history;
+      if (result == TimeoutResult::Error) {
+        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms",
+                     joint_names_[i].c_str(), link.since_last_response().count() / 1000.0);
+        return hardware_interface::return_type::ERROR;
+      }
+      if (result == TimeoutResult::Warn) {
+        RCLCPP_WARN(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms (timeouts: %" PRIu64 ")",
+                    joint_names_[i].c_str(), link.since_last_response().count() / 1000.0, history.count);
+      }
     }
   }
 
