@@ -14,7 +14,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware
 
 ```bash
 # 同时启动 move_group 和带 MotionPlanning 面板的 RViz
-ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=false arm_type:=v1.0
 
 # 无显示器时，例如使用 v1 模型
 ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
