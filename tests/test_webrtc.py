@@ -61,6 +61,7 @@ def _push_jpeg(jpeg: bytes) -> None:
             "type": "INPUT",
             "id": "camera_head_right",
             "value": pa.array(np.frombuffer(jpeg, dtype=np.uint8)),
+            "metadata": {"encoding": "jpeg"},
         }
     )
 

@@ -44,6 +44,7 @@ def _push(eye: str, payload: bytes) -> None:
             "type": "INPUT",
             "id": f"camera_head_{eye}",
             "value": pa.array(np.frombuffer(payload, dtype=np.uint8)),
+            "metadata": {"encoding": "jpeg"},
         }
     )
 
@@ -128,16 +129,36 @@ async def _run_wait_next_eyes():
     assert payload == b"right-frame"
 
 
+@pytest.mark.parametrize(
+    ("fields", "error", "message"),
+    [
+        ({}, KeyError, "metadata"),
+        ({"metadata": {}}, KeyError, "encoding"),
+        ({"metadata": {"encoding": "vp8"}}, ValueError, "vp8"),
+    ],
+)
+def test_camera_rejects_invalid_encoding(fields, error, message):
+    event = {
+        "type": "INPUT",
+        "id": "camera_head_right",
+        "value": pa.array([1], type=pa.uint8()),
+        **fields,
+    }
+    with pytest.raises(error, match=message):
+        video.handle_event(event)
+
+
 def test_h264_metadata_is_preserved():
     video.handle_event(
         {
             "type": "INPUT",
             "id": "camera_head_right",
             "value": pa.array(np.frombuffer(b"h264-access-unit", dtype=np.uint8)),
-            "metadata": {"encoding": "h264", "keyframe": 1},
+            "metadata": {"encoding": "h264", "keyframe": 1, "frame_index": 30},
         }
     )
     payload, sequence = asyncio.run(video.wait_next("right", 0))
     assert payload.data == b"h264-access-unit"
+    assert payload.index == 30
     assert payload.keyframe is True
     assert sequence == 1

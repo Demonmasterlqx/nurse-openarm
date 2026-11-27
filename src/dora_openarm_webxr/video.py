@@ -129,12 +129,15 @@ def handle_event(event) -> bool:
     if event["type"] != "INPUT" or event["id"] not in CAMERA_INPUTS:
         return False
     eye = CAMERA_INPUTS[event["id"]]
+    metadata = event["metadata"]
+    encoding = metadata["encoding"]
     payload = event["value"].to_numpy(zero_copy_only=False).tobytes()
-    metadata = event.get("metadata", {})
-    encoding = metadata.get("encoding", "jpeg")
     if encoding == "h264":
-        index = metadata.get("frame_index", _sequences[eye])
-        payload = H264AccessUnit(payload, bool(metadata["keyframe"]), index)
+        payload = H264AccessUnit(
+            payload, bool(metadata["keyframe"]), metadata["frame_index"]
+        )
+    elif encoding != "jpeg":
+        raise ValueError(f"unsupported camera encoding: {encoding!r}")
     _frames[eye] = payload
     _sequences[eye] += 1
     _events[eye].set()
