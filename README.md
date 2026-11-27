@@ -107,12 +107,12 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 
 ## 子模块分支
 
-三个子模块带本地补丁，提交只保存在本机，推送前需要先 fork，再修改 `.gitmodules` 的 URL：
+四个子模块带本地补丁，分支均为 `doctor-openarm`，提交只保存在本机，推送前需要先 fork，再修改 `.gitmodules` 的 URL：
 
 | 子模块 | 分支 | 改动 |
 | --- | --- | --- |
-| `src/openarm_ros2` | `linge/mit-gain-interfaces` | 臂和夹爪增益接口、逐轴反馈超时、从实测位置回零 |
-| `src/openarm_description` | `linge/mit-gain-interfaces` | OpenArmHW 与对应假硬件的臂、夹爪关节均声明 `kp`/`kd` |
-| `.../third_party/openarm_teleop` | `linge/rt-dynamics` | `Dynamics` 复用预分配的 KDL 缓冲区 |
+| `src/openarm_ros2` | `doctor-openarm` | 臂和夹爪增益接口、逐轴反馈超时、从实测位置回零 |
+| `src/openarm_description` | `doctor-openarm` | OpenArmHW 与对应假硬件的臂、夹爪关节均声明 `kp`/`kd` |
+| `.../third_party/openarm_teleop` | `doctor-openarm` | `Dynamics` 复用预分配的 KDL 缓冲区 |
+| `teleop/third_party/dora-openarm-webxr` | `doctor-openarm` | v1 末端执行器、Quest Pro 手柄型号 |
 
-`dora-openarm-webxr` 固定在上游提交，未做修改。
