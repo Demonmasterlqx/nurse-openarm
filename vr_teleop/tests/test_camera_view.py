@@ -10,10 +10,10 @@ from dora_openarm_webxr import main as webxr
 
 
 def test_camera_view_preserves_hand_mapping(monkeypatch, tmp_path):
-    dataflows = Path(__file__).resolve().parents[1] / "dataflows"
+    views = Path(__file__).resolve().parents[1] / "config/views"
     monkeypatch.chdir(tmp_path)
     poses = []
-    for file, view in [("view_none.yaml", "none"), ("view_camera.yaml", "mono")]:
+    for file, view in [("none.yaml", "none"), ("camera.yaml", "mono")]:
         reload(webxr)  # Startup applies YAML overrides to module-level defaults.
         monkeypatch.setattr(webxr.dora, "Node", Mock())
         monkeypatch.setattr(webxr, "_main_async", AsyncMock())
@@ -23,7 +23,7 @@ def test_camera_view_preserves_hand_mapping(monkeypatch, tmp_path):
             [
                 "webxr",
                 "--view-configuration-file",
-                str(dataflows / file),
+                str(views / file),
                 "--tls-certificate-file",
                 "test.crt",
                 "--tls-key-file",

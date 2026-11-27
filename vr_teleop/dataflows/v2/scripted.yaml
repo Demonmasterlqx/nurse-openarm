@@ -4,10 +4,7 @@
 nodes:
   - id: scripted
     path: openarm-scripted-target
-    args: >-
-      --xml ../models/openarm_v1_bimanual.xml
-      --frame-right right_ee_control_point --frame-left left_ee_control_point
-      --origin-frame arm_origin --mode bimanual --keyframe home
+    args: --mode bimanual
     inputs:
       tick: {source: ros2-bridge/tick, queue_size: 1}
       position: {source: ros2-bridge/position, queue_size: 1}
@@ -16,9 +13,7 @@ nodes:
   - id: ik
     path: dora-openarm-ik
     args: >-
-      --xml ../models/openarm_v1_bimanual.xml
-      --frame-right right_ee_control_point --frame-left left_ee_control_point
-      --origin-frame arm_origin --mode bimanual --keyframe home
+      --mode bimanual
       --tick-hz 500 --max-iters 1 --damping 0.1
       --posture-cost 0 --lm-damping 0.01 --limit-velocity
     inputs:
@@ -29,6 +24,7 @@ nodes:
 
   - id: ros2-bridge
     path: openarm-ros2-bridge
+    args: --ros-args -p ik_open_angle:=0.7853981633974483
     inputs:
       tick: {source: dora/timer/millis/2, queue_size: 1}
       source_status: scripted/status

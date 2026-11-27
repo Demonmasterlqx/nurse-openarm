@@ -2,17 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 
 nodes:
+  - id: camera
+    path: ../../nodes/head_camera/build/openarm-orbbec-camera
+    args: --serial CP0T963000FC
+    inputs:
+      quit: webxr/command
+    outputs: [image]
+
   - id: webxr
     path: dora-openarm-webxr
-    args: --quit-button b --pose-timeout 0.2
+    args: >-
+      --end-effector parallel_link --quit-button b --pose-timeout 0.2
+      --view-configuration-file ../../config/views/camera.yaml
     inputs:
       tick: {source: ros2-bridge/tick, queue_size: 1}
+      camera_head_right: {source: camera/image, queue_size: 1}
     outputs: [status, pose_right, pose_left, command]
 
   - id: ik
     path: dora-openarm-ik
     args: >-
-      --mode bimanual
+      --xml ../../models/openarm_v1_bimanual.xml
+      --frame-right right_ee_control_point --frame-left left_ee_control_point
+      --origin-frame arm_origin --mode bimanual --keyframe home
       --tick-hz 500 --max-iters 1 --damping 0.1
       --posture-cost 0 --lm-damping 0.01 --limit-velocity
     inputs:
@@ -23,7 +35,6 @@ nodes:
 
   - id: ros2-bridge
     path: openarm-ros2-bridge
-    args: --ros-args -p ik_open_angle:=0.7853981633974483
     inputs:
       tick: {source: dora/timer/millis/2, queue_size: 1}
       source_status: webxr/status

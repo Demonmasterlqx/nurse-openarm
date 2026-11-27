@@ -5,9 +5,10 @@
 __pycache__/
 /processing/
 /vr_teleop/.venv/
-/vr_teleop/orbbec_camera/build/
-/vr_teleop/orbbec_camera/tests/out/
-/vr_teleop/tls/
-/vr_teleop/src/*.egg-info/
-/vr_teleop/dataflows/out/
-/vr_teleop/dataflows/Log/
+/vr_teleop/nodes/head_camera/build/
+/vr_teleop/nodes/head_camera/tests/out/
+/vr_teleop/config/tls/
+/vr_teleop/config/.tls.*/
+/vr_teleop/nodes/*.egg-info/
+/vr_teleop/dataflows/*/out/
+/vr_teleop/dataflows/*/Log/

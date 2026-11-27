@@ -8,8 +8,8 @@ import numpy as np
 import pyarrow as pa
 import pytest
 
-from openarm_webxr_teleop.mapping import Gripper
-from openarm_webxr_teleop.ros2_bridge import Bridge
+from vr_teleop.mapping import Gripper
+from vr_teleop.ros2_bridge import Bridge
 
 
 def test_seed_ik_once_before_releasing_target_ticks(monkeypatch):

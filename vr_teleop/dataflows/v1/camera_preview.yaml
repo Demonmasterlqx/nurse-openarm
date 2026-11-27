@@ -3,7 +3,7 @@
 
 nodes:
   - id: camera
-    path: ../orbbec_camera/build/openarm-orbbec-camera
+    path: ../../nodes/head_camera/build/openarm-orbbec-camera
     args: --serial CP0T963000FC
     inputs:
       quit: webxr/command
@@ -11,7 +11,7 @@ nodes:
 
   - id: webxr
     path: dora-openarm-webxr
-    args: --quit-button b --view-configuration-file view_camera.yaml
+    args: --quit-button b --view-configuration-file ../../config/views/camera.yaml
     inputs:
       tick: {source: dora/timer/millis/2, queue_size: 1}
       camera_head_right: {source: camera/image, queue_size: 1}

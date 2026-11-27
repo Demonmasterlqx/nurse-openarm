@@ -17,8 +17,8 @@ from rclpy.qos import qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
 
-from openarm_webxr_teleop.mapping import JOINTS, SIDES
-from openarm_webxr_teleop.scripted_target import circle, PERIOD
+from vr_teleop.mapping import JOINTS, SIDES
+from vr_teleop.scripted_target import circle, PERIOD
 from test_model_consistency import UrdfArm, load_urdf
 
 
@@ -49,13 +49,11 @@ def check(node, logfile, arm_type):
     node.create_subscription(
         JointState, "/joint_states", sample, qos_profile_sensor_data
     )
-    flow_name = (
-        "scripted_teleop.yaml" if arm_type == "v1.0" else "scripted_teleop_v2.yaml"
-    )
-    flow = Path(__file__).resolve().parents[1] / "dataflows" / flow_name
+    runner = Path(__file__).resolve().parents[1] / "scripts/run.sh"
+    version = arm_type.split(".")[0]
     with logfile.open("w") as log:
         proc = subprocess.Popen(
-            ["dora", "run", str(flow), "--stop-after", "28s"],
+            [str(runner), version, "scripted", "--stop-after", "28s"],
             stdout=log,
             stderr=subprocess.STDOUT,
         )

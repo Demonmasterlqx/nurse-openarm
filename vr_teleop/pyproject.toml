@@ -6,7 +6,7 @@ requires = ["setuptools==80.9.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "openarm-webxr-teleop"
+name = "openarm-vr-teleop"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -17,8 +17,8 @@ dependencies = [
 ]
 
 [project.scripts]
-openarm-ros2-bridge = "openarm_webxr_teleop.ros2_bridge:main"
-openarm-scripted-target = "openarm_webxr_teleop.scripted_target:main"
+openarm-ros2-bridge = "vr_teleop.ros2_bridge:main"
+openarm-scripted-target = "vr_teleop.scripted_target:main"
 
 [dependency-groups]
 dev = ["pytest==8.4.2", "ruff==0.14.11"]
@@ -30,4 +30,8 @@ environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
 dora-openarm-webxr = { path = "third_party/dora-openarm-webxr", editable = true }
 
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["nodes"]
+include = ["vr_teleop"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

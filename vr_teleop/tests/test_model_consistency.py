@@ -10,7 +10,7 @@ import numpy as np
 import PyKDL as kdl
 from ament_index_python.packages import get_package_share_path
 from openarm_control import Kinematics, register_common_args, setup_from_args
-from openarm_webxr_teleop.mapping import JOINTS, SIDES
+from vr_teleop.mapping import JOINTS, SIDES
 from scipy.spatial.transform import Rotation
 
 

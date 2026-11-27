@@ -388,7 +388,7 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/dc/48/cf9034a180929b07ab11efd0f7c7d0b361c385dfa755bfafc8521f32fba8/openarm_mujoco-2.0.1.tar.gz", hash = "sha256:8823defa462c0540b4225871ca3423d8ba4156b6b155859117ff1b71d8e7730d", size = 5694891, upload-time = "2026-07-27T06:40:55.407Z" }
 
 [[package]]
-name = "openarm-webxr-teleop"
+name = "openarm-vr-teleop"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
