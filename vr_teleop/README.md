@@ -79,7 +79,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 
 ## 头部相机
 
-用 USB 3 数据线将头部的 Orbbec Gemini 335 接到主机。`openarm-orbbec-camera` 是原生 C++20 dora 节点，使用系统 Orbbec SDK（本机为 2.10.6）和 CLI11。WebXR 和 ROS 继续使用 `vr_teleop/.venv` 的 NumPy 1.26.4。
+用 USB 3 数据线将头部的 Orbbec Gemini 335 接到主机。`openarm-orbbec-camera` 是原生 C++20 dora 节点，使用系统 Orbbec SDK（本机为 2.10.6）、CLI11 和系统 FFmpeg 开发包 `libavcodec-dev libavfilter-dev libavutil-dev`。WebXR 和 ROS 继续使用 `vr_teleop/.venv` 的 NumPy 1.26.4。
 
 C++ 节点 API 来自 `dora-rs/dora` 的 `v0.5.0` 标签，与 teleop 的 dora 版本一致。本机在 `~/opt/dora-rs-0.5.0` 已有编译产物。首次构建该 API 时运行以下命令。
 
@@ -103,6 +103,8 @@ lsusb -v -d 2bc5:0800 | grep iSerial
 ```
 
 dataflow 中 `camera` 节点的 `--serial` 已填头部相机 `CP0T963000FC`，换相机时改成 `iSerial` 最后一列。默认采集彩色 MJPG，1280×720、30 fps。要调整，在同一行追加例如 `--width 640 --height 480 --fps 30`。若三项参数与相机的 MJPG 模式不匹配，节点会列出可用组合并退出。
+
+两个带相机的 dataflow 默认使用 `--codec h264`。Intel VAAPI 解码 MJPEG，在 GPU 上转为 NV12，再输出 H264 Constrained Baseline Level 3.1。相机节点需要有权访问 `/dev/dri/renderD128`，dataflow 的 `camera.env` 指向本机 `~/opt/intel-media` 的 libva 和 iHD。`--bitrate` 默认 4,000,000 bit/s，`--gop` 默认 30 帧。使用 `--codec jpeg` 可直通相机 JPEG，由 WebXR 软件编码。运行 `h264_roundtrip.yaml` 可验证回放源连续 61 帧的解码、GOP 和参数集。
 
 按上文生成 TLS 证书后，可在本机单独启动预览。
 

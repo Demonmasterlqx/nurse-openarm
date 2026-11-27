@@ -4,7 +4,11 @@
 nodes:
   - id: camera
     path: ../orbbec_camera/build/openarm-orbbec-camera
-    args: --serial CP0T963000FC
+    args: --serial CP0T963000FC --codec h264
+    env:
+      LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib
+      LIBVA_DRIVER_NAME: iHD
+      LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
     inputs:
       quit: webxr/command
     outputs: [image]
@@ -14,5 +18,6 @@ nodes:
     args: --quit-button b --view-configuration-file view_camera.yaml
     inputs:
       tick: {source: dora/timer/millis/2, queue_size: 1}
-      camera_head_right: {source: camera/image, queue_size: 1}
+      # Inter frames need their predecessors across short scheduling stalls.
+      camera_head_right: {source: camera/image, queue_size: 4}
     outputs: [command]
