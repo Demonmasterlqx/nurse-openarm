@@ -7,7 +7,11 @@ communication:
 nodes:
   - id: camera
     path: ../../nodes/head_camera/build/openarm-orbbec-camera
-    args: --serial CP0T963000FC
+    args: --serial CP0T963000FC --codec h264
+    env:
+      LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib
+      LIBVA_DRIVER_NAME: iHD
+      LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
     inputs:
       quit: webxr/command
     outputs: [image]
@@ -19,7 +23,8 @@ nodes:
       --view-configuration-file ../../config/views/camera.yaml
     inputs:
       tick: {source: ros2-bridge/tick, queue_size: 1}
-      camera_head_right: {source: camera/image, queue_size: 1}
+      # Inter frames need their predecessors across short scheduling stalls.
+      camera_head_right: {source: camera/image, queue_size: 4}
     outputs: [status, pose_right, pose_left, pose_reference, pose_world, controller_right, controller_left, command]
 
   - id: ik

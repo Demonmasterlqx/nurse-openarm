@@ -20,6 +20,8 @@ def main():
     for event in node:
         if event["type"] != "INPUT":
             break
+        assert event["metadata"]["encoding"] == "jpeg"
+        assert event["metadata"]["keyframe"] == 1
         value = event["value"]
         assert isinstance(value, pa.UInt8Array)
         assert value.to_numpy(zero_copy_only=False).tobytes() == expected

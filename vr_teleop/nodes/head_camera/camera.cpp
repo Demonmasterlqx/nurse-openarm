@@ -1,8 +1,7 @@
 // Copyright 2026 linge
 // SPDX-License-Identifier: Apache-2.0
-#include "jpeg_output.hpp"
+#include "image_output.hpp"
 
-#include <CLI/CLI.hpp>
 #include <libobsensor/ObSensor.hpp>
 
 #include <chrono>
@@ -36,13 +35,16 @@ static std::shared_ptr<ob::StreamProfile> color_profile(ob::Pipeline &pipeline, 
 int main(int argc, char **argv) try {
   std::string serial;
   unsigned width = 1280, height = 720, fps = 30;
-  CLI::App app{"Publish native Orbbec color JPEGs to dora"};
+  VideoOptions options;
+  CLI::App app{"Publish native Orbbec color video to dora"};
   app.add_option("--serial", serial)->required();
   app.add_option("--width", width)->capture_default_str();
   app.add_option("--height", height)->capture_default_str();
   app.add_option("--fps", fps)->capture_default_str();
+  options.add_to(app);
   CLI11_PARSE(app, argc, argv);
 
+  ImageOutput output(options, fps);
   auto node = init_dora_node();
   ob::Context context;
   ob::Pipeline pipeline(context.queryDeviceList()->getDeviceBySN(serial.c_str()));
@@ -60,7 +62,7 @@ int main(int argc, char **argv) try {
       throw std::runtime_error("No color frame from Orbbec " + serial + " in 2 s");
     }
     auto frame = frames->getColorFrame();
-    send_jpeg(node, {frame->getData(), frame->getDataSize()}, frame->getSystemTimeStampUs() * 1000);
+    output.send(node, {frame->getData(), frame->getDataSize()}, frame->getSystemTimeStampUs() * 1000);
   }
   pipeline.stop();
   stopped.get();
