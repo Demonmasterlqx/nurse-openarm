@@ -1,0 +1,141 @@
+# Copyright 2025-2026 Enactic, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Test
+on:
+  push:
+    branches:
+      - '**'
+      - '!dependabot/**'
+    tags:
+      - '**'
+  pull_request:
+concurrency:
+  group: ${{ github.head_ref || github.sha }}-${{ github.workflow }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install pre-commit
+        run: |
+          python -m pip install pre-commit
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      - name: Run pre-commit
+        run: |
+          pre-commit run --show-diff-on-failure --color=always --all-files
+
+  build:
+    name: Build
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runs-on:
+          - ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y software-properties-common
+          sudo add-apt-repository -y ppa:openarm/main
+          sudo apt install -y -V \
+            cmake \
+            libkdl-parser-dev \
+            libopenarm-can-dev \
+            liborocos-kdl-dev \
+            liburdfdom-headers-dev \
+            libyaml-cpp-dev \
+            ninja-build \
+            python3-pytest
+      - name: Install ROS 2
+        run: |
+          sudo curl \
+            --location \
+            --output /usr/share/keyrings/ros-archive-keyring.gpg \
+            https://raw.githubusercontent.com/ros/rosdistro/master/ros.key
+          echo "deb [signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo ${UBUNTU_CODENAME}) main" | \
+            sudo tee /etc/apt/sources.list.d/ros2.list
+          sudo apt update
+          sudo apt install -y -V \
+            ros-humble-ament-cmake \
+            ros-humble-xacro \
+            ros-humble-zed-description
+      - uses: actions/checkout@v7
+        with:
+          path: openarm_description
+          repository: enactic/openarm_description
+      - name: Install openarm_description
+        run: |
+          source /opt/ros/humble/setup.bash
+          cmake \
+            -B ../openarm_description.build \
+            -S openarm_description \
+            -GNinja \
+            -DBUILD_TESTING=OFF \
+            -DCMAKE_INSTALL_PREFIX=$PWD/../ros2
+          ninja -C ../openarm_description.build install
+      - uses: actions/checkout@v7
+        with:
+          path: openarm_can
+          repository: enactic/openarm_can
+      - name: CMake
+        run: |
+          source /opt/ros/humble/setup.bash
+          source ../ros2/share/openarm_description/local_setup.bash
+          cmake \
+            -B build \
+            -S . \
+            -GNinja \
+            -DCMAKE_PREFIX_PATH=$PWD/../ros2 \
+            -DCMAKE_INSTALL_PREFIX=$PWD/install \
+            -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: |
+          source /opt/ros/humble/setup.bash
+          source ../ros2/share/openarm_description/local_setup.bash
+          ninja -C build
+      - name: Prepare virtual CAN interfaces
+        run: |
+          # vcan.ko is in linux-modules-extra-* on some kernels such as
+          # 6.8 but in linux-modules-* on others such as 7.0.
+          if ! sudo modprobe vcan; then
+            sudo apt install -y -V linux-modules-extra-$(uname -r)
+            sudo modprobe vcan
+          fi
+          for interface in vcan0 vcan1; do
+            sudo ip link add dev ${interface} type vcan
+            # For CAN FD
+            sudo ip link set dev ${interface} mtu 72
+            sudo ip link set dev ${interface} up
+          done
+      - name: Test
+        env:
+          OPENARM_TELEOP_TEST_LEADER_INTERFACE: vcan0
+          OPENARM_TELEOP_TEST_FOLLOWER_INTERFACE: vcan1
+        run: |
+          ctest --test-dir build --output-on-failure
+      - name: Install
+        run: |
+          ninja -C build install
