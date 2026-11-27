@@ -33,7 +33,7 @@ PYTHONPATH="$pkg:$PYTHONPATH" /usr/bin/python3 "$pkg/scripts/design_motions.py" 
 PYTHONPATH="$pkg:$PYTHONPATH" /usr/bin/python3 "$pkg/scripts/preview.py" processing/care_motions/preview
 colcon test --base-paths src --packages-select openarm_care_motions --return-code-on-test-failure
 colcon test-result --test-result-base build/openarm_care_motions --verbose
-teleop/.venv/bin/ruff check "$pkg"
+vr_teleop/.venv/bin/ruff check "$pkg"
 ```
 
 启动假硬件后，可用 `/usr/bin/python3 "$pkg/scripts/smoke_motion.py" wave` 运行同一播放流程。脚本独立订阅 `/joint_states`，播放器本身只输出动作成功或失败。设计、关键帧、安全结果和上机注意事项见[双臂关怀动作设计](../../docs/CARE_MOTIONS.zh-CN.md)。

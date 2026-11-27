@@ -63,7 +63,7 @@ ros2 control list_controllers --chained-interfaces
 ros2 run openarm_mit_bringup openarm_mode trajectory
 ```
 
-`openarm_mode` 向 `/controller_manager/switch_controller` 发送一次 `STRICT`、`activate_asap` 请求。进入 teleop 时停用两个手臂 JTC，使两侧 MIT 接收 `/{side}_mit_controller/reference`。切回时重新激活两个手臂 JTC。两侧夹爪始终接收 `gripper_cmd` 和 `/{side}_gripper_controller/reference`（`std_msgs/msg/Float64`），后到的有效输入生效。严格切换要求当前处于相反模式。使用 WebXR 或脚本 dataflow 时由桥接统一接管和交还。[遥操作说明](../../teleop/README.md)
+`openarm_mode` 向 `/controller_manager/switch_controller` 发送一次 `STRICT`、`activate_asap` 请求。进入 teleop 时停用两个手臂 JTC，使两侧 MIT 接收 `/{side}_mit_controller/reference`。切回时重新激活两个手臂 JTC。两侧夹爪始终接收 `gripper_cmd` 和 `/{side}_gripper_controller/reference`（`std_msgs/msg/Float64`），后到的有效输入生效。严格切换要求当前处于相反模式。使用 WebXR 或脚本 dataflow 时由桥接统一接管和交还。[遥操作说明](../../vr_teleop/README.md)
 
 ### 拖动示教与恢复阻抗
 

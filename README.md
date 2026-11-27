@@ -52,8 +52,8 @@ flowchart TB
 | `src/openarm_ros2/` | 子模块：官方 OpenArmHW 等，增加了 `kp`/`kd` 命令接口 |
 | `src/openarm_description/` | 子模块：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
 | `src/openarm_mit_controller/third_party/openarm_teleop/` | 子模块：`Dynamics` 类，补丁改为预分配缓冲区，实时回路内零分配 |
-| `teleop/` | Quest 2 WebXR 遥操作（uv 环境 + dora 数据流 + ROS 2 桥接），不是 colcon 包。[说明](teleop/README.md) |
-| `teleop/third_party/dora-openarm-webxr/` | 子模块：官方 WebXR / IK dora 节点 |
+| `vr_teleop/` | Quest 2 WebXR 遥操作（uv 环境 + dora 数据流 + ROS 2 桥接），不是 colcon 包。[说明](vr_teleop/README.md) |
+| `vr_teleop/third_party/dora-openarm-webxr/` | 子模块：官方 WebXR / IK dora 节点 |
 | `docs/` | [ROS 2 环境](docs/ROS2_SETUP.zh-CN.md) · [控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [实时内核](docs/RT_KERNEL.zh-CN.md) |
 | `setup.bash` | 加载 Jazzy 和本工作区 |
 
@@ -71,7 +71,7 @@ source setup.bash
 colcon test --base-paths src --packages-select openarm_mit_controller openarm_gripper_controller openarm_mit_bringup
 ```
 
-必须显式指定 `/usr/bin/python3`：本机 `~/.local` 下另有 Python 3.12，CMake 可能选中它而缺少 `catkin_pkg`。遥操作环境另需运行 `teleop/scripts/setup_venv.sh`。
+必须显式指定 `/usr/bin/python3`：本机 `~/.local` 下另有 Python 3.12，CMake 可能选中它而缺少 `catkin_pkg`。遥操作环境另需运行 `vr_teleop/scripts/setup_venv.sh`。
 
 ## 快速开始（假硬件）
 
@@ -87,7 +87,7 @@ ros2 run openarm_mit_bringup openarm_mode teleop
 ros2 run openarm_mit_bringup openarm_mode trajectory
 ```
 
-默认 `arm_type:=v1.0`。使用 `arm_type:=v2.0` 时，请选择同名带 `_v2.yaml` 后缀的遥操作数据流。不带头显时可以跑脚本圆周数据流，验证遥操作全链路：`dora run teleop/dataflows/scripted_teleop.yaml --stop-after 28s`。Quest 2 实际操作步骤见 [teleop/README.md](teleop/README.md)。
+默认 `arm_type:=v1.0`。使用 `arm_type:=v2.0` 时，请选择同名带 `_v2.yaml` 后缀的遥操作数据流。不带头显时可以跑脚本圆周数据流，验证遥操作全链路：`dora run vr_teleop/dataflows/scripted_teleop.yaml --stop-after 28s`。Quest 2 实际操作步骤见 [vr_teleop/README.md](vr_teleop/README.md)。
 
 ## 实时性
 
@@ -114,5 +114,5 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 | `src/openarm_ros2` | `doctor-openarm` | 臂和夹爪增益接口、逐轴反馈超时、从实测位置回零 |
 | `src/openarm_description` | `doctor-openarm` | OpenArmHW 与对应假硬件的臂、夹爪关节均声明 `kp`/`kd` |
 | `.../third_party/openarm_teleop` | `doctor-openarm` | `Dynamics` 复用预分配的 KDL 缓冲区 |
-| `teleop/third_party/dora-openarm-webxr` | `doctor-openarm` | v1 末端执行器、Quest Pro 手柄型号 |
+| `vr_teleop/third_party/dora-openarm-webxr` | `doctor-openarm` | v1 末端执行器、Quest Pro 手柄型号 |
 

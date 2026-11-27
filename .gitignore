@@ -4,10 +4,10 @@
 /setup_logs/
 __pycache__/
 /processing/
-/teleop/.venv/
-/teleop/orbbec_camera/build/
-/teleop/orbbec_camera/tests/out/
-/teleop/tls/
-/teleop/src/*.egg-info/
-/teleop/dataflows/out/
-/teleop/dataflows/Log/
+/vr_teleop/.venv/
+/vr_teleop/orbbec_camera/build/
+/vr_teleop/orbbec_camera/tests/out/
+/vr_teleop/tls/
+/vr_teleop/src/*.egg-info/
+/vr_teleop/dataflows/out/
+/vr_teleop/dataflows/Log/
