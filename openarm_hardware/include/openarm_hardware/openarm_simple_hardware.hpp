@@ -19,6 +19,7 @@
 #include <memory>
 #include <openarm/can/socket/openarm.hpp>
 #include <openarm/damiao_motor/dm_motor_constants.hpp>
+#include <openarm/damiao_motor/dm_motor_device.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "openarm_hardware/motor_feedback.hpp"
 #include "openarm_hardware/visibility_control.h"
+#include "rclcpp/clock.hpp"
 #include "rclcpp/macros.hpp"
 #include "rclcpp_lifecycle/state.hpp"
 
@@ -157,11 +159,18 @@ class OpenArmHW : public hardware_interface::SystemInterface {
       0.0,  // joint7
   };
 
+  // Re-enabling motors that report DISABLED during control. Frames are built
+  // once so the 1 kHz read path does not allocate.
+  std::array<openarm::damiao_motor::DMCANDevice*, ARM_DOF + 1> devices_{};
+  std::array<can_frame, ARM_DOF + 1> enable_frames_{};
+  std::array<canfd_frame, ARM_DOF + 1> enable_fd_frames_{};
+  std::array<ReenableHistory, ARM_DOF + 1> reenable_history_{};
+  rclcpp::Clock steady_clock_{RCL_STEADY_TIME};
+
   // Helper methods
   void return_to_zero();
-  using FeedbackSnapshot = std::array<openarm::damiao_motor::MotorLinkStats, ARM_DOF + 1>;
-  FeedbackSnapshot feedback_snapshot() const;
-  bool wait_for_feedback(const FeedbackSnapshot& before);
+  void prepare_enable_frames();
+  void reenable_disabled_motors(std::chrono::steady_clock::time_point now);
   bool parse_config(const hardware_interface::HardwareInfo& info);
   void generate_joint_names();
 

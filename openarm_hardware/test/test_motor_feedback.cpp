@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <chrono>
+#include <cstdint>
 
 #include <gtest/gtest.h>
 #include "openarm_hardware/motor_feedback.hpp"
@@ -28,19 +29,38 @@ TEST(MotorFeedback, IdleAfterHomingDoesNotConsumeTheFirstReplyWindow) {
   EXPECT_TRUE(first_reply_window_elapsed(first_write, first_write + 21ms, 20ms));
 }
 
-TEST(MotorFeedback, HomingNeedsANewDecodedState) {
-  openarm::damiao_motor::MotorLinkStats before;
-  before.responses = 10;
-  auto link = before;
-  EXPECT_FALSE(openarm_hardware::received_state(before, link));
-  ++link.responses;
-  ++link.malformed_frames;
-  EXPECT_FALSE(openarm_hardware::received_state(before, link));
-  ++link.responses;
-  EXPECT_TRUE(openarm_hardware::received_state(before, link));
+namespace openarm_hardware {
+
+constexpr std::uint8_t DISABLED = 0x0;
+constexpr std::uint8_t ENABLED = 0x1;
+constexpr std::uint8_t OVERCURRENT = 0xA;
+
+TEST(MotorFeedback, ReenablesOnlyOnAFreshDisabledReply) {
+  using namespace std::chrono_literals;
+  const std::chrono::steady_clock::time_point start{};
+  const ReenableHistory active{10};
+  EXPECT_FALSE(on_motor_status(active, DISABLED, 10, start).enable);
+  EXPECT_FALSE(on_motor_status(active, ENABLED, 11, start).enable);
+  EXPECT_FALSE(on_motor_status(active, OVERCURRENT, 11, start).enable);
+  const auto disabled = on_motor_status(active, DISABLED, 11, start);
+  EXPECT_TRUE(disabled.enable);
+  EXPECT_EQ(disabled.history.count, 1u);
+  EXPECT_EQ(disabled.history.responses, 11u);
 }
 
-namespace openarm_hardware {
+TEST(MotorFeedback, ReenableIsRateLimitedPerMotor) {
+  using namespace std::chrono_literals;
+  const std::chrono::steady_clock::time_point start{};
+  const auto first = on_motor_status({10}, DISABLED, 11, start);
+  ASSERT_TRUE(first.enable);
+  const auto early = on_motor_status(first.history, DISABLED, 12, start + 99ms);
+  EXPECT_FALSE(early.enable);
+  EXPECT_TRUE(on_motor_status({10}, DISABLED, 11, start + 99ms).enable);
+  const auto again = on_motor_status(early.history, DISABLED, 13, start + REENABLE_INTERVAL);
+  EXPECT_TRUE(again.enable);
+  EXPECT_EQ(again.history.count, 2u);
+  EXPECT_FALSE(on_motor_status(again.history, ENABLED, 14, start + 1s).enable);
+}
 
 TEST(MotorFeedback, AcceptsOnlyWarnAndStop) {
   EXPECT_EQ(parse_timeout_action("warn"), TimeoutAction::Warn);

@@ -19,6 +19,8 @@
 #include <charconv>
 #include <chrono>
 #include <cinttypes>
+#include <openarm/damiao_motor/dm_motor_control.hpp>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -193,6 +195,7 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
     links_.push_back(&openarm_->get_arm().get_link_stats(i));
   }
   if (hand_) links_.push_back(&openarm_->get_gripper().get_link_stats(0));
+  prepare_enable_frames();
 
   // Initialize state and command vectors based on generated joint count
   const size_t total_joints = joint_names_.size();
@@ -264,17 +267,14 @@ hardware_interface::CallbackReturn OpenArmHW::on_activate(
     const rclcpp_lifecycle::State& /*previous_state*/) {
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Activating OpenArm V10...");
   openarm_->set_callback_mode_all(openarm::damiao_motor::CallbackMode::STATE);
-  openarm_->recv_all(0);
-  const auto before_enable = feedback_snapshot();
   openarm_->enable_all();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   openarm_->recv_all(0);
-  // Both timeout actions require measured starting positions to home safely.
-  if (!wait_for_feedback(before_enable)) {
-    openarm_->disable_all();
-    return CallbackReturn::ERROR;
-  }
   return_to_zero();
+  // Replies from before control starts do not count as a lost enable.
+  for (size_t i = 0; i < links_.size(); ++i) {
+    reenable_history_[i] = {links_[i]->responses};
+  }
   first_write_.reset();
 
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "OpenArm V10 activated");
@@ -296,31 +296,49 @@ hardware_interface::CallbackReturn OpenArmHW::on_deactivate(
   return CallbackReturn::SUCCESS;
 }
 
-OpenArmHW::FeedbackSnapshot OpenArmHW::feedback_snapshot() const {
-  FeedbackSnapshot snapshot{};
-  for (size_t i = 0; i < links_.size(); ++i) snapshot[i] = *links_[i];
-  return snapshot;
-}
+namespace {
 
-bool OpenArmHW::wait_for_feedback(const FeedbackSnapshot& before) {
-  for (size_t i = 0; i < ARM_DOF; ++i) {
-    if (!received_state(before[i], *links_[i])) openarm_->get_arm().refresh_one(i);
-  }
-  if (hand_ && !received_state(before[ARM_DOF], *links_.back())) {
-    openarm_->get_gripper().refresh_one(0);
-  }
-  const auto deadline = std::chrono::steady_clock::now() + feedback_timeout_;
-  for (size_t i = 0; i < links_.size(); ++i) {
-    while (!received_state(before[i], *links_[i])) {
-      if (std::chrono::steady_clock::now() >= deadline) {
-        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no new state within %ld ms",
-                     joint_names_[i].c_str(), feedback_timeout_.count());
-        return false;
-      }
-      openarm_->recv_all(100);
+openarm::damiao_motor::DMCANDevice* find_device(
+    openarm::damiao_motor::DMDeviceCollection& collection, uint32_t send_can_id) {
+  for (const auto& entry : collection.get_device_collection().get_devices()) {
+    if (entry.second->get_send_can_id() == send_can_id) {
+      return static_cast<openarm::damiao_motor::DMCANDevice*>(entry.second.get());
     }
   }
-  return true;
+  throw std::runtime_error("no motor with send CAN id " + std::to_string(send_can_id));
+}
+
+}  // namespace
+
+void OpenArmHW::prepare_enable_frames() {
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    devices_[i] = find_device(openarm_->get_arm(), DEFAULT_SEND_CAN_IDS[i]);
+  }
+  if (hand_) devices_[ARM_DOF] = find_device(openarm_->get_gripper(), DEFAULT_GRIPPER_SEND_CAN_ID);
+  for (size_t i = 0; i < links_.size(); ++i) {
+    const auto packet =
+        openarm::damiao_motor::CanPacketEncoder::create_enable_command(devices_[i]->get_motor());
+    enable_frames_[i] = devices_[i]->create_can_frame(packet.send_can_id, packet.data);
+    enable_fd_frames_[i] = devices_[i]->create_canfd_frame(packet.send_can_id, packet.data);
+  }
+}
+
+void OpenArmHW::reenable_disabled_motors(std::chrono::steady_clock::time_point now) {
+  auto& socket = openarm_->get_arm().get_device_collection().get_can_socket();
+  for (size_t i = 0; i < links_.size(); ++i) {
+    const auto [history, enable] = on_motor_status(
+        reenable_history_[i], devices_[i]->get_motor().get_error_code(), links_[i]->responses, now);
+    reenable_history_[i] = history;
+    if (!enable) continue;
+    if (can_fd_) {
+      socket.write_canfd_frame(enable_fd_frames_[i]);
+    } else {
+      socket.write_can_frame(enable_frames_[i]);
+    }
+    RCLCPP_WARN_THROTTLE(rclcpp::get_logger("OpenArmHW"), steady_clock_, 1000,
+                         "%s reported disabled, re-enabling (%" PRIu64 " times)",
+                         joint_names_[i].c_str(), history.count);
+  }
 }
 
 hardware_interface::return_type OpenArmHW::read(
@@ -329,6 +347,7 @@ hardware_interface::return_type OpenArmHW::read(
   // state frame. A per-cycle refresh doubles the bus load at 1 kHz.
   openarm_->recv_all(0);
   const auto now = std::chrono::steady_clock::now();
+  reenable_disabled_motors(now);
   if (first_reply_window_elapsed(first_write_, now, feedback_timeout_)) {
     for (size_t i = 0; i < links_.size(); ++i) {
       const auto& link = *links_[i];

@@ -7,14 +7,40 @@
 #include <optional>
 #include <string_view>
 
+#include <openarm/damiao_motor/dm_motor_constants.hpp>
 #include <openarm/damiao_motor/dm_motor_device.hpp>
 
 namespace openarm_hardware {
 
-// In STATE mode the driver counts a matched reply before decoding its payload.
-inline bool received_state(const openarm::damiao_motor::MotorLinkStats& before,
-                           const openarm::damiao_motor::MotorLinkStats& now) {
-  return now.responses - before.responses > now.malformed_frames - before.malformed_frames;
+// A motor answers an enable frame only in its next reply, so each motor gets
+// at most one enable frame per interval.
+inline constexpr std::chrono::milliseconds REENABLE_INTERVAL{100};
+
+struct ReenableHistory {
+  std::uint64_t responses = 0;
+  std::uint64_t count = 0;
+  std::chrono::steady_clock::time_point next_enable = std::chrono::steady_clock::time_point::min();
+};
+
+struct ReenableUpdate {
+  ReenableHistory history;
+  bool enable;
+};
+
+// Only a reply received since the last check counts: a motor that went silent
+// keeps reporting the status of its last frame.
+inline ReenableUpdate on_motor_status(ReenableHistory history, std::uint8_t status,
+                                      std::uint64_t responses,
+                                      std::chrono::steady_clock::time_point now) {
+  const bool fresh = responses != history.responses;
+  history.responses = responses;
+  if (!fresh || status != static_cast<std::uint8_t>(openarm::damiao_motor::MotorError::DISABLED) ||
+      now < history.next_enable) {
+    return {history, false};
+  }
+  history.next_enable = now + REENABLE_INTERVAL;
+  ++history.count;
+  return {history, true};
 }
 
 // Homing replies can be stale while the other arm homes. Give the first
