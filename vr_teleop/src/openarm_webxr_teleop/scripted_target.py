@@ -7,6 +7,7 @@ import time
 import dora
 import numpy as np
 import pyarrow as pa
+from dora_openarm_webxr.frames import build_pose_output
 from openarm_control import Kinematics, register_common_args, setup_from_args
 
 from .mapping import SIDES
@@ -63,4 +64,4 @@ def main():
             )
             for side, start, finger in zip(SIDES, starts, fingers):
                 target = np.r_[circle(start[:3], elapsed), start[3:], finger]
-                node.send_output(f"pose_{side}", pa.array(target, type=pa.float32()))
+                node.send_output(f"pose_{side}", build_pose_output(target))

@@ -1,6 +1,9 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
+communication:
+  _unstable_local: UnixDomain
+
 nodes:
   - id: scripted
     path: openarm-scripted-target
@@ -31,3 +34,10 @@ nodes:
       position_right: {source: ik/position_right, queue_size: 1}
       position_left: {source: ik/position_left, queue_size: 1}
     outputs: [position, tick]
+
+  - id: vr-tf
+    path: openarm-ros2-tf
+    args: --ros-args -p arm_type:=v2.0
+    inputs:
+      target_right: {source: scripted/pose_right, queue_size: 1}
+      target_left: {source: scripted/pose_left, queue_size: 1}

@@ -1,13 +1,16 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
+communication:
+  _unstable_local: UnixDomain
+
 nodes:
   - id: webxr
     path: dora-openarm-webxr
     args: --quit-button b --pose-timeout 0.2
     inputs:
       tick: {source: ros2-bridge/tick, queue_size: 1}
-    outputs: [status, pose_right, pose_left, command]
+    outputs: [status, pose_right, pose_left, pose_reference, pose_world, controller_right, controller_left, command]
 
   - id: ik
     path: dora-openarm-ik
@@ -32,3 +35,14 @@ nodes:
       position_left: {source: ik/position_left, queue_size: 1}
       command: webxr/command
     outputs: [position, tick]
+
+  - id: vr-tf
+    path: openarm-ros2-tf
+    args: --ros-args -p arm_type:=v2.0
+    inputs:
+      pose_reference: {source: webxr/pose_reference, queue_size: 1}
+      pose_world: {source: webxr/pose_world, queue_size: 1}
+      controller_right: {source: webxr/controller_right, queue_size: 1}
+      controller_left: {source: webxr/controller_left, queue_size: 1}
+      target_right: {source: webxr/pose_right, queue_size: 1}
+      target_left: {source: webxr/pose_left, queue_size: 1}
