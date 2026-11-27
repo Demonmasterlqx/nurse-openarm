@@ -4,7 +4,7 @@
 import numpy as np
 import pytest
 
-from vr_teleop.mapping import Gripper, limit_reference
+from openarm_vr_ik.mapping import Gripper, limit_reference
 
 
 @pytest.mark.parametrize("sign", [-1, 1])

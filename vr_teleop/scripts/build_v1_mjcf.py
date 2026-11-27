@@ -122,7 +122,8 @@ def main():
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "models/openarm_v1_bimanual.xml",
+        default=Path(__file__).resolve().parents[2]
+        / "src/openarm_vr_ik/models/openarm_v1_bimanual.xml",
     )
     args = parser.parse_args()
     xacro = get_package_share_path("openarm_description") / "urdf/openarm.urdf.xacro"

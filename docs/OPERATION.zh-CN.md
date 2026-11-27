@@ -14,7 +14,7 @@
 | 197 / 198 / 199 | 假硬件测试和自动化验收 |
 | 240 | 护理动作（care_motions） |
 
-**同一套系统的所有终端必须用同一个域。** 控制链（bringup）、VR 桥接、`openarm_mode` 和 `ros2` 命令行，只要有一个设错，桥接就收不到 `/joint_states`，表现是一直在等就绪、机械臂不动。`vr_teleop/scripts/run.sh` 直接沿用当前终端的 `ROS_DOMAIN_ID`；没设时按 ROS 2 默认用 domain 0，所以 bringup 终端没设、`run.sh` 也没设时，两边同在 0，照样能连上。
+**同一套系统的所有终端必须用同一个域。** bringup、`run_ik.sh`、`run.sh` 和 ROS 命令行均沿用当前终端的 `ROS_DOMAIN_ID`。IK 需要在该域收到 `/robot_description`、完整的 `/joint_states` 和双手目标才能接管。
 
 ## 1. 控制链
 
@@ -73,15 +73,19 @@ ros2 run openarm_mit_bringup openarm_mode gravity      # 拖动示教
 ros2 run openarm_mit_bringup openarm_mode impedance    # 恢复阻抗
 ```
 
-VR 桥接会自己切换 teleop 和 trajectory，平时不需要手动切。拖动示教的注意事项见[这里](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)。
+VR 和 MoveIt 都使用默认的 trajectory 模式，JTC 全程 active。拖动示教的注意事项见[这里](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)。
 
 ## 2. VR 遥操作
 
 先按第 1 节在终端 1 启动控制链，等 7 个控制器都 active。接管之前，先结束正在执行的轨迹，让系统保持在默认的 trajectory 模式。
 
-然后在终端 2 选一个 dataflow 启动。`run.sh` 会做这些事：加载 ROS 和 venv，把证书路径传给 WebXR 节点，然后执行 `dora run vr_teleop/dataflows/<版本>/<名字>.yaml`。
+在终端 2 启动常驻 IK，然后在终端 3 启动头显 dataflow。下例使用前述真机域，假硬件使用对应的私有域。
 
 ```bash
+# 终端 2
+ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run_ik.sh v1
+
+# 终端 3
 ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.sh v1 webxr
 ```
 
@@ -90,10 +94,9 @@ ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 | `v1 webxr` | 头显遥操作，不显示视频 |
 | `v1 webxr_camera` | 头显遥操作，同时在头显里显示头部相机画面 |
 | `v1 camera_preview` | 只有相机和 WebXR，不接机械臂，用来单独检查画面 |
-| `v1 scripted` | 不用头显，双手按脚本画圆，用来验证整条链路。加 `--stop-after 28s` 可以定时结束 |
-| `v2 webxr` / `v2 scripted` | v2 臂，此时控制链要用 `arm_type:=v2.0` |
+| `v2 webxr` | v2 臂，此时控制链要用 `arm_type:=v2.0` |
 
-`run.sh` 后面多出的参数会原样传给 `dora run`。
+`run.sh` 后面的参数传给 `dora run`。假硬件上用 `run_ik.sh v1 scripted:=true` 可直接验证画圆，见[验收步骤](../vr_teleop/docs/validation.md)。
 
 ### 头显操作
 
@@ -119,14 +122,7 @@ ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 
 ### 停止与恢复
 
-正常的结束方式有三种：按右手 **B**、在终端 2 按 Ctrl+C、dataflow 的上游输入关闭。这几种都会走退出清理流程，桥接会把系统切回 trajectory 模式，JTC 从实测位置重新开始，MoveIt 可以接着用。
-
-如果桥接进程是被强制杀掉的（SIGKILL），或者和 controller_manager 失去了联系，清理流程就不会执行。这时先查看控制器的状态，再手动切回 trajectory：
-
-```bash
-ros2 control list_controllers
-ros2 run openarm_mit_bringup openarm_mode trajectory
-```
+按右手 **B** 会发送 `quit`。关闭 dataflow 后，常驻 IK 也会在两侧目标均超过 0.1 s 未更新时退出跟踪。两条路径都向每侧 JTC 发送一次零速度终点，随后停止发指令。MoveIt 可继续执行轨迹，全程保持 JTC → MIT 链式控制。
 
 ## 3. 头部相机预览
 
@@ -146,7 +142,7 @@ curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n
 
 ## 4. 在 RViz 中查看 VR 坐标系
 
-遥操作的 dataflow 里有一个独立的 `vr-tf` 节点（可执行文件 `openarm-ros2-tf`），负责把 VR 相关的坐标系发布到 ROS 2 TF。它和控制桥是分开的两个进程，nice 值加了 5，所以 CPU 吃紧时会先让出给 IK 和控制桥。动态 TF 的发布频率最高 90 Hz，时间戳用 ROS 时钟。
+`vr-ros2-pub` 在每条手柄目标到达时立即转发，并以最高 90 Hz 使用 ROS 时间发布动态 TF。
 
 | 坐标系 | 父坐标系 | 含义 |
 | --- | --- | --- |
@@ -156,9 +152,9 @@ curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n
 | `vr_{left,right}_controller` | `vr_world` | 手柄的原始瞄准位姿 |
 | `vr_{left,right}_target` | `vr_arm_origin` | 经过滤波和限速、实际送进 IK 的目标 |
 
-运动时，`controller` 和 `target` 之间会有短暂的偏差，这是 target 经过滤波和限速造成的。静止时，两者只差一个固定的末端旋转。脚本画圆的 dataflow 没有头显，所以只发布 `vr_arm_origin` 和两个 `target`。
+运动时，`controller` 和 `target` 之间会有短暂的偏差，这是 target 经过滤波和限速造成的。静止时，两者只差一个固定的末端旋转。脚本画圆时可从 `/vr/{side}/target` 读取末端目标。
 
-在第三个终端打开 RViz：
+在另一个终端打开 RViz：
 
 ```bash
 source setup.bash
@@ -167,8 +163,6 @@ rviz2 -d vr_teleop/config/rviz/vr_teleop.rviz
 ```
 
 这个 RViz 配置的 Fixed Frame 是 `openarm_body_link0`，里面有 RobotModel 和 TF 两个显示项。末端坐标系在 v1 上是 `openarm_*_hand`，在 v2 上是 `openarm_*_ee_base_link`。
-
-假硬件上实测，`vr_*_target` 和 IK 解出来的末端之间的位置误差：v1 RMS 约 0.27 mm，v2 约 1.1 mm。v2 的这 1 mm 左右来自 MJCF 和 URDF 两个模型之间本来就有的差异。
 
 查看单个变换：
 
@@ -185,6 +179,6 @@ ros2 run tf2_ros tf2_echo openarm_body_link0 vr_right_target
 ```bash
 ros2 control list_controllers                        # 7 个 active
 ros2 control list_controllers --chained-interfaces   # 查看 JTC 到 MIT 的链式接口
-ros2 topic hz /left_mit_controller/reference         # 遥操作时的参考频率
+ros2 topic hz /left_joint_trajectory_controller/joint_trajectory         # 遥操作时的参考频率
 ros2 topic echo /left_mit_controller/controller_state --once
 ```

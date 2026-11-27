@@ -69,10 +69,10 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 请依次排查下面三项。
 
 1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了子模块的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
-2. **ROS 域不一致**：桥接要先收到 `/joint_states`，才会给 IK 发种子位置并开始放行指令。
-   - 先看控制链终端和 `run.sh` 用的是不是同一个 `ROS_DOMAIN_ID`。
+2. **ROS 域不一致**：常驻 IK 从 `/joint_states` 读取接管起点。
+   - 先看控制链终端、`run_ik.sh` 和 `run.sh` 用的是不是同一个 `ROS_DOMAIN_ID`。
    - 再用 `ros2 topic echo /joint_states --once` 确认能收到数据。
-3. **就绪条件没满足**：WebXR 只在同一帧里同时拿到手柄位姿、头部参考和扳机数据时，才发布这只手的目标，所以手柄必须保持唤醒并被追踪到。桥接本身也要等目标源和 IK 都报告就绪后才会放行。
+3. **就绪条件没满足**：WebXR 只在同一帧里同时拿到手柄位姿、头部参考和扳机数据时，才发布这只手的目标，所以手柄必须保持唤醒并被追踪到。在 `/vr/right/target` 和 `/vr/left/target` 都有新鲜目标后，IK 才会接管。
 
 ## 相机
 
@@ -154,6 +154,4 @@ sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
 
 ### 遥操作退出后，MoveIt 无法执行
 
-**原因**：桥接进程没有正常退出，例如被 SIGKILL 杀掉，系统还停在 teleop 模式。
-
-**处理**：手动切回 trajectory，见 [OPERATION 的停止与恢复](OPERATION.zh-CN.md#停止与恢复)。
+确认两侧 `/vr/{side}/target` 已停止更新、IK 发出零速度终点后停止发布，且两侧 JTC 为 active、MIT 为 chained。随后再发送轨迹 action。见[停止与恢复](OPERATION.zh-CN.md#停止与恢复)。

@@ -10,11 +10,14 @@ import numpy as np
 import PyKDL as kdl
 from ament_index_python.packages import get_package_share_path
 from openarm_control import Kinematics, register_common_args, setup_from_args
-from vr_teleop.mapping import JOINTS, SIDES
+from openarm_vr_ik.mapping import JOINTS, SIDES
 from scipy.spatial.transform import Rotation
 
 
-V1_XML = Path(__file__).resolve().parents[1] / "models/openarm_v1_bimanual.xml"
+V1_XML = (
+    Path(__file__).resolve().parents[2]
+    / "src/openarm_vr_ik/models/openarm_v1_bimanual.xml"
+)
 MODEL_CASES = (
     ("v1.0", V1_XML, "hand"),
     ("v2.0", None, "ee_base_link"),

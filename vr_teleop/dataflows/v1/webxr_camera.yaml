@@ -22,38 +22,13 @@ nodes:
       --end-effector parallel_link --quit-button b --pose-timeout 0.2
       --view-configuration-file ../../config/views/camera.yaml
     inputs:
-      tick: {source: ros2-bridge/tick, queue_size: 1}
+      tick: {source: dora/timer/millis/2, queue_size: 1}
       # Inter frames need their predecessors across short scheduling stalls.
       camera_head_right: {source: camera/image, queue_size: 4}
     outputs: [status, pose_right, pose_left, pose_reference, pose_world, controller_right, controller_left, command]
 
-  - id: ik
-    path: dora-openarm-ik
-    args: >-
-      --xml ../../models/openarm_v1_bimanual.xml
-      --frame-right right_ee_control_point --frame-left left_ee_control_point
-      --origin-frame arm_origin --mode bimanual --keyframe home
-      --tick-hz 500 --max-iters 1 --damping 0.1
-      --posture-cost 0 --lm-damping 0.01 --limit-velocity
-    inputs:
-      position: {source: ros2-bridge/position, queue_size: 1}
-      target_right: {source: webxr/pose_right, queue_size: 1}
-      target_left: {source: webxr/pose_left, queue_size: 1}
-    outputs: [position_right, position_left, status]
-
-  - id: ros2-bridge
-    path: openarm-ros2-bridge
-    inputs:
-      tick: {source: dora/timer/millis/2, queue_size: 1}
-      source_status: webxr/status
-      ik_status: ik/status
-      position_right: {source: ik/position_right, queue_size: 1}
-      position_left: {source: ik/position_left, queue_size: 1}
-      command: webxr/command
-    outputs: [position, tick]
-
-  - id: vr-tf
-    path: openarm-ros2-tf
+  - id: vr-ros2-pub
+    path: openarm-vr-ros2-pub
     args: --ros-args -p arm_type:=v1.0
     inputs:
       pose_reference: {source: webxr/pose_reference, queue_size: 1}
@@ -62,3 +37,4 @@ nodes:
       controller_left: {source: webxr/controller_left, queue_size: 1}
       target_right: {source: webxr/pose_right, queue_size: 1}
       target_left: {source: webxr/pose_left, queue_size: 1}
+      command: webxr/command

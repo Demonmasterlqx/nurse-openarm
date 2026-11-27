@@ -1,15 +1,19 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
+import pyarrow as pa
 import pytest
 from builtin_interfaces.msg import Time
 from dora_openarm_webxr import main as webxr
+from dora_openarm_webxr.frames import build_pose_output
 from scipy.spatial.transform import Rotation
 
-from vr_teleop.ros2_bridge import TfBridge, TF_FRAMES, _arm_origin_transform
+from vr_teleop import vr_ros2_pub
+from vr_teleop.vr_ros2_pub import TfBridge, TF_FRAMES, _arm_origin_transform
 from test_model_consistency import MODEL_CASES, V1_XML, kin_for, load_urdf
 
 
@@ -119,4 +123,48 @@ def test_static_origin_matches_ik_model(arm_type, xml, tip):
     expected = data.body(mounts[0]).xmat.reshape(3, 3).T @ site.xmat.reshape(3, 3)
     np.testing.assert_allclose(
         (shoulder.inv() * rotation).as_matrix(), expected, atol=1e-7
+    )
+
+
+def test_targets_publish_on_arrival_and_tf_samples_controller_frames(monkeypatch):
+    now = Mock(return_value=0.0)
+    monkeypatch.setattr(vr_ros2_pub, "time", SimpleNamespace(monotonic=now))
+    monkeypatch.setattr(vr_ros2_pub.rclpy, "ok", lambda: True)
+    monkeypatch.setattr(vr_ros2_pub.rclpy, "spin_once", Mock())
+    bridge = Mock(targets={f"target_{s}": Mock() for s in ("left", "right")})
+    bridge.get_clock.return_value.now.return_value.to_msg.return_value = Time(sec=3)
+    pose = build_pose_output(np.array([1, 2, 3, 0.5, -0.5, 0.5, -0.5, -0.2]))
+    batches = []
+    bridge.publish_tf_batch.side_effect = lambda batch: batches.append(set(batch))
+
+    def events():
+        for name in (
+            "target_right",
+            "target_right",
+            "target_left",
+            "controller_left",
+            "command",
+        ):
+            yield {
+                "type": "INPUT",
+                "id": name,
+                "value": pa.array(["quit"]) if name == "command" else pose,
+            }
+        assert bridge.targets["target_right"].publish.call_count == 2
+        assert bridge.targets["target_left"].publish.call_count == 1
+        assert bridge.commands.publish.call_args.args[0].data == "quit"
+        assert batches == []
+        now.return_value = 0.012
+        yield {"type": "INPUT", "id": "pose_world", "value": pose}
+        yield {"type": "STOP"}
+
+    flow = Mock()
+    flow.next.side_effect = events()
+    TfBridge.run(bridge, flow)
+    assert batches == [{"controller_left", "target_left", "pose_world"}]
+    msg = bridge.targets["target_right"].publish.call_args.args[0]
+    assert msg.header.stamp.sec == 3 and msg.header.frame_id == "vr_arm_origin"
+    p, q = msg.pose.position, msg.pose.orientation
+    np.testing.assert_allclose(
+        [p.x, p.y, p.z, q.w, q.x, q.y, q.z, msg.gripper], pose.field("pose")[0].as_py()
     )

@@ -58,6 +58,8 @@
     state_interfaces: [position, velocity]
     set_last_command_interface_value_as_state_on_activation: false
     interpolation_method: splines
+    allow_nonzero_velocity_at_trajectory_end: true
+    interpolate_from_desired_state: true
     # Real Damiao velocity feedback is quantized and noisy at rest; a tighter
     # stop tolerance or a zero goal time leaves goals executing forever.
     constraints:
@@ -109,6 +111,8 @@
     state_interfaces: [position, velocity]
     set_last_command_interface_value_as_state_on_activation: false
     interpolation_method: splines
+    allow_nonzero_velocity_at_trajectory_end: true
+    interpolate_from_desired_state: true
     # Real Damiao velocity feedback is quantized and noisy at rest; a tighter
     # stop tolerance or a zero goal time leaves goals executing forever.
     constraints:

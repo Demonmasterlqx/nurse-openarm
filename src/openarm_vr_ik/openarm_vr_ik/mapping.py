@@ -4,6 +4,9 @@
 from dataclasses import dataclass
 
 import numpy as np
+from geometry_msgs.msg import Point, Pose, Quaternion
+from openarm_control_msgs.msg import EndEffectorTarget
+from std_msgs.msg import Header
 
 SIDES = ("right", "left")
 JOINTS = {
@@ -32,3 +35,15 @@ def limit_reference(previous, target, elapsed, limits):
     step = limits * min(elapsed, 0.01)
     delta = np.clip(target - previous, -step, step)
     return previous + delta, delta / elapsed
+
+
+def target_message(pose, gripper, stamp):
+    """Map an IK pose [x, y, z, qw, qx, qy, qz] to the VR target topic."""
+    x, y, z, w, qx, qy, qz = map(float, pose)
+    return EndEffectorTarget(
+        header=Header(stamp=stamp, frame_id="vr_arm_origin"),
+        pose=Pose(
+            position=Point(x=x, y=y, z=z), orientation=Quaternion(x=qx, y=qy, z=qz, w=w)
+        ),
+        gripper=float(gripper),
+    )

@@ -2,71 +2,37 @@
 
 # VR 双臂遥操作
 
-Meta Quest 的浏览器把头部和两个手柄的位姿通过 WebXR 发给主机。dora 数据流把它们换算成两臂的目标，求解 IK，然后由桥接发给 ROS 2 Jazzy 的 MIT 控制器和夹爪控制器。可以选择让头部相机的画面经 WebRTC 回传到头显里显示。
+Meta Quest 通过 WebXR 发送头部和手柄位姿。dora 的 `vr-ros2-pub` 将手柄目标发到 `/vr/{right,left}/target`，转发 `/vr/command` 并发布 TF。ROS 2 包 `openarm_vr_ik` 在 500 Hz 定时器上用 mink/MuJoCo 解双臂 IK。两侧 JTC 在遥操作期间保持 active，经链式接口驱动 MIT。头部相机可通过 WebRTC 回传画面。
 
 ```
-Quest 浏览器 ◀─HTTPS 8443 / WebRTC─▶ webxr ──pose_left/right──▶ ik ──position_left/right──▶ ros2-bridge ──▶ ROS 2
-   ▲ 视频轨                           ▲   (arm_origin 坐标系)    (mink/MuJoCo)  ▲                  │ 1 kHz MIT / 夹爪
-   └────────────────── camera (C++) ──┘ H264                                   └── 实测关节种子 ───┘ /joint_states
-                        scripted ──（替代 webxr，无头显时用）──▶ ik
-```
-
-dataflow 的 YAML 决定节点之间怎么连接。每个节点的 `path:` 对应一个可执行文件，见下表。
-
-| 节点 | 可执行文件 | 代码位置 |
-| --- | --- | --- |
-| `webxr` | `dora-openarm-webxr` | 子模块 `third_party/dora-openarm-webxr/`，以 editable 方式安装 |
-| `ik` | `dora-openarm-ik` | PyPI 包 `dora-openarm-kinematics`，在 `.venv` 的 site-packages 里 |
-| `ros2-bridge` | `openarm-ros2-bridge` | `nodes/vr_teleop/ros2_bridge.py` |
-| `scripted` | `openarm-scripted-target` | `nodes/vr_teleop/scripted_target.py` |
-| `vr-tf` | `openarm-ros2-tf` | `nodes/vr_teleop/ros2_bridge.py` 中的 `TfBridge`，把 VR 坐标系发布到 TF |
-| `camera` | `nodes/head_camera/build/openarm-orbbec-camera` | `nodes/head_camera/`（C++） |
-
-## 目录
-
-```
-vr_teleop/
-├── nodes/vr_teleop/      Python 包：bridge、夹爪换算与限幅、脚本目标
-├── nodes/head_camera/    C++ 相机节点（Orbbec SDK + dora C++ API）
-├── dataflows/v1/ v2/     dora 数据流：webxr、webxr_camera、camera_preview（仅 v1）、scripted
-├── config/views/         头显视角：none（无视频）、camera（单路画面，面板固定在房间里）
-├── config/rviz/          RViz 配置：机器人模型 + vr_* 坐标系
-├── config/tls/           生成的证书（gitignore）
-├── models/               IK 用的 v1 双臂 MJCF（由 scripts/build_v1_mjcf.py 从 URDF 生成）
-├── scripts/              setup_venv.sh、prepare_tls.sh、run.sh、build_v1_mjcf.py
-├── tests/                pytest：映射、桥接、模型一致性、dataflow 参数一致性
-└── third_party/dora-openarm-webxr/
+Quest → webxr → vr-ros2-pub → /vr/{right,left}/target → openarm_vr_ik ← /joint_states
+                                                           ├→ JTC → MIT → 手臂
+                                                           └→ 夹爪控制器
 ```
 
 ## 安装与启动
 
-- 安装：见 [SETUP 第 5、6、8 节](../docs/SETUP.zh-CN.md#5-vr-遥操作的-python-环境)，包括 uv 虚拟环境、相机节点和证书。
-- 启动：见 [OPERATION 第 2 节](../docs/OPERATION.zh-CN.md#2-vr-遥操作)。
-
-最常用的是真机加头显，步骤如下。
+按[安装文档](../docs/SETUP.zh-CN.md)构建工作区、准备虚拟环境与证书。三个终端均从仓库根目录运行，使用同一个 ROS 域。以下为 v1 假硬件示例，每个终端先设置 `export ROS_DOMAIN_ID=87 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`，其中 87 应为本机空闲域。
 
 ```bash
-# 终端 1：真机控制链
+# 终端 1
 source setup.bash
-export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
-```
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
-```bash
-# 终端 2：7 个控制器都 active 之后再启动
+# 终端 2，七个控制器 active 后启动常驻 IK
+vr_teleop/scripts/run_ik.sh v1
+
+# 终端 3，启动头显输入
 adb reverse tcp:8443 tcp:8443
-ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.sh v1 webxr
+vr_teleop/scripts/run.sh v1 webxr
 ```
 
-然后在头显里：
+在头显打开 `https://localhost:8443/`，点击 **Start**，用扳机控制夹爪。`v1 webxr_camera` 增加头部视频。v2 使用 `arm_type:=v2.0`、`run_ik.sh v2` 和 `run.sh v2 webxr`。真机的 CAN 检查和启动参数见[操作手册](../docs/OPERATION.zh-CN.md)。
 
-1. 打开 `https://localhost:8443/`，点击 **Start**。
-2. 扳机控制夹爪开合。
-3. 按右手 **B** 键结束遥操作，系统会自动交还给轨迹控制器。
+双手目标都新鲜时，IK 从当前实测关节位置接管。单手失去追踪时该侧保持最后目标。按 **B** 退出或双手目标均超时后，IK 发出零速度终点并停止发布，MoveIt 可继续向同一对 JTC 下发轨迹。未连接头显时，常驻 IK 空闲。假硬件上可用 `run_ik.sh v1 scripted:=true` 启动脚本目标和 IK，跳过头显输入终端。
 
-## 细节文档
+## 代码与验证
 
-- [坐标、夹爪与接管约定](docs/conventions.md)
-- [头部相机：构建、序列号、预览、往返测试](docs/head_camera.md)，GPU 硬件编码见 [SETUP 第 7 节](../docs/SETUP.zh-CN.md#7-gpu-硬件编解码可选)
-- [在 RViz 中查看 VR 坐标系](../docs/OPERATION.zh-CN.md#4-在-rviz-中查看-vr-坐标系)
-- [假硬件验收与性能测试](docs/validation.md)
+- `dataflows/{v1,v2}/` 连接 WebXR、`nodes/vr_teleop/vr_ros2_pub.py` 及可选的 C++ 相机节点。`config/views/` 和 `config/rviz/` 分别配置头显和 RViz。
+- `src/openarm_vr_ik/` 包含 IK、脚本目标、两版参数与 v1 MJCF。`scripts/build_v1_mjcf.py` 从 URDF 生成 v1 MJCF。
+- [坐标、夹爪与接管约定](docs/conventions.md) · [假硬件验收](docs/validation.md) · [相机预览与编解码](docs/head_camera.md)

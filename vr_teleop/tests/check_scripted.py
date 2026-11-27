@@ -1,44 +1,138 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the scripted dataflow against an already active fake bringup."""
+"""Verify scripted IK, timeout and a subsequent JTC action on an active fake bringup."""
 
 import argparse
-import ast
-import re
+import os
 import signal
 import subprocess
+import sys
+import time
+from collections import deque
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import rclpy
-from controller_manager_msgs.srv import ListHardwareComponents, ListControllers
-from rclpy.qos import qos_profile_sensor_data
+from action_msgs.msg import GoalStatus
+from ament_index_python.packages import get_package_share_path
+from builtin_interfaces.msg import Duration
+from control_msgs.action import FollowJointTrajectory
+from controller_manager_msgs.msg import ControllerManagerActivity
+from openarm_control_msgs.msg import EndEffectorTarget
+from openarm_vr_ik.mapping import JOINTS, SIDES
+from openarm_vr_ik.scripted_target import PERIOD
+from rclpy.action import ActionClient
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from vr_teleop.mapping import JOINTS, SIDES
-from vr_teleop.scripted_target import circle, PERIOD
 from test_model_consistency import UrdfArm, load_urdf
 
+sys.path.insert(0, str(get_package_share_path("openarm_mit_bringup") / "test"))
+from smoke_common import result, until, wait_for_chain
 
-def query(node, service, name):
-    client = node.create_client(service, f"/controller_manager/{name}")
-    assert client.wait_for_service(timeout_sec=5), name
-    future = client.call_async(service.Request())
-    rclpy.spin_until_future_complete(node, future, timeout_sec=5)
-    return future.result()
+
+def check_circle(samples, targets, start, arm_type):
+    urdf = load_urdf(arm_type)
+    window = [(t, q) for t, q in samples if start <= t < start + 2 * PERIOD]
+    assert window[-1][0] - window[0][0] > 2 * PERIOD - 0.1
+    for i, side in enumerate(SIDES):
+        arm = UrdfArm(urdf, side, "hand" if arm_type == "v1.0" else "ee_base_link")
+        actual = np.array([arm.fk(q[i]) for _, q in window])
+        ts, poses = zip(*targets[side])
+        indices = np.searchsorted(ts, [t for t, _ in window], side="right") - 1
+        assert min(indices) >= 0
+        desired = np.asarray(poses)[indices]
+        xy = desired[:, :2]
+        centered = xy - (xy.max(axis=0) + xy.min(axis=0)) / 2
+        np.testing.assert_allclose(np.linalg.norm(centered, axis=1), 0.008, atol=1e-5)
+        phase = np.unwrap(np.arctan2(centered[:, 1], centered[:, 0]))
+        assert abs(phase[-1] - phase[0] - 4 * np.pi) < 0.1
+        errors = np.linalg.norm(actual[:, :3] - desired[:, :3], axis=1) * 1000
+        rotations = Rotation.from_quat(actual[:, [4, 5, 6, 3]])
+        goals = Rotation.from_quat(desired[:, [4, 5, 6, 3]])
+        angles = np.rad2deg((rotations.inv() * goals).magnitude())
+        span = np.ptp(actual[:, :3], axis=0) * 1000
+        fingers = [q[i][7] for _, q in window]
+        print(
+            f"{side} n={len(window)} XYZ span mm={span.round(3)}, error mm p95={np.percentile(errors, 95):.3f}, "
+            f"angle max deg={max(angles):.3f}, finger min/max={min(fingers):.4f}/{max(fingers):.4f}"
+        )
+        assert min(span[:2]) > 10 and np.percentile(errors, 95) < 5
+        assert max(angles) < 0.5
+        lower, upper = arm.limits[-1]
+        assert np.ptp(fingers) > (upper - lower) / 2
+        assert lower - 1e-6 <= min(fingers) <= max(fingers) <= upper + 1e-6
+
+
+def scripted_pid(launch):
+    # Select only a direct child of the launch process created by this check.
+    children = (
+        Path(f"/proc/{launch.pid}/task/{launch.pid}/children").read_text().split()
+    )
+    (pid,) = (
+        int(child)
+        for child in children
+        if any(
+            arg.endswith(b"/lib/openarm_vr_ik/scripted_target")
+            for arg in Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0")
+        )
+    )
+    return pid
+
+
+def hold_times(refs):
+    held = {}
+    for side in SIDES:
+        (_, previous), (stamp, point) = refs[side]
+        assert (
+            list(point.velocities) == [0.0] * 7
+            and point.positions == previous.positions
+        )
+        held[side] = stamp
+    return held
+
+
+def check_action(node, samples):
+    side = "right"
+    client = ActionClient(
+        node,
+        FollowJointTrajectory,
+        f"/{side}_joint_trajectory_controller/follow_joint_trajectory",
+    )
+    assert client.wait_for_server(timeout_sec=5)
+    target = list(samples[-1][1][0][:7])
+    target[3] += 0.02
+    point = JointTrajectoryPoint(
+        positions=target, velocities=[0.0] * 7, time_from_start=Duration(sec=1)
+    )
+    goal = FollowJointTrajectory.Goal(
+        trajectory=JointTrajectory(joint_names=JOINTS[side][:7], points=[point])
+    )
+    handle = result(node, client.send_goal_async(goal))
+    assert handle.accepted
+    action = result(node, handle.get_result_async())
+    assert (
+        action.status == GoalStatus.STATUS_SUCCEEDED and action.result.error_code == 0
+    ), action.result
+    until(
+        node,
+        "measured action goal",
+        lambda: np.allclose(samples[-1][1][0][:7], target, atol=1e-5, rtol=0),
+    )
+    print(
+        f"FollowJointTrajectory SUCCEEDED, measured right joint4={samples[-1][1][0][3]:.6f} rad"
+    )
 
 
 def check(node, logfile, arm_type):
-    components = query(
-        node, ListHardwareComponents, "list_hardware_components"
-    ).component
-    assert len(components) == 2 and all(
-        c.plugin_name == "mock_components/GenericSystem" for c in components
-    ), components
-    urdf = load_urdf(arm_type)
-    samples = []
+    wait_for_chain(node)
+    samples, activities = [], []
+    targets = {side: [] for side in SIDES}
+    refs = {side: deque(maxlen=2) for side in SIDES}
 
     def sample(msg):
         feedback = dict(zip(msg.name, msg.position))
@@ -46,74 +140,129 @@ def check(node, logfile, arm_type):
         stamp = msg.header.stamp
         samples.append((stamp.sec + stamp.nanosec * 1e-9, q))
 
+    def target(side, msg):
+        stamp, p, r = msg.header.stamp, msg.pose.position, msg.pose.orientation
+        targets[side].append(
+            (stamp.sec + stamp.nanosec * 1e-9, (p.x, p.y, p.z, r.w, r.x, r.y, r.z))
+        )
+
+    def reference(side, msg, info):
+        refs[side].append((info["received_timestamp"] * 1e-9, msg.points[0]))
+
     node.create_subscription(
         JointState, "/joint_states", sample, qos_profile_sensor_data
     )
-    runner = Path(__file__).resolve().parents[1] / "scripts/run.sh"
-    version = arm_type.split(".")[0]
+    node.create_subscription(
+        ControllerManagerActivity,
+        "/controller_manager/activity",
+        activities.append,
+        QoSProfile(depth=20, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
+    for side in SIDES:
+        node.create_subscription(
+            EndEffectorTarget,
+            f"/vr/{side}/target",
+            partial(target, side),
+            qos_profile_sensor_data,
+        )
+        node.create_subscription(
+            JointTrajectory,
+            f"/{side}_joint_trajectory_controller/joint_trajectory",
+            partial(reference, side),
+            100,
+        )
+    executor = rclpy.get_global_executor()
+    executor.add_node(node)
+    until(
+        node, "initial active controller snapshot", lambda: bool(activities and samples)
+    )
+    assert all(c.state.label == "active" for c in activities[-1].controllers)
+    activities.clear()
+
+    runner = Path(__file__).resolve().parents[1] / "scripts/run_ik.sh"
     with logfile.open("w") as log:
-        proc = subprocess.Popen(
-            [str(runner), version, "scripted", "--stop-after", "28s"],
+        launch = subprocess.Popen(
+            [str(runner), arm_type.split(".")[0], "scripted:=true"],
             stdout=log,
             stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
         try:
-            while proc.poll() is None:
-                rclpy.spin_once(node, timeout_sec=0.1)
-        finally:
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGINT)
-                proc.wait(timeout=15)
-        assert proc.returncode == 0, logfile
-    controllers = {
-        c.name: c for c in query(node, ListControllers, "list_controllers").controller
-    }
-    for side in SIDES:
-        assert controllers[f"{side}_mit_controller"].is_chained
-        assert controllers[f"{side}_joint_trajectory_controller"].state == "active"
-        assert controllers[f"{side}_gripper_controller"].state == "active"
-    log = logfile.read_text()
-    match = re.search(r"Circle start unix_ns=(\d+) poses=(\[.*\])", log)
-    start = int(match[1]) * 1e-9
-    poses = np.asarray(ast.literal_eval(match[2]))
-    # Measure two entire cycles after one second of startup; include DDS/control latency.
-    window = [(t - start, q) for t, q in samples if 1 <= t - start < 1 + 2 * PERIOD]
-    assert window and window[-1][0] - window[0][0] > 2 * PERIOD - 0.1
-    for i, side in enumerate(SIDES):
-        arm = UrdfArm(urdf, side, "hand" if arm_type == "v1.0" else "ee_base_link")
-        errors, angles, positions, fingers = [], [], [], []
-        for t, q in window:
-            actual = arm.fk(q[i])
-            target = circle(poses[i, :3], t)
-            positions.append(actual[:3])
-            errors.append(np.linalg.norm(actual[:3] - target) * 1000)
-            rotations = Rotation.from_quat(
-                np.stack([actual[3:], poses[i, 3:]])[:, [1, 2, 3, 0]]
+            until(node, "both JTC streams", lambda: all(refs.values()), timeout=30)
+            start = time.time() + 1.0
+            while time.time() < start + 2 * PERIOD:
+                executor.spin_once(timeout_sec=0.05)
+            pid = scripted_pid(launch)
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                deadline = time.monotonic() + 0.3
+                while time.monotonic() < deadline:
+                    executor.spin_once(timeout_sec=0.05)
+                paused = hold_times(refs)
+                last_target = max(values[-1][0] for values in targets.values())
+                for side, stamp in paused.items():
+                    print(
+                        f"{side} lost-source timeout, last target to zero endpoint={(stamp - last_target) * 1000:.2f} ms"
+                    )
+            finally:
+                os.kill(pid, signal.SIGCONT)
+            until(
+                node,
+                "tracking resumed on both arms",
+                lambda: all(
+                    refs[s][-1][0] > paused[s] and any(refs[s][-1][1].velocities)
+                    for s in SIDES
+                ),
             )
-            angles.append(np.rad2deg((rotations[0].inv() * rotations[1]).magnitude()))
-            fingers.append(q[i][7])
-        unit = "m" if arm_type == "v1.0" else "rad"
-        span = np.ptp(positions, axis=0) * 1000
-        print(
-            f"{side} n={len(window)} XYZ span mm={span.round(3)}, error mm rms={np.sqrt(np.mean(np.square(errors))):.3f} p95={np.percentile(errors, 95):.3f} max={max(errors):.3f}; angle max deg={max(angles):.3f}; finger {unit} min/max={min(fingers):.4f}/{max(fingers):.4f}"
-        )
-        assert min(span[:2]) > 10 and np.percentile(errors, 95) < 5
-        assert max(angles) < 0.5
-        lower, upper = arm.limits[-1]
-        assert np.ptp(fingers) > (upper - lower) / 2
-        assert lower - 1e-6 <= min(fingers) <= max(fingers) <= upper + 1e-6
-    print("Both MIT chains and trajectory controllers restored.")
+            stopped = time.time()
+            os.kill(pid, signal.SIGINT)
+            until(
+                node, "scripted process exit", lambda: not Path(f"/proc/{pid}").exists()
+            )
+            last_refs = hold_times(refs)
+            for side, held in last_refs.items():
+                print(
+                    f"{side} normal stop, SIGINT to zero endpoint={(held - stopped) * 1000:.2f} ms"
+                )
+                assert 0 <= held - stopped <= 0.1
+            check_action(node, samples)
+            assert all(refs[s][-1][0] == last_refs[s] for s in SIDES), (
+                "IK published in IDLE"
+            )
+            assert launch.poll() is None and "openarm_vr_ik" in node.get_node_names()
+            assert not activities, (
+                "controller manager reported a state transition during VR or action"
+            )
+            wait_for_chain(node)
+        finally:
+            launch.send_signal(signal.SIGINT)
+            try:
+                launch.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                os.killpg(launch.pid, signal.SIGKILL)
+                launch.wait()
+    check_circle(samples, targets, start, arm_type)
+    print(
+        "JTCs stayed active and both MIT controllers chained through streaming, timeout and action."
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dataflow_log", type=Path)
+    parser.add_argument("launch_log", type=Path)
     parser.add_argument("--arm-type", choices=["v1.0", "v2.0"], default="v1.0")
     args = parser.parse_args()
+    if (
+        not os.environ.get("ROS_DOMAIN_ID")
+        or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST"
+    ):
+        parser.error(
+            "select the private fake bringup ROS_DOMAIN_ID and ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"
+        )
     rclpy.init()
     node = rclpy.create_node("verify_scripted_teleop")
     try:
-        check(node, args.dataflow_log, args.arm_type)
+        check(node, args.launch_log, args.arm_type)
     finally:
         node.destroy_node()
         rclpy.shutdown()

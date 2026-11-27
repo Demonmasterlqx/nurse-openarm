@@ -9,24 +9,14 @@
 ## 系统架构
 
 ```
-                    ┌──────────────── VR 层：dora 数据流（vr_teleop/，uv 虚拟环境）────────────────┐
- Meta Quest 浏览器  │                                                                              │
-  WebXR 页面 ◀─HTTPS 8443 / WebRTC─▶ webxr ──手柄目标──▶ ik ──关节目标──▶ ros2-bridge ──┐        │
-   ▲ 视频轨          │                    ▲   (mink/MuJoCo)                    │            │        │
-   │                 │   Orbbec 335 ─▶ camera (C++) ─H264─┘                    │ 实测关节   │        │
-   │                 └──────────────────────────────────────────────────────────┼────────────┼────────┘
-   │                                                                ROS 2 话题 │            ▼
-   │   ┌───────────────────── 控制层：ROS 2 Jazzy / ros2_control 1 kHz（src/）───┼─────────────────────┐
-   │   │  MoveIt ──FollowJointTrajectory──▶ 左/右 JTC ──链式参考──┐               │                     │
-   │   │                    /{side}_mit_controller/reference ─────┼─▶ 左/右 MIT 控制器（重力·摩擦·科氏·  │
-   │   │  GripperCommand / reference ──▶ 左/右夹爪控制器          │   惯量前馈 + 阻抗）                 │
-   │   │                                     └──────────┬──────────┘                                  │
-   │   │                                          OpenArmHW ──CAN FD──▶ 达妙电机（MIT 模式）         │
-   │   └───────────────────────────────────────────────────────────────────────────────────────────────┘
+Quest ↔ webxr ← H264 ← camera
+          └→ vr-ros2-pub → /vr/{side}/target → openarm_vr_ik ← /joint_states
+                                                  ├→ 夹爪控制器
+                                                  └→ JTC → MIT → OpenArmHW
+MoveIt ────────────────── FollowJointTrajectory ──────┘
 ```
 
-- **控制层**（`src/`）：负责 1 kHz 实时关节控制。默认是 trajectory 模式，由 MoveIt 通过 JTC 驱动；遥操作时切到 teleop 模式，MIT 控制器直接订阅关节参考。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [MIT 控制器](src/openarm_mit_controller/README.md)
-- **VR 层**（`vr_teleop/`）：在 dora 数据流里把头显位姿换算成手柄目标，求解 IK，再通过 bridge 发到 ROS 2。它不是 colcon 包，使用单独的 uv 虚拟环境。[VR 遥操作](vr_teleop/README.md)
+双臂的 VR 目标由 ROS 2 包 `openarm_vr_ik` 求解，结果通过轨迹话题发送给 JTC，夹爪开度直接发给夹爪控制器。MoveIt 经 action 驱动同一对 JTC。两种输入都使用 1 kHz 的 JTC → MIT 控制链。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
 
 ## 文档
 
@@ -52,9 +42,9 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 ```
 
 ```bash
-# 终端 2：不接头显，用脚本让双手画圆 28 秒，验证整条遥操作链路
+# 终端 2：不接头显，用脚本让双手画圆，验证整条遥操作链路
 cd /home/minipc/openarm
-ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.sh v1 scripted --stop-after 28s
+ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run_ik.sh v1 scripted:=true
 ```
 
 接真机、接头显、显示相机画面的步骤见[启动与操作](docs/OPERATION.zh-CN.md)。
@@ -72,7 +62,7 @@ ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 
 | 模式 | 双臂 | 双夹爪 |
 | --- | --- | --- |
-| `trajectory`（默认） | JTC 经链式参考接口驱动 MIT，供 MoveIt 使用 | 常驻控制器接收 `~/gripper_cmd` |
+| `trajectory`（默认） | MoveIt 和 VR 共用 JTC，经链式接口驱动 MIT | 常驻控制器接收 `~/gripper_cmd` 与 `~/reference` |
 | `teleop` | MIT 直接订阅 `/{side}_mit_controller/reference` | 同一个控制器接收 `~/reference` |
 | `impedance`（默认控制律） | 跟踪当前参考，开启阻抗和各项前馈 | 不变 |
 | `gravity`（拖动示教） | kp=0，小阻尼，只保留重力和速度摩擦前馈 | 不变 |
@@ -84,7 +74,8 @@ ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 | 路径 | 内容 |
 | --- | --- |
 | `src/openarm_mit_controller/` | 可链式的 MIT 前馈控制器插件 |
-| `src/openarm_control_msgs/` | 控制律切换服务 `SetControlMode` |
+| `src/openarm_control_msgs/` | `SetControlMode` 服务和 `EndEffectorTarget` 消息 |
+| `src/openarm_vr_ik/` | 常驻双臂 IK、模型参数与脚本目标节点 |
 | `src/openarm_gripper_controller/` | 单关节夹爪：action、流式参考、限速、力限钳位 |
 | `src/openarm_mit_bringup/` | 控制器配置、launch（只启动控制链 / 加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
 | `src/openarm_care_motions/` | 护理动作回放 |

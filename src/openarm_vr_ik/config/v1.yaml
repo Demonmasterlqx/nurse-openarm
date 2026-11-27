@@ -1,0 +1,17 @@
+/**:
+  ros__parameters:
+    xml: $(find-pkg-share openarm_vr_ik)/models/openarm_v1_bimanual.xml
+    frame_right: right_ee_control_point
+    frame_left: left_ee_control_point
+    origin_frame: arm_origin
+    keyframe: home
+    ik_open_angle: 0.044
+    mode: bimanual
+    tick_hz: 500.0
+    max_iters: 1
+    damping: 0.1
+    posture_cost: 0.0
+    lm_damping: 0.01
+    limit_velocity: true
+    target_timeout: 0.1
+    time_from_start: 0.01

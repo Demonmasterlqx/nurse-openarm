@@ -10,16 +10,14 @@ name = "openarm-vr-teleop"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-  "dora-rs==0.5.0", "dora-rs-cli==0.5.0", "dora-openarm-kinematics==0.2.4",
+  "dora-rs==0.5.0", "dora-rs-cli==0.5.0",
   "dora-openarm-webxr==0.6.1", "openarm-control==0.6.0", "openarm-mujoco==2.0.1",
   "mink==1.2.0", "mujoco==3.8.1", "numpy==1.26.4", "pyarrow==22.0.0",
   "scipy==1.15.3",
 ]
 
 [project.scripts]
-openarm-ros2-tf = "vr_teleop.ros2_bridge:tf_main"
-openarm-ros2-bridge = "vr_teleop.ros2_bridge:main"
-openarm-scripted-target = "vr_teleop.scripted_target:main"
+openarm-vr-ros2-pub = "vr_teleop.vr_ros2_pub:main"
 
 [dependency-groups]
 dev = ["pytest==8.4.2", "ruff==0.14.11"]
