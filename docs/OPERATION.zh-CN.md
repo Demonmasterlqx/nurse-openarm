@@ -14,7 +14,7 @@
 | 197 / 198 / 199 | 假硬件测试和自动化验收 |
 | 240 | 护理动作（care_motions） |
 
-**同一套系统的所有终端必须用同一个域。** 控制链（bringup）、VR 桥接、`openarm_mode` 和 `ros2` 命令行，只要有一个设错，桥接就收不到 `/joint_states`，表现是一直在等就绪、机械臂不动。`vr_teleop/scripts/run.sh` 发现没设 `ROS_DOMAIN_ID` 时会直接报错退出，但它无法判断你填的域对不对。
+**同一套系统的所有终端必须用同一个域。** 控制链（bringup）、VR 桥接、`openarm_mode` 和 `ros2` 命令行，只要有一个设错，桥接就收不到 `/joint_states`，表现是一直在等就绪、机械臂不动。`vr_teleop/scripts/run.sh` 直接沿用当前终端的 `ROS_DOMAIN_ID`；没设时按 ROS 2 默认用 domain 0，所以 bringup 终端没设、`run.sh` 也没设时，两边同在 0，照样能连上。
 
 ## 1. 控制链
 
@@ -130,10 +130,10 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 
 ## 3. 头部相机预览
 
-这个 dataflow 不需要启动控制链，但 `run.sh` 仍然要求设置 `ROS_DOMAIN_ID`。
+这个 dataflow 不需要启动控制链。
 
 ```bash
-ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.sh v1 camera_preview
+vr_teleop/scripts/run.sh v1 camera_preview
 ```
 
 在主机上检查 HTTPS 服务是否可用：

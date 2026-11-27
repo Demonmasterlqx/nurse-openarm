@@ -6,7 +6,6 @@ if [[ $# -lt 2 || ( $1 != v1 && $1 != v2 ) ]]; then
   echo "Usage: $0 <v1|v2> <flow> [dora run options]" >&2
   exit 2
 fi
-: "${ROS_DOMAIN_ID:?Set ROS_DOMAIN_ID to the domain used by bringup}"
 cd "$(dirname "$0")/../.."
 flow="vr_teleop/dataflows/$1/$2.yaml"
 shift 2

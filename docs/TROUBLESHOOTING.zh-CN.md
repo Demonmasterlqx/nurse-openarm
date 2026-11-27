@@ -17,12 +17,6 @@ ss -ltnp | grep 8443
 pkill -INT -f "dora run vr_teleop/dataflows/v1/webxr.yaml"   # 按实际启动的 dataflow 填
 ```
 
-### `run.sh` 报错 `Set ROS_DOMAIN_ID ...`
-
-**原因**：`run.sh` 要求必须显式指定 ROS 域。
-
-**处理**：设置的值要和控制链终端用的一致，约定见 [OPERATION 的 ROS 域约定](OPERATION.zh-CN.md#ros-域约定)。
-
 ### `uv: command not found`、找不到 `codex`、找不到 `cargo`
 
 **原因**：非交互的 SSH 会话不加载 `~/.bashrc`，这些工具所在的目录不在 PATH 里。
