@@ -39,7 +39,7 @@ vr_teleop/scripts/run.sh v1 camera_preview
 curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n' https://localhost:8443/
 ```
 
-在头显打开 `https://<主机名>.local:8443/` 并按 **Start**。左右眼看到同一画面，面板固定在会话开始时正前方 1.3 m 处，宽 1.5 m。视频走 WebRTC UDP，头显需要通过局域网访问主机。`adb reverse` 只能转发 TCP。按右手 **B** 或在终端按 Ctrl+C 结束预览。
+先执行 `adb reverse tcp:8443 tcp:8443`，在头显打开 `https://localhost:8443/`（或局域网内的 `https://<主机名>.local:8443/`）并按 **Start**。左右眼看到同一画面，面板固定在会话开始时正前方 1.3 m 处，宽 1.5 m。视频走 WebRTC UDP，头显需要通过局域网访问主机。`adb reverse` 只能转发 TCP。按右手 **B** 或在终端按 Ctrl+C 结束预览。
 
 ## JPEG 往返
 

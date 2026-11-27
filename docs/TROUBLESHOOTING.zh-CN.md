@@ -1,0 +1,159 @@
+<!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
+
+# 故障排查
+
+本文收录的都是实际遇到过的问题，按出问题的环节分组。
+
+## 启动
+
+### `[Errno 98] address already in use`（端口 8443）
+
+**原因**：之前的 WebXR 服务没有退出，8443 端口还被它占着。
+
+**处理**：先看是哪个进程占用了端口，确认是自己启动的那个 dataflow 之后，再结束它。
+
+```bash
+ss -ltnp | grep 8443
+pkill -INT -f "dora run vr_teleop/dataflows/v1/webxr.yaml"   # 按实际启动的 dataflow 填
+```
+
+### `run.sh` 报错 `Set ROS_DOMAIN_ID ...`
+
+**原因**：`run.sh` 要求必须显式指定 ROS 域。
+
+**处理**：设置的值要和控制链终端用的一致，约定见 [OPERATION 的 ROS 域约定](OPERATION.zh-CN.md#ros-域约定)。
+
+### `uv: command not found`、找不到 `codex`、找不到 `cargo`
+
+**原因**：非交互的 SSH 会话不加载 `~/.bashrc`，这些工具所在的目录不在 PATH 里。
+
+**处理**：
+
+```bash
+export PATH=$HOME/.local/bin:$HOME/.cargo/bin:$HOME/node/bin:$PATH
+```
+
+### colcon 编译时报找不到 `catkin_pkg`
+
+**原因**：CMake 选中了 `~/.local/bin/python3.12`，那个 Python 里没有 `catkin_pkg`。
+
+**处理**：编译时加上 `-DPython3_EXECUTABLE=/usr/bin/python3`，完整命令见 [SETUP 第 3 节](SETUP.zh-CN.md#3-ros-2-jazzy-与工作区)。
+
+### 导入 rclpy 或消息类型时崩溃，提示与 numpy 有关
+
+**原因**：VR 虚拟环境里的 numpy 被升级到了 2.x，而系统 ROS 的 C 扩展是按 numpy 1.26 编译的。
+
+**处理**：不要在 `vr_teleop/.venv` 里手动 `pip install`。删掉虚拟环境，再用 `vr_teleop/scripts/setup_venv.sh` 按 lock 文件重建。
+
+## 头显连接
+
+### Quest 浏览器打不开页面，或提示证书错误后无法继续
+
+**原因**：通过 `adb reverse` 访问时，地址是 `https://localhost:8443/`，服务器证书的 SAN 里必须有 `localhost`。
+
+**检查**：
+
+```bash
+openssl x509 -in vr_teleop/config/tls/server.crt -noout -ext subjectAltName
+adb reverse --list          # 应看到 tcp:8443 tcp:8443
+```
+
+**处理**：如果 SAN 里没有 `localhost`，删掉 `vr_teleop/config/tls/`，重新运行 `vr_teleop/scripts/prepare_tls.sh` 生成证书。
+
+### 页面能打开，但看不到视频
+
+**原因**：WebRTC 的媒体走 UDP，而 `adb reverse` 只转发 TCP。
+
+**处理**：
+
+- 头显和主机必须在同一个局域网里，并且能直接互相访问。
+- 检查主机防火墙有没有拦截 UDP：`sudo ufw status`。
+- 主机上能看到 WebRTC 连接建立、但收不到帧时，先用 `camera_preview` 单独排查相机这一段。
+
+### 进入 VR 之后机械臂不动
+
+请依次排查下面三项。
+
+1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了子模块的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
+2. **ROS 域不一致**：桥接要先收到 `/joint_states`，才会给 IK 发种子位置并开始放行指令。
+   - 先看控制链终端和 `run.sh` 用的是不是同一个 `ROS_DOMAIN_ID`。
+   - 再用 `ros2 topic echo /joint_states --once` 确认能收到数据。
+3. **就绪条件没满足**：WebXR 只在同一帧里同时拿到手柄位姿、头部参考和扳机数据时，才发布这只手的目标，所以手柄必须保持唤醒并被追踪到。桥接本身也要等目标源和 IK 都报告就绪后才会放行。
+
+## 相机
+
+### 相机节点启动时报 `No color MJPG profile ...`，然后退出
+
+**原因**：请求的分辨率、帧率组合，相机不支持。
+
+**处理**：报错信息里会列出相机支持的全部组合，从中选一个，改 dataflow 里 `camera` 节点的 `--width`、`--height`、`--fps` 参数。
+
+### 相机节点打不开设备
+
+**原因**：相机同一时刻只能被一个进程打开，或者序列号对不上。
+
+**检查与处理**：
+
+- 用 `pgrep -af openarm-orbbec-camera` 看有没有别的进程正在占用相机。
+- 用 `lsusb -v -d 2bc5:0800 | grep iSerial` 读出序列号，核对 dataflow 里 `--serial` 的值。
+- 用 `lsusb -t` 确认相机走的是 USB 3（显示 5000M）。
+
+### 开视频后，遥操作的参考频率明显下降
+
+**原因**：在软件编码路径下，WebXR 节点要在 Python 里先解 MJPEG、再软件编码，单这一项就占将近一个核。主机只有 4 核，这会挤占控制链的 CPU。
+
+**处理**：
+
+- 用 GPU 硬件编码，见 [SETUP 第 7 节](SETUP.zh-CN.md#7-gpu-硬件编解码可选)。
+- 或者降低分辨率，例如给相机加上 `--width 640 --height 480`。
+
+### `vainfo` 报 `iHD_drv_video.so init failed`，或报 `has no function __vaDriverInit_1_0`
+
+**原因**：
+
+- 前一个错误：用的是系统自带的 iHD 24.1，它在 xe 内核驱动下无法初始化。
+- 后一个错误：新驱动是自己编译的，但运行时加载的还是系统的旧 libva 2.20。
+
+**处理**：运行时把下面三个环境变量都设上，再检查当前用户是否在 `render` 组里。
+
+```bash
+LD_LIBRARY_PATH=$HOME/opt/intel-media/lib
+LIBVA_DRIVERS_PATH=$HOME/opt/intel-media/lib/dri
+LIBVA_DRIVER_NAME=iHD
+```
+
+### 没有 `/dev/dri/renderD128`
+
+**原因**：xe 驱动没有接管核显。RT 内核不能用 i915。
+
+**处理**：确认 `/etc/modprobe.d/xe-openarm.conf` 存在并已写进 initramfs。想不重启马上生效，可以执行：
+
+```bash
+sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
+```
+
+## 控制链
+
+### 激活失败，日志提示缺少首帧
+
+**原因**：某个关节或夹爪没有回包。没有实测位置就无法确定安全的回零起点，所以硬件会取消激活。
+
+**处理**：
+
+- 检查这一侧的电源和 CAN 接线。
+- 用 `ip -br link | grep can` 确认接口是 UP。
+- 用 `candump can_left` 看总线上有没有报文。
+
+### 运行中出现 `Overrun detected!`
+
+**处理**：
+
+- 先确认 `ros2_control_node` 的启动日志里有 `FIFO RT scheduling policy with priority 50`。
+- 再查看主机上同时还在运行哪些高负载进程，例如视频编码、编译、压测。
+- 延迟的基线和优化方向见 [RT_KERNEL.zh-CN.md](RT_KERNEL.zh-CN.md)。
+
+### 遥操作退出后，MoveIt 无法执行
+
+**原因**：桥接进程没有正常退出，例如被 SIGKILL 杀掉，系统还停在 teleop 模式。
+
+**处理**：手动切回 trajectory，见 [OPERATION 的停止与恢复](OPERATION.zh-CN.md#停止与恢复)。
