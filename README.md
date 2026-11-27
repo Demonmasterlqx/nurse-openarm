@@ -13,7 +13,7 @@
  Meta Quest 浏览器  │                                                                              │
   WebXR 页面 ◀─HTTPS 8443 / WebRTC─▶ webxr ──手柄目标──▶ ik ──关节目标──▶ ros2-bridge ──┐        │
    ▲ 视频轨          │                    ▲   (mink/MuJoCo)                    │            │        │
-   │                 │   Orbbec 335 ─▶ camera (C++) ─JPEG─┘                    │ 实测关节   │        │
+   │                 │   Orbbec 335 ─▶ camera (C++) ─H264─┘                    │ 实测关节   │        │
    │                 └──────────────────────────────────────────────────────────┼────────────┼────────┘
    │                                                                ROS 2 话题 │            ▼
    │   ┌───────────────────── 控制层：ROS 2 Jazzy / ros2_control 1 kHz（src/）───┼─────────────────────┐
@@ -112,5 +112,5 @@ ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 ## 现状
 
 - **实时性**：v1 真机此前已通过 MIT 保持、单关节运动、MoveIt 执行和脚本遥操作，每路 CAN 约 8k 帧/s。空载 cyclictest 最大延迟 35 µs，`ros2_control_node` 以 SCHED_FIFO 50 运行并锁页。MIT 控制器的 `update` 已验证全程零堆分配。
-- **VR**：Quest Pro 已接入，修复了 Quest Pro 手柄型号的识别问题。头部相机在假硬件上验证过；在头显里显示画面、开着视频操作真机，这两项还没实测。
+- **VR**：Quest Pro 已接入，修复了 Quest Pro 手柄型号的识别问题。头部相机在核显上做 H264 硬件编码，在假硬件上开视频遥操作时 reference 约 158 Hz。VR 坐标系已经发布到 TF，可以在 RViz 里查看。在头显里看视频画面、开着视频操作真机，这两项还没实测。
 - **待标定**：重力比例、拖动阻尼、右臂 joint2 静摩擦、v1 夹爪的到位力矩和堵转力矩。科氏力和惯量前馈默认关闭。

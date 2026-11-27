@@ -146,7 +146,35 @@ curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n
 
 ## 4. 在 RViz 中查看 VR 坐标系
 
-> 这一节对应 `vr-tf` 分支：VR 坐标系会发布到 ROS 2 TF，并附带一份 RViz 配置。该分支合并后补全。
+遥操作的 dataflow 里有一个独立的 `vr-tf` 节点（可执行文件 `openarm-ros2-tf`），负责把 VR 相关的坐标系发布到 ROS 2 TF。它和控制桥是分开的两个进程，nice 值加了 5，所以 CPU 吃紧时会先让出给 IK 和控制桥。动态 TF 的发布频率最高 90 Hz，时间戳用 ROS 时钟。
+
+| 坐标系 | 父坐标系 | 含义 |
+| --- | --- | --- |
+| `vr_arm_origin` | `openarm_body_link0` | 静态变换，与 IK 模型的 `arm_origin` 重合（两肩中点，v1、v2 都是 `(0, 0, 0.697) m`） |
+| `vr_world` | `vr_arm_origin` | 把 WebXR 本地参考空间换成 REP-103 的轴向（x 前、y 左、z 上）。它会随头显位置变化 |
+| `vr_head` | `vr_world` | 头显 |
+| `vr_{left,right}_controller` | `vr_world` | 手柄的原始瞄准位姿 |
+| `vr_{left,right}_target` | `vr_arm_origin` | 经过滤波和限速、实际送进 IK 的目标 |
+
+运动时，`controller` 和 `target` 之间会有短暂的偏差，这是 target 经过滤波和限速造成的。静止时，两者只差一个固定的末端旋转。脚本画圆的 dataflow 没有头显，所以只发布 `vr_arm_origin` 和两个 `target`。
+
+在第三个终端打开 RViz：
+
+```bash
+source setup.bash
+export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST   # 与控制链一致
+rviz2 -d vr_teleop/config/rviz/vr_teleop.rviz
+```
+
+这个 RViz 配置的 Fixed Frame 是 `openarm_body_link0`，里面有 RobotModel 和 TF 两个显示项。末端坐标系在 v1 上是 `openarm_*_hand`，在 v2 上是 `openarm_*_ee_base_link`。
+
+假硬件上实测，`vr_*_target` 和 IK 解出来的末端之间的位置误差：v1 RMS 约 0.27 mm，v2 约 1.1 mm。v2 的这 1 mm 左右来自 MJCF 和 URDF 两个模型之间本来就有的差异。
+
+查看单个变换：
+
+```bash
+ros2 run tf2_ros tf2_echo openarm_body_link0 vr_right_target
+```
 
 ## 5. 护理动作
 

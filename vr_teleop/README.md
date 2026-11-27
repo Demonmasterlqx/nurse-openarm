@@ -7,7 +7,7 @@ Meta Quest 的浏览器把头部和两个手柄的位姿通过 WebXR 发给主�
 ```
 Quest 浏览器 ◀─HTTPS 8443 / WebRTC─▶ webxr ──pose_left/right──▶ ik ──position_left/right──▶ ros2-bridge ──▶ ROS 2
    ▲ 视频轨                           ▲   (arm_origin 坐标系)    (mink/MuJoCo)  ▲                  │ 1 kHz MIT / 夹爪
-   └────────────────── camera (C++) ──┘ JPEG                                   └── 实测关节种子 ───┘ /joint_states
+   └────────────────── camera (C++) ──┘ H264                                   └── 实测关节种子 ───┘ /joint_states
                         scripted ──（替代 webxr，无头显时用）──▶ ik
 ```
 
@@ -19,6 +19,7 @@ dataflow 的 YAML 决定节点之间怎么连接。每个节点的 `path:` 对�
 | `ik` | `dora-openarm-ik` | PyPI 包 `dora-openarm-kinematics`，在 `.venv` 的 site-packages 里 |
 | `ros2-bridge` | `openarm-ros2-bridge` | `nodes/vr_teleop/ros2_bridge.py` |
 | `scripted` | `openarm-scripted-target` | `nodes/vr_teleop/scripted_target.py` |
+| `vr-tf` | `openarm-ros2-tf` | `nodes/vr_teleop/ros2_bridge.py` 中的 `TfBridge`，把 VR 坐标系发布到 TF |
 | `camera` | `nodes/head_camera/build/openarm-orbbec-camera` | `nodes/head_camera/`（C++） |
 
 ## 目录
@@ -29,6 +30,7 @@ vr_teleop/
 ├── nodes/head_camera/    C++ 相机节点（Orbbec SDK + dora C++ API）
 ├── dataflows/v1/ v2/     dora 数据流：webxr、webxr_camera、camera_preview（仅 v1）、scripted
 ├── config/views/         头显视角：none（无视频）、camera（单路画面，面板固定在房间里）
+├── config/rviz/          RViz 配置：机器人模型 + vr_* 坐标系
 ├── config/tls/           生成的证书（gitignore）
 ├── models/               IK 用的 v1 双臂 MJCF（由 scripts/build_v1_mjcf.py 从 URDF 生成）
 ├── scripts/              setup_venv.sh、prepare_tls.sh、run.sh、build_v1_mjcf.py
@@ -65,5 +67,6 @@ ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 ## 细节文档
 
 - [坐标、夹爪与接管约定](docs/conventions.md)
-- [头部相机：构建、序列号、预览、往返测试](docs/head_camera.md)
+- [头部相机：构建、序列号、预览、往返测试](docs/head_camera.md)，GPU 硬件编码见 [SETUP 第 7 节](../docs/SETUP.zh-CN.md#7-gpu-硬件编解码可选)
+- [在 RViz 中查看 VR 坐标系](../docs/OPERATION.zh-CN.md#4-在-rviz-中查看-vr-坐标系)
 - [假硬件验收与性能测试](docs/validation.md)

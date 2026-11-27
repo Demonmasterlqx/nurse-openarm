@@ -154,7 +154,7 @@ source setup.bash && vr_teleop/.venv/bin/python -m pytest -q vr_teleop/tests
 | --- | --- | --- |
 | Orbbec SDK | 2.10.6（包名 `orbbecsdk`，装在 `/usr/local/lib`） | 从 [OrbbecSDK v2 的 Release 页](https://github.com/orbbec/OrbbecSDK_v2/releases)下载 amd64 deb，用 `sudo dpkg -i` 安装。安装时会一并装上 udev 规则 |
 | CLI11 | 2.4.1 | `sudo apt install libcli11-dev` |
-| FFmpeg 开发包 | 6.1.1 | `sudo apt install libavcodec-dev libavutil-dev`，GPU 编码要用 |
+| FFmpeg 开发包 | 6.1.1 | `sudo apt install libavcodec-dev libavutil-dev`，用于 GPU 编码（第 7 节） |
 | Rust | 1.100.0 | `curl https://sh.rustup.rs -sSf \| sh`，装到 `~/.rustup` 和 `~/.cargo` |
 | dora C++ 节点 API | v0.5.0 | 从源码编译，见下文。版本必须和 venv 里的 `dora-rs==0.5.0` 一致 |
 
@@ -175,21 +175,103 @@ CMake 默认从 `~/opt/dora-rs-0.5.0` 找 dora。放在别的位置时，配置�
 
 ## 7. GPU 硬件编解码（可选）
 
-> 这一节对应 `vr-hwcodec` 分支。该分支合并后，本节会再补充完整。
+主机 CPU 只有 4 核。如果视频在 Python 里做软件编码（MJPEG 解码后再编码），单这一项就要吃掉将近一个核。所以相机节点改成在核显上完成全部视频处理：这块核显是 Alder Lake-N，带 QuickSync。相机输出的 4:2:2 MJPEG 先在 GPU 上解码，再用 `scale_vaapi` 转成 NV12，然后用 `h264_vaapi` 编码。整个过程画面一直留在 GPU 上，不回读到 CPU。WebXR 节点拿到的是编码好的 H264 包，直接交给 aiortc 打成 RTP 包，不做任何解码或编码。
 
-主机 CPU 只有 4 核。如果视频在 Python 里做软件编码，单是这一项就要吃掉将近一个核，所以改成在核显（Alder Lake-N，QuickSync）上完成 MJPEG 解码和 H264 编码。目前已知的要点：
+| 1280×720@30，真相机 | 头显端解码帧率 | camera + webxr 的 CPU | 遥操作 reference（左） |
+| --- | ---: | ---: | ---: |
+| 不开视频 | — | — | 209 Hz |
+| JPEG 软件编码 | 19 fps | 116% | 115 Hz |
+| H264 硬件编码 | 30 fps | 42% | 158 Hz |
 
-- **内核驱动**：RT 内核不能用 i915，必须让 xe 驱动强制接管核显。`/etc/modprobe.d/xe-openarm.conf` 的内容是 `options xe force_probe=46d3`，写完要执行 `sudo update-initramfs -u -k 6.18.65-rt-openarm`。生效后会出现 `/dev/dri/renderD128`。
-- **用户态驱动**：Ubuntu 自带的 iHD 24.1 在 xe 下初始化失败，所以用自己编译的 GmmLib 22.10.2、libva 2.24.1 和 iHD 26.4.3，装在 `~/opt/intel-media`。构建脚本是 `~/processing/hwcodec/build_media.sh`。系统里原有的 libva 不动，相机节点运行时通过 `LD_LIBRARY_PATH`、`LIBVA_DRIVERS_PATH` 和 `LIBVA_DRIVER_NAME=iHD` 改用这套驱动。
-- **权限**：用户要在 `render` 组里。
-- **检查方法**：
+CPU 一栏以一个核满载为 100%。
 
-  ```bash
-  LD_LIBRARY_PATH=$HOME/opt/intel-media/lib LIBVA_DRIVERS_PATH=$HOME/opt/intel-media/lib/dri LIBVA_DRIVER_NAME=iHD \
-    vainfo --display drm --device /dev/dri/renderD128
-  ```
+### 7.1 内核驱动：xe
 
-  输出里应能看到 `VAProfileH264ConstrainedBaseline : VAEntrypointEncSlice` 和 `VAProfileJPEGBaseline : VAEntrypointVLD`。
+RT 内核用不了 i915（i915 的 Kconfig 里写着 `depends on !PREEMPT_RT`），只能让 xe 驱动强制接管这块核显：
+
+```bash
+echo 'options xe force_probe=46d3' | sudo tee /etc/modprobe.d/xe-openarm.conf
+sudo update-initramfs -u -k 6.18.65-rt-openarm
+# 不想重启，可以直接重新加载 xe：
+sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
+```
+
+装好后应该能看到 `/dev/dri/renderD128`，并且 `lspci -k -s 00:02.0` 显示 `Kernel driver in use: xe`。
+
+### 7.2 用户态驱动：自编 libva + iHD
+
+Ubuntu 24.04 自带的 iHD 24.1 在 xe 下初始化失败。因此另外编译一套用户态驱动，装到 `~/opt/intel-media`，系统里原有的库不动：
+
+| 组件 | 版本 |
+| --- | --- |
+| GmmLib | 22.10.2 |
+| libva | 2.24.1 |
+| iHD（media-driver） | 26.4.3 |
+
+构建脚本是 `~/processing/hwcodec/build_media.sh`，源码在 `~/opt/src/`。在 4 核上编完要 40 分钟左右。脚本的步骤是：
+
+```bash
+sudo apt install autoconf automake libtool libdrm-dev libavcodec-dev libavutil-dev
+P=$HOME/opt/intel-media
+cd ~/opt/src
+git clone --depth 1 --branch intel-gmmlib-22.10.2 https://github.com/intel/gmmlib
+git clone --depth 1 --branch 2.24.1 https://github.com/intel/libva
+git clone --depth 1 --branch intel-media-26.4.3 https://github.com/intel/media-driver
+cmake -S gmmlib -B gmmlib/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$P
+cmake --build gmmlib/build -j3 && cmake --install gmmlib/build
+(cd libva && ./autogen.sh --prefix=$P --libdir=$P/lib --with-drivers-path=$P/lib/dri && make -j3 && make install)
+export PKG_CONFIG_PATH=$P/lib/pkgconfig
+cmake -S media-driver -B media-driver/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$P \
+  -DCMAKE_INSTALL_LIBDIR=lib -DENABLE_NONFREE_KERNELS=ON -DBUILD_CMRTLIB=OFF -DMEDIA_BUILD_FATAL_WARNINGS=OFF
+cmake --build media-driver/build -j3 && cmake --install media-driver/build
+```
+
+必须先装好新版 libva，再编译 media-driver。media-driver 26.x 用到了 libva 2.20 里没有的常量（`VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3`）。
+
+### 7.3 运行时环境与权限
+
+相机节点用的是系统的 libavcodec。要让它加载新编译的 libva 和 iHD，带相机的 dataflow 在 `camera` 节点上设置了三个环境变量：
+
+```yaml
+    env:
+      LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib
+      LIBVA_DRIVER_NAME: iHD
+      LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
+```
+
+dataflow 里写的是绝对路径。换主机或换用户名时，要把这三处路径一起改掉。
+
+运行用户还要在 `render` 组里（第 1 节已经加入）。
+
+检查方法：
+
+```bash
+LD_LIBRARY_PATH=$HOME/opt/intel-media/lib LIBVA_DRIVERS_PATH=$HOME/opt/intel-media/lib/dri LIBVA_DRIVER_NAME=iHD \
+  vainfo --display drm --device /dev/dri/renderD128
+```
+
+输出里应该有 `VAProfileH264ConstrainedBaseline : VAEntrypointEncSlice` 和 `VAProfileJPEGBaseline : VAEntrypointVLD`。
+
+### 7.4 编码参数
+
+带相机的两个 dataflow（`v1/webxr_camera`、`v1/camera_preview`）默认用 `--codec h264`。不加这个参数时，相机节点按 `jpeg` 输出，也就是原样转发 JPEG，由 WebXR 节点在 CPU 上做软件编码。可以拿它来对比，或者在 GPU 不可用时作为后备。
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--codec` | `jpeg`（dataflow 里设为 `h264`） | `jpeg` 或 `h264` |
+| `--bitrate` | `4000000` | H264 码率，单位 bit/s。720p30 下平均约 16.7 kB/帧 |
+| `--gop` | `30` | 每隔多少帧出一个 IDR。丢包后最长要等这么久才能恢复画面 |
+
+H264 的 profile 是 Constrained Baseline 3.1，不用 B 帧，每个 IDR 前都带 SPS/PPS。WebXR 节点在 SDP 里只接受 H264。webxr 节点给相机输入留了 4 个队列位置。原因是 P 帧依赖前面的帧，调度出现短暂停顿时，前面的帧不能被丢掉。
+
+### 7.5 回滚
+
+```bash
+sudo rm /etc/modprobe.d/xe-openarm.conf && sudo update-initramfs -u -k 6.18.65-rt-openarm
+mv ~/opt/intel-media ~/opt/intel-media.disabled
+```
+
+然后把两个带相机的 dataflow 里 `camera` 节点的 `--codec h264` 去掉，再删掉它的 `env:`。
 
 ## 8. TLS 证书与头显
 
