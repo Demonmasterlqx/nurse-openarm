@@ -86,6 +86,8 @@ def test_frame_outputs(node):
     ids = node.ids()
     assert "vr_receive_times" in ids
     assert "pose_reference" in ids
+    assert "pose_world" in ids
+    assert "controller_right" in ids
     assert "pose_right" not in ids
     assert "trigger_right" in ids
     assert "grip_left" in ids
@@ -205,7 +207,7 @@ def test_session_start_resets_state(node, monkeypatch):
     main._on_session_start()
     assert main._state is not old_state
     assert main._state.last_sequence == -1
-    assert main._state.latest_frame is None
+    assert not main._state.targets
     assert node.ids() == ["vr_receive_times", "button_a", "status"]
     main._process_frame({"type": "frame", "sequence": 1, "button_b": True}, main._state)
     assert "button_b" in node.ids()
@@ -286,7 +288,7 @@ def test_pose_timeout_uses_accepted_frame_receive_time(node, monkeypatch, timeou
     main._publish_poses(state)
     assert state.received_at == 1.0
     assert node.ids().count("pose_right") == (1 if timeout else 2)
-    assert (state.latest_frame is None) == bool(timeout)
+    assert (not state.targets) == bool(timeout)
     assert state.smoothers["right"].t_prev == 2.0
 
 
@@ -310,7 +312,7 @@ def test_session_end_clears_cached_targets(node, monkeypatch):
     main._publish_poses(state)
     main._on_session_end()
     main._publish_poses(state)
-    assert state.latest_frame is None
+    assert not state.targets
     assert node.ids().count("pose_right") == 1
 
 
@@ -325,9 +327,13 @@ def _pose(position, rotation):
 
 
 def _adjust(pose, reference):
-    return np.asarray(
-        main._adjust_pose(pose, reference, main.OneEuroPoseSmoother(), 1.0)
+    transform = main.arm_from_xr(
+        main.raw_pose(reference),
+        main._POSE_MODE,
+        main._NECK_PIVOT_OFFSET,
+        main._FRAME_OFFSET_CELL,
     )
+    return main._adjust_pose(main.raw_pose(pose), *transform)
 
 
 def test_neck_mode_keeps_target_fixed_when_head_rotates_about_pivot(monkeypatch):

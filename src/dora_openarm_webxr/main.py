@@ -17,8 +17,8 @@
 This dora-rs node talks WebRTC with a VR device such as Meta Quest 3 or
 PICO 4. Controller poses arrive on an unreliable data channel and head
 camera frames leave on video tracks; :mod:`.webrtc` owns that half.
-Each received frame updates the latest controller targets. Dora ticks
-drive coordinate conversion, One Euro filtering, rate limiting and hand
+Each received frame maps the latest controller targets. Dora ticks
+drive One Euro filtering, rate limiting and hand
 pose output. Trigger, joystick, button and head-reference outputs remain
 driven by received frames, independently of the pose tick.
 
@@ -62,6 +62,8 @@ from fastapi.staticfiles import StaticFiles
 from scipy.spatial.transform import Rotation
 
 from . import calibration, video, webrtc
+from .frames import XR_TO_ROS as _ROBOT_ROTATION
+from .frames import arm_from_xr, build_pose_output, raw_pose
 from .smoothing import OneEuroPoseSmoother
 
 args = None
@@ -76,18 +78,6 @@ _POSE_TIMEOUT = 0.0
 _POSE_MODE = "neck"
 _END_EFFECTOR = "pinch_gripper"
 
-
-# Relative pose to robot workspace mapping.
-# We may need to adjust this.
-_ROBOT_ROTATION_MATRIX: np.ndarray = np.array(
-    [
-        [0.0, 0.0, -1.0],
-        [-1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-    ],
-    dtype=np.float32,
-)
-_ROBOT_ROTATION = Rotation.from_matrix(_ROBOT_ROTATION_MATRIX)
 
 # Relative pose is computed from the viewer position.
 # We need to move it to OpenArm position.
@@ -457,104 +447,17 @@ def _map_trigger_to_gripper(trigger: float, side: str) -> float:
     return float(np.deg2rad(open_deg + trigger * (closed_deg - open_deg)))
 
 
-def _adjust_pose(pose, reference, smoother, smoother_time):
-    """Convert WebXR style pose to our style.
-
-    ``pose`` and ``reference`` (the viewer pose) are in the same
-    world-fixed local reference space. In ``neck`` mode, subtract the estimated
-    neck pivot while keeping local-space axes and controller orientation.
-    In ``relative`` mode, apply the inverse viewer transform to both position
-    and orientation, without neck compensation.
-
-    WebXR style:
-      * right-handed
-      * {
-          x: X, (meter)
-          y: Y, (meter)
-          z: Z, (meter)
-          qx: QX, (quaternion)
-          qy: QY, (quaternion)
-          qz: QZ, (quaternion)
-          qw: QW, (quaternion)
-        }
-
-    Our style:
-      * right-handed
-      * [x, y, z, qw, qx, qy, qz]
-    """
-    reference_rotation = Rotation.from_quat(
-        [reference["qx"], reference["qy"], reference["qz"], reference["qw"]]
+def _adjust_pose(hand, translation, rotation):
+    """Map a native WebXR aim pose to the unsmoothed IK tool pose."""
+    position = translation + rotation.apply(hand[:3])
+    aim = Rotation.from_quat(hand[3:], scalar_first=True)
+    tool = (
+        _CONTROLLER_TO_HAND if _END_EFFECTOR == "parallel_link" else _CONTROLLER_TO_EE
     )
-    reference_position = np.array(
-        [reference["x"], reference["y"], reference["z"]], dtype=np.float32
+    orientation = rotation * aim * tool
+    return np.array(
+        [*position, *orientation.as_quat(scalar_first=True)], dtype=np.float32
     )
-    position = np.array([pose["x"], pose["y"], pose["z"]], dtype=np.float32)
-    rotation = Rotation.from_quat([pose["qx"], pose["qy"], pose["qz"], pose["qw"]])
-
-    if _POSE_MODE == "relative":
-        reference_inverse = reference_rotation.inv()
-        position = reference_inverse.apply(position - reference_position)
-        rotation = reference_inverse * rotation
-    else:
-        pivot = reference_position + reference_rotation.apply(_NECK_PIVOT_OFFSET)
-        position = (position - pivot).astype(np.float32)
-
-    position = _ROBOT_ROTATION.apply(position) + _FRAME_OFFSET_CELL
-    tool = _CONTROLLER_TO_HAND if _END_EFFECTOR == "parallel_link" else _CONTROLLER_TO_EE
-    rotation = _ROBOT_ROTATION * rotation * tool
-    quaternion = rotation.as_quat()
-
-    adjusted_pose = np.array(
-        [
-            position[0],  # x
-            position[1],  # y
-            position[2],  # z
-            quaternion[3],  # qw
-            quaternion[0],  # qx
-            quaternion[1],  # qy
-            quaternion[2],  # qz
-        ],
-        dtype=np.float32,
-    )
-    return pa.array(smoother.smooth(smoother_time, adjusted_pose))
-
-
-_POSE_STRUCT_TYPE = pa.struct({"pose": pa.list_(pa.float32())})
-
-
-def _build_pose_output(pose: np.ndarray) -> pa.Array:
-    """Wrap a pose array as a length-1 StructArray: [{"pose": [...]}]."""
-    return pa.array([{"pose": pose}], type=_POSE_STRUCT_TYPE)
-
-
-def _build_head_pose_output(pose: dict) -> pa.Array:
-    """Wrap the headset pose, in our style: [x, y, z, qw, qx, qy, qz].
-
-    Unrotated, unlike the hands. `_adjust_pose` applies `_ROBOT_ROTATION` and a
-    z+90 fix to put a controller where the arm expects its end effector; both
-    are arm conventions and neither means anything on a head. Consumers map the
-    WebXR frame (x right, y up, -z forward) into their own body frame, so the
-    rig's wiring stays in the consumer's config rather than baked in here.
-
-    Not made relative either: the hand positions are relative to this pose, so
-    subtracting it from itself would leave nothing to read the head from.
-
-    Not smoothed either: the One Euro smoothers are per-hand and stateful, and
-    a neck has its own rate limiting downstream.
-    """
-    head_pose = np.array(
-        [
-            pose["x"],
-            pose["y"],
-            pose["z"],
-            pose["qw"],
-            pose["qx"],
-            pose["qy"],
-            pose["qz"],
-        ],
-        dtype=np.float32,
-    )
-    return _build_pose_output(head_pose)
 
 
 class _ConnectionState:
@@ -579,12 +482,12 @@ class _ConnectionState:
         }
         self.pivot_calibration = _PivotCalibration(enabled=_CALIBRATION_ENABLED)
         self.last_sequence = -1
-        self.latest_frame = None
+        self.targets = {}
         self.received_at = 0.0
 
 
 def _process_frame(response, state):
-    """Cache raw targets and publish receive-driven outputs for one frame.
+    """Map targets and publish receive-driven outputs for one frame.
 
     Frames ride an unordered channel that never retransmits, so one can
     arrive after a newer one has already been published. Publishing it
@@ -598,7 +501,7 @@ def _process_frame(response, state):
             return
         state.last_sequence = sequence
     metadata = {"timestamp": time.time_ns()}
-    state.latest_frame = response
+    state.targets.clear()
     state.received_at = time.perf_counter()
     # An absent button is a released one, so a controller that falls
     # asleep mid-run cannot leave the hands stopped. The client only
@@ -616,12 +519,34 @@ def _process_frame(response, state):
     )
     reference = response.get("pose_reference")
     if reference:
+        head = raw_pose(reference)
+        position, rotation = arm_from_xr(
+            head, _POSE_MODE, _NECK_PIVOT_OFFSET, _FRAME_OFFSET_CELL
+        )
+        # vr_world's local axes already use REP-103.
+        world_rotation = rotation * _ROBOT_ROTATION.inv()
+        node.send_output("pose_reference", build_pose_output(head), metadata)
         node.send_output(
-            "pose_reference",
-            _build_head_pose_output(reference),
+            "pose_world",
+            build_pose_output([*position, *world_rotation.as_quat(scalar_first=True)]),
             metadata,
         )
         state.pivot_calibration.add(reference)
+    for side in ("right", "left"):
+        controller = response.get(f"pose_{side}")
+        if controller:
+            hand = raw_pose(controller)
+            node.send_output(f"controller_{side}", build_pose_output(hand), metadata)
+            trigger = response.get(f"trigger_{side}")
+            if (
+                reference
+                and trigger is not None
+                and not state.pivot_calibration.collecting
+            ):
+                state.targets[side] = (
+                    _adjust_pose(hand, position, rotation),
+                    _map_trigger_to_gripper(trigger, side),
+                )
     for button in _BUTTONS:
         name = f"button_{button}"
         if name in response:
@@ -673,29 +598,20 @@ def _process_frame(response, state):
 
 
 def _publish_poses(state):
-    """Filter the latest raw targets and publish hand poses once per tick."""
+    """Filter the latest mapped targets and publish hand poses once per tick."""
     now = time.perf_counter()
     if _POSE_TIMEOUT > 0.0 and now - state.received_at > _POSE_TIMEOUT:
-        state.latest_frame = None
-    response = state.latest_frame or {}
-    reference = response.get("pose_reference")
+        state.targets.clear()
     metadata = {"timestamp": time.time_ns()}
     for side, smoother in state.smoothers.items():
-        pose = response.get(f"pose_{side}")
-        trigger = response.get(f"trigger_{side}")
-        if (
-            not pose
-            or not reference
-            or trigger is None
-            or state.pivot_calibration.collecting
-        ):
+        if side not in state.targets:
             smoother.suspend(now)
             continue
-        adjusted_pose = _adjust_pose(pose, reference, smoother, now)
-        finger_position = _map_trigger_to_gripper(trigger, side)
+        target, finger_position = state.targets[side]
+        adjusted_pose = smoother.smooth(now, target)
         node.send_output(
             f"pose_{side}",
-            _build_pose_output(np.concatenate([adjusted_pose, [finger_position]])),
+            build_pose_output([*adjusted_pose.tolist(), finger_position]),
             metadata,
         )
 
@@ -714,7 +630,7 @@ def _on_session_start():
 
 def _on_session_end():
     """Invalidate the active session's cached targets."""
-    _state.latest_frame = None
+    _state.targets.clear()
     now = time.perf_counter()
     for smoother in _state.smoothers.values():
         smoother.suspend(now)

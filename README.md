@@ -79,8 +79,8 @@ VR device.
 ## Pose timing
 
 From 0.6.0, hand pose output requires a `tick` input. Each received XR
-frame replaces the raw target cache; each tick converts, filters and
-publishes the latest targets. There is no trajectory interpolation or
+frame maps its controller poses into the IK frame. Each tick filters and
+publishes the latest mapped targets. There is no trajectory interpolation or
 extra worker. The examples use `dora/timer/millis/2` (500 Hz) and matching
 IK `--tick-hz 500` with kinematics >=0.2.2 / openarm-control >=0.4.0.
 
@@ -104,8 +104,8 @@ a new accepted frame. It defaults to 0 (disabled), uses receive time, and
 does not send a robot stop command.
 
 Hand pose metadata timestamps mark tick publication. `vr_receive_times`,
-buttons, triggers, joysticks, head-reference output and calibration samples
-remain receive-driven; video handling is unchanged.
+buttons, triggers, joysticks, headset and raw controller poses, `pose_world`
+and calibration samples follow received frames.
 
 ## WebRTC-only mode
 
@@ -323,7 +323,9 @@ the headset is tracked, even while the controllers are off.
 | `vr_receive_times` | `int64`                    | The timestamp in nanoseconds when a frame is received from the VR device.                                                                                                                                                                                                                                                |
 | `pose_right`       | struct: `pose: float32[8]` | `[x, y, z, qw, qx, qy, qz, gripper]` in the scene's `arm_origin` site frame. Position is in meters; gripper is the active finger position (rad for `pinch_gripper`, m for `parallel_link`).                                                                                                                                                                                 |
 | `pose_left`        | struct: `pose: float32[8]` | The left controller, in the same format as `pose_right`.                                                                                                                                                                                                                                                                 |
-| `pose_reference`   | `float32[7]`               | The pose of the headset, in the WebXR reference space (x right, y up, -z forward). The hand poses are made relative to this pose, so it is unrotated and unsmoothed and left in the WebXR frame for consumers that drive something from head motion such as a neck.                                                      |
+| `pose_reference`   | struct: `pose: float32[7]` | The pose of the headset, in the WebXR reference space (x right, y up, -z forward). The hand poses are made relative to this pose, so it is unrotated and unsmoothed and left in the WebXR frame for consumers that drive something from head motion such as a neck.                                                      |
+| `controller_left`, `controller_right` | struct: `pose: float32[7]` | Raw WebXR aim poses in the same local space and quaternion order as `pose_reference`. |
+| `pose_world` | struct: `pose: float32[7]` | Pose of the local space with forward/left/up axes, relative to `arm_origin`. Includes the configured neck or head-relative mapping. |
 | `trigger_right`    | `float32`                  | The value of the right trigger from `0.0` (released) to `1.0` (fully pressed).                                                                                                                                                                                                                                           |
 | `trigger_left`     | `float32`                  | The value of the left trigger from `0.0` (released) to `1.0` (fully pressed).                                                                                                                                                                                                                                            |
 | `grip_right`       | `float32`                  | The value of the right grip (squeeze) button from `0.0` (released) to `1.0` (fully pressed).                                                                                                                                                                                                                             |
