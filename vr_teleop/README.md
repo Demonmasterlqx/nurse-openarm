@@ -6,10 +6,12 @@ Quest 2 浏览器把头部和手柄位姿送入 WebXR 节点。ROS 2 Jazzy 的 M
 
 ```mermaid
 flowchart LR
-    headset[Quest 2 浏览器] -->|HTTPS 8443 / WebRTC| webxr[WebXR]
+    headset[Quest 2 浏览器] -->|HTTPS 8444 / WebRTC| webxr[WebXR]
     webxr -->|arm_origin 下的手柄目标| ik[mink / MuJoCo IK]
     script[脚本圆周目标] -->|替代 WebXR| ik
     ik -->|每侧七轴 + 夹爪| bridge[dora / rclpy 桥接]
+    webxr -->|头显、手柄、目标| tf[ROS 2 TF 桥接]
+    script -->|目标| tf
     bridge -->|直接 reference| mit[左右 MIT 控制器]
     bridge -->|Float64 reference| fingers[左右独立夹爪控制器]
     mit --> hw[ros2_control · 1 kHz]
@@ -37,8 +39,8 @@ vr_teleop/scripts/setup_venv.sh
 cd /home/minipc/openarm
 source setup.bash
 source vr_teleop/.venv/bin/activate
-export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export OPENBLAS_NUM_THREADS=1
+export ROS_DOMAIN_ID=198 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export OPENBLAS_NUM_THREADS=1 PORT=8444
 ```
 
 第一个终端启动控制链。等待 spawner 退出，`ros2 control list_controllers` 应显示七个 active 控制器。需要 MoveIt 时可换用同包的 `openarm_mit_moveit.launch.py`，同样传 `use_fake_hardware:=true rviz:=false`。
@@ -54,6 +56,14 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 | teleop | 独立 MIT 订阅 `/{side}_mit_controller/reference` | `/{side}_gripper_controller/reference`（`Float64`） |
 
 桥接启动时从 trajectory 接管，同时停用两个手臂 JTC。夹爪持续 active，第一条有效流式参考中止正在执行的夹爪 action。先结束正在执行的轨迹。单独调试模式切换时使用 `ros2 run openarm_mit_bringup openarm_mode teleop` 或 `trajectory`。运行 dataflow 前保持 trajectory 模式。[启动包说明](../src/openarm_mit_bringup/README.md)
+
+遥操作流通过本机 Unix socket 分发位姿。独立的 `vr-tf` 节点从 URDF 推导 `vr_arm_origin` 相对 `openarm_body_link0` 的固定关系。WebXR 流发布 `vr_world`、`vr_head`、两个 `vr_*_controller` 和两个 `vr_*_target`，脚本流发布 `vr_arm_origin` 与两个目标帧。WebXR 每收到手柄位姿就采样对应的 IK 目标。脚本流直接采样目标。动态 TF 最高 90 Hz，时间戳使用 ROS 时钟。
+
+在第三个终端加载同一环境并启动 RViz。`vr_world` 使用前、左、上的轴向。`vr_*_controller` 显示原始瞄准位姿，`vr_*_target` 显示滤波和限速后送入 IK 的目标。运动时两者可有短时偏差。RViz 同时标出 v1 的 `openarm_*_hand` 或 v2 的 `openarm_*_ee_base_link`。
+
+```bash
+rviz2 -d vr_teleop/config/rviz/vr_teleop.rviz
+```
 
 ## Quest 2 操作
 
@@ -74,7 +84,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
    dora run vr_teleop/dataflows/webxr_teleop.yaml
    ```
 
-3. 在 Quest 2 的 Meta Quest Browser 打开 `https://<主机名>.local:8443/`。自签名证书首次访问会提示警告，核对主机名后继续，并允许进入沉浸式会话。如果浏览器将页面判作不安全上下文，须使浏览器信任 `root.crt` 后重新加载。主机可用 `curl -k https://localhost:8443/` 查看页面。
+3. 在 Quest 2 的 Meta Quest Browser 打开 `https://<主机名>.local:8444/`。自签名证书首次访问会提示警告，核对主机名后继续，并允许进入沉浸式会话。如果浏览器将页面判作不安全上下文，须使浏览器信任 `root.crt` 后重新加载。主机可用 `curl -k https://localhost:8444/` 查看页面。
 4. 唤醒两个 Touch 控制器，点击 **Start**。页面向浏览器查询 `isSessionSupported` 后请求配置指定的模式。Meta 的 Quest 2 设备配置列出 `immersive-vr`、`immersive-ar` 和 Touch v3。上游页面识别 `oculus-touch-v3`。本配置使用沉浸式 VR，Quest 2 的黑白透视不参与操作。扳机从释放到按到底对应夹爪从开到闭。按右手 **B** 结束整条 dataflow。[Meta Quest 2 设备配置](https://github.com/meta-quest/immersive-web-emulation-runtime/blob/main/packages/iwer/src/device/configs/headset/meta.ts) · [上游页面](third_party/dora-openarm-webxr/src/dora_openarm_webxr/static/ar.js)
 
 ## 头部相机
@@ -112,7 +122,7 @@ export TLS_KEY_FILE="$PWD/vr_teleop/tls/server.key"
 dora run vr_teleop/dataflows/camera_preview.yaml
 ```
 
-在头显打开 `https://<主机名>.local:8443/` 并按 **Start**。左右眼看到同一画面，面板固定在会话开始时正前方 1.3 m 处，宽 1.5 m。视频走 WebRTC UDP，头显需要通过局域网访问主机。`adb reverse` 只能转发 TCP。按右手 **B** 或在终端按 Ctrl+C 结束预览。
+在头显打开 `https://<主机名>.local:8444/` 并按 **Start**。左右眼看到同一画面，面板固定在会话开始时正前方 1.3 m 处，宽 1.5 m。视频走 WebRTC UDP，头显需要通过局域网访问主机。`adb reverse` 只能转发 TCP。按右手 **B** 或在终端按 Ctrl+C 结束预览。
 
 要同时遥操作 v1 双臂，先结束预览，在同一独立 `ROS_DOMAIN_ID` 中按上文启动 `use_fake_hardware:=true` 的 v1 控制链，再运行带相机的 dataflow。它会自动加载 `view_camera.yaml`，沿用无视频配置的手部映射。
 
