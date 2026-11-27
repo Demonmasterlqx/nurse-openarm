@@ -105,7 +105,7 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 5. **命名空间支持不一致。** 普通 bringup 使用 `arm_prefix` 设置节点命名空间，默认 YAML 用 `/**/` 匹配；它不会改 URDF 的左右关节名或 TF frame ID。MoveIt demo 虽声明 `arm_prefix`，节点和 spawner 仍使用根命名空间。
 6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 MoveIt 入口默认读取 `config/openarm_v1.0/`，传入 `arm_type:=v2.0` 可加载 v2 配置。
 
-上述为源码审阅结论，安装工作没有自动改动这些控制行为。实测结果与环境使用方式见同目录 `ROS2_SETUP.zh-CN.md`。
+上述为源码审阅结论，安装工作没有自动改动这些控制行为。安装与启动见同目录的 [SETUP.zh-CN.md](SETUP.zh-CN.md) 和 [OPERATION.zh-CN.md](OPERATION.zh-CN.md)。
 
 ## 带前馈的 MIT 控制链路
 
@@ -124,7 +124,7 @@ ros2 control list_controllers --chained-interfaces
 
 `openarm_mit_bringup/openarm_mit_moveit.launch.py` 在同一条控制链上启动 `move_group`，默认开启 RViz。v1、v2 各自的双臂 preset 生成一份 URDF，规划与控制共用该模型。MoveIt 复用上游对应版本的 SRDF、运动学和限位，以 OMPL 规划。左右臂轨迹经 JTC 插值后进入 MIT。MoveIt 将夹爪轨迹的终点通过 `/{left,right}_gripper_controller/gripper_cmd` 交给 `GripperCommand` action。到位或持续堵转均成功，结果字段区分两种情况。完整参数和验证命令见[双臂启动包说明](../src/openarm_mit_bringup/README.md)。
 
-## Quest 2 双臂遥操作
+## VR 双臂遥操作
 
 `vr_teleop/` 中的 dora dataflow 通过 WebRTC 接收手柄目标，在 MJCF 的 `arm_origin` 坐标系用 mink 求解带速度限制的双臂 IK。桥接从 `/joint_states` 读回两臂的实测关节和夹爪开度，先同步 IK，再开放手柄或脚本的 500 Hz 目标 tick。它向两个 MIT 的 `~/reference` 发布逐关节限幅的位置与速度，向 `/{side}_gripper_controller/reference` 发布按当前 URDF 行程换算的 `Float64`。ROS 控制循环保持 1 kHz。
 

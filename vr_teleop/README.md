@@ -1,61 +1,72 @@
 <!-- Copyright 2026 linge. SPDX-License-Identifier: Apache-2.0 -->
 
-# Quest 2 双臂遥操作
+# VR 双臂遥操作
 
-Quest 2 浏览器把头部和手柄位姿送入 WebXR 节点。ROS 2 Jazzy 的 MIT 控制器接收七轴位置、速度参考，夹爪接收各自的主动关节位置。
+Meta Quest 的浏览器把头部和两个手柄的位姿通过 WebXR 发给主机。dora 数据流把它们换算成两臂的目标，求解 IK，然后由桥接发给 ROS 2 Jazzy 的 MIT 控制器和夹爪控制器。可以选择让头部相机的画面经 WebRTC 回传到头显里显示。
 
-```mermaid
-flowchart LR
-    headset[Quest 2 浏览器] -->|HTTPS 8443 / WebRTC| webxr[WebXR]
-    camera[Orbbec 头部相机] -->|JPEG| webxr
-    webxr -->|arm_origin 下的手柄目标| ik[mink / MuJoCo IK]
-    script[脚本圆周目标] -->|替代 WebXR| ik
-    ik -->|每侧七轴 + 夹爪| bridge[dora / rclpy 桥接]
-    bridge -->|直接 reference| mit[左右 MIT 控制器]
-    bridge -->|Float64 reference| fingers[左右独立夹爪控制器]
-    mit --> hw[ros2_control · 1 kHz]
-    fingers --> hw
-    hw -->|/joint_states| bridge
-    bridge -->|接管时一次实测 qpos · 先右后左| ik
+```
+Quest 浏览器 ◀─HTTPS 8443 / WebRTC─▶ webxr ──pose_left/right──▶ ik ──position_left/right──▶ ros2-bridge ──▶ ROS 2
+   ▲ 视频轨                           ▲   (arm_origin 坐标系)    (mink/MuJoCo)  ▲                  │ 1 kHz MIT / 夹爪
+   └────────────────── camera (C++) ──┘ H264                                   └── 实测关节种子 ───┘ /joint_states
+                        scripted ──（替代 webxr，无头显时用）──▶ ik
 ```
 
-## 构建
+dataflow 的 YAML 决定节点之间怎么连接。每个节点的 `path:` 对应一个可执行文件，见下表。
 
-从仓库根目录运行。先按[工作区构建说明](../README.md#构建)编译 ROS 2 Jazzy 包，再用 `uv` 和系统 Python 3.12 安装遥操作节点。
+| 节点 | 可执行文件 | 代码位置 |
+| --- | --- | --- |
+| `webxr` | `dora-openarm-webxr` | 子模块 `third_party/dora-openarm-webxr/`，以 editable 方式安装 |
+| `ik` | `dora-openarm-ik` | PyPI 包 `dora-openarm-kinematics`，在 `.venv` 的 site-packages 里 |
+| `ros2-bridge` | `openarm-ros2-bridge` | `nodes/vr_teleop/ros2_bridge.py` |
+| `scripted` | `openarm-scripted-target` | `nodes/vr_teleop/scripted_target.py` |
+| `vr-tf` | `openarm-ros2-tf` | `nodes/vr_teleop/ros2_bridge.py` 中的 `TfBridge`，把 VR 坐标系发布到 TF |
+| `camera` | `nodes/head_camera/build/openarm-orbbec-camera` | `nodes/head_camera/`（C++） |
 
-```bash
-git submodule update --init vr_teleop/third_party/dora-openarm-webxr
-vr_teleop/scripts/setup_venv.sh
+## 目录
+
+```
+vr_teleop/
+├── nodes/vr_teleop/      Python 包：bridge、夹爪换算与限幅、脚本目标
+├── nodes/head_camera/    C++ 相机节点（Orbbec SDK + dora C++ API）
+├── dataflows/v1/ v2/     dora 数据流：webxr、webxr_camera、camera_preview（仅 v1）、scripted
+├── config/views/         头显视角：none（无视频）、camera（单路画面，面板固定在房间里）
+├── config/rviz/          RViz 配置：机器人模型 + vr_* 坐标系
+├── config/tls/           生成的证书（gitignore）
+├── models/               IK 用的 v1 双臂 MJCF（由 scripts/build_v1_mjcf.py 从 URDF 生成）
+├── scripts/              setup_venv.sh、prepare_tls.sh、run.sh、build_v1_mjcf.py
+├── tests/                pytest：映射、桥接、模型一致性、dataflow 参数一致性
+└── third_party/dora-openarm-webxr/
 ```
 
-使用头显时运行 `vr_teleop/scripts/prepare_tls.sh`，在头显上信任生成的 `vr_teleop/config/tls/root.crt`。带相机运行时还需[编译头部相机节点](docs/head_camera.md)。
+## 安装与启动
 
-## 启动
+- 安装：见 [SETUP 第 5、6、8 节](../docs/SETUP.zh-CN.md#5-vr-遥操作的-python-环境)，包括 uv 虚拟环境、相机节点和证书。
+- 启动：见 [OPERATION 第 2 节](../docs/OPERATION.zh-CN.md#2-vr-遥操作)。
 
-每个终端在仓库根目录选择同一个 ROS 域。以下用 197 运行假硬件。
-
-```bash
-export ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-```
-
-第一个终端启动 v1 双臂，等待 spawner 退出且七个控制器均为 active。接管前先结束正在执行的轨迹，保持默认 trajectory 模式。
+最常用的是真机加头显，步骤如下。
 
 ```bash
+# 终端 1：真机控制链
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
-  arm_type:=v1.0 use_fake_hardware:=true rviz:=false
+export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
 ```
 
-第二个终端按用途运行一条命令。`run.sh` 加载 ROS 和 venv，并将证书路径传给 WebXR。
+```bash
+# 终端 2：7 个控制器都 active 之后再启动
+adb reverse tcp:8443 tcp:8443
+ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.sh v1 webxr
+```
 
-| 用途 | 命令 |
-| --- | --- |
-| Quest 2 遥操作 | `vr_teleop/scripts/run.sh v1 webxr` |
-| 遥操作并显示头部相机 | `vr_teleop/scripts/run.sh v1 webxr_camera` |
-| 无头显，脚本画圆 28 秒 | `vr_teleop/scripts/run.sh v1 scripted --stop-after 28s` |
+然后在头显里：
 
-头显和主机接入同一局域网。在 Meta Quest Browser 打开 `https://<主机名>.local:8443/`，唤醒两个手柄，点击 **Start** 进入沉浸式 VR。扳机从释放到按到底对应夹爪从开到闭。按右手 **B** 或在终端按 Ctrl+C 结束，桥接会将控制权交还给轨迹控制器。
+1. 打开 `https://localhost:8443/`，点击 **Start**。
+2. 扳机控制夹爪开合。
+3. 按右手 **B** 键结束遥操作，系统会自动交还给轨迹控制器。
 
-使用 v2 时，启动参数改为 `arm_type:=v2.0`，然后运行 `vr_teleop/scripts/run.sh v2 webxr` 或 `vr_teleop/scripts/run.sh v2 scripted`。
+## 细节文档
 
-[坐标、夹爪与接管约定](docs/conventions.md) · [相机预览与 JPEG 往返](docs/head_camera.md) · [假硬件验收与性能测试](docs/validation.md)
+- [坐标、夹爪与接管约定](docs/conventions.md)
+- [头部相机：构建、序列号、预览、往返测试](docs/head_camera.md)，GPU 硬件编码见 [SETUP 第 7 节](../docs/SETUP.zh-CN.md#7-gpu-硬件编解码可选)
+- [在 RViz 中查看 VR 坐标系](../docs/OPERATION.zh-CN.md#4-在-rviz-中查看-vr-坐标系)
+- [假硬件验收与性能测试](docs/validation.md)

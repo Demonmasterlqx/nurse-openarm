@@ -15,7 +15,7 @@ python -m pytest -q vr_teleop/tests
 
 ## 脚本画圆
 
-在另一终端按[启动步骤](../README.md#启动)运行假硬件。等待控制器全部就绪，在验收终端运行以下命令。检查程序会确认两臂的硬件插件、调用 `scripts/run.sh` 运行 28 秒，并在流程退出后检查控制器状态。
+在另一终端按[启动步骤](../../docs/OPERATION.zh-CN.md#1-控制链)运行假硬件。等待控制器全部就绪，在验收终端运行以下命令。检查程序会确认两臂的硬件插件、调用 `scripts/run.sh` 运行 28 秒，并在流程退出后检查控制器状态。
 
 ```bash
 mkdir -p processing/webxr_teleop
