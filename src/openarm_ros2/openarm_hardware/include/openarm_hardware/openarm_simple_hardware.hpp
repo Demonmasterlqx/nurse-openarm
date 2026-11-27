@@ -111,10 +111,6 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   std::vector<double> kp_ = {70.0, 70.0, 70.0, 60.0, 10.0, 10.0, 10.0};
   std::vector<double> kd_ = {2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5};
 
-  const double GRIPPER_JOINT_0_POSITION = 0.044;
-  const double GRIPPER_JOINT_1_POSITION = 0.0;
-  const double GRIPPER_MOTOR_0_RADIANS = 0.0;
-  const double GRIPPER_MOTOR_1_RADIANS = -1.0472;
   const double GRIPPER_KP = 5.0;
   const double GRIPPER_KD = 0.1;
 
@@ -124,7 +120,7 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   // Configuration
   std::string can_interface_;
   std::string arm_prefix_;
-  std::string ee_type_;
+  double gripper_motor_per_joint_;
   bool hand_;
   bool can_fd_;
   std::chrono::milliseconds feedback_timeout_{20};
@@ -173,10 +169,6 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   void reenable_disabled_motors(std::chrono::steady_clock::time_point now);
   bool parse_config(const hardware_interface::HardwareInfo& info);
   void generate_joint_names();
-
-  // Gripper mapping functions
-  double joint_to_motor_radians(double joint_value);
-  double motor_radians_to_joint(double motor_radians);
 };
 
 }  // namespace openarm_hardware

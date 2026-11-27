@@ -12,6 +12,20 @@
 
 namespace openarm_hardware {
 
+// Parallel-link position is in metres. The pinch gripper uses radians directly.
+inline constexpr double PARALLEL_MOTOR_RAD_PER_M = -1.0472 / 0.044;
+
+struct GripperJointState {
+  double position, velocity, effort;
+};
+
+inline GripperJointState gripper_joint_state(const openarm::damiao_motor::Motor& motor,
+                                            double motor_per_joint) {
+  // Conjugate effort preserves power: joint effort * joint speed = motor torque * motor speed.
+  return {motor.get_position() / motor_per_joint, motor.get_velocity() / motor_per_joint,
+          motor.get_torque() * motor_per_joint};
+}
+
 // A motor answers an enable frame only in its next reply, so each motor gets
 // at most one enable frame per interval.
 inline constexpr std::chrono::milliseconds REENABLE_INTERVAL{100};

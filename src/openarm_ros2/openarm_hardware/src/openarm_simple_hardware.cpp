@@ -102,8 +102,8 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
   }
   // Parse ee_type (default: parallel_link for v10)
   it = info.hardware_parameters.find("ee_type");
-  ee_type_ =
-      (it != info.hardware_parameters.end()) ? it->second : "parallel_link";
+  gripper_motor_per_joint_ = (it != info.hardware_parameters.end() && it->second == "pinch_gripper")
+                                 ? 1.0 : PARALLEL_MOTOR_RAD_PER_M;
   if (hand_) {
     it = info.hardware_parameters.find("kp_hand");
     if (it != info.hardware_parameters.end()) {
@@ -379,14 +379,10 @@ hardware_interface::return_type OpenArmHW::read(
   if (hand_ && joint_names_.size() > ARM_DOF) {
     const auto& gripper_motors = openarm_->get_gripper().get_motors();
     if (!gripper_motors.empty()) {
-      // TODO the mappings are approximates
-      // Convert motor position (radians) to joint value (0-0.044m)
-      double motor_pos = gripper_motors[0].get_position();
-      pos_states_[ARM_DOF] = motor_radians_to_joint(motor_pos);
-
-      // Unimplemented: Velocity and torque mapping
-      vel_states_[ARM_DOF] = 0;  // gripper_motors[0].get_velocity();
-      tau_states_[ARM_DOF] = 0;  // gripper_motors[0].get_torque();
+      const auto state = gripper_joint_state(gripper_motors[0], gripper_motor_per_joint_);
+      pos_states_[ARM_DOF] = state.position;
+      vel_states_[ARM_DOF] = state.velocity;
+      tau_states_[ARM_DOF] = state.effort;
     }
   }
 
@@ -404,10 +400,10 @@ hardware_interface::return_type OpenArmHW::write(
   openarm_->get_arm().mit_control_all(arm_params);
   // Control gripper if enabled
   if (hand_ && joint_names_.size() > ARM_DOF) {
-    // TODO the true mappings are unimplemented.
-    double motor_command = joint_to_motor_radians(pos_commands_[ARM_DOF]);
+    const double motor_command = pos_commands_[ARM_DOF] * gripper_motor_per_joint_;
+    const double motor_torque = tau_commands_[ARM_DOF] / gripper_motor_per_joint_;
     openarm_->get_gripper().mit_control_all(
-        {{kp_commands_[ARM_DOF], kd_commands_[ARM_DOF], motor_command, 0.0, 0.0}});
+        {{kp_commands_[ARM_DOF], kd_commands_[ARM_DOF], motor_command, 0.0, motor_torque}});
   }
   if (!first_write_) first_write_ = std::chrono::steady_clock::now();
   // Collect early replies now. The next read drains the rest before update.
@@ -435,7 +431,7 @@ void OpenArmHW::return_to_zero() {
     openarm_->get_arm().mit_control_all(arm_params);
 
     if (hand_) {
-      const double target = gripper_start + t * (joint_to_motor_radians(0.0) - gripper_start);
+      const double target = (1.0 - t) * gripper_start;
       openarm_->get_gripper().mit_control_all(
           {{GRIPPER_KP, GRIPPER_KD, target, 0.0, 0.0}});
     }
@@ -465,40 +461,6 @@ void OpenArmHW::return_to_zero() {
 //   }
 //   std::this_thread::sleep_for(std::chrono::microseconds(1000));
 //   openarm_->recv_all();
-// }
-
-double OpenArmHW::joint_to_motor_radians(double joint_value) {
-  if (ee_type_ == "pinch_gripper") {
-    // revolute: joint 0-1.5708 rad -> motor 0-1.5708
-    return joint_value;
-  } else {
-    // parallel_link (prismatic): 0-0.044m -> 0 to -1.0472 rad
-    return (joint_value / GRIPPER_JOINT_0_POSITION) * GRIPPER_MOTOR_1_RADIANS;
-  }
-}
-
-double OpenArmHW::motor_radians_to_joint(double motor_radians) {
-  if (ee_type_ == "pinch_gripper") {
-    // revolute:
-    return motor_radians;
-  } else {
-    // parallel_link (prismatic)
-    return GRIPPER_JOINT_0_POSITION * (motor_radians / GRIPPER_MOTOR_1_RADIANS);
-  }
-}
-
-// // Gripper mapping helper functions
-// double OpenArmHW::joint_to_motor_radians(double joint_value) {
-//   // Joint 0=closed -> motor 0 rad, Joint 0.044=open -> motor -1.0472 rad
-//   return (joint_value / GRIPPER_JOINT_0_POSITION) *
-//          GRIPPER_MOTOR_1_RADIANS;  // Scale from 0-0.044 to 0 to -1.0472
-// }
-
-// double OpenArmHW::motor_radians_to_joint(double motor_radians) {
-//   // Motor 0 rad=closed -> joint 0, Motor -1.0472 rad=open -> joint 0.044
-//   return GRIPPER_JOINT_0_POSITION *
-//          (motor_radians /
-//           GRIPPER_MOTOR_1_RADIANS);  // Scale from 0 to -1.0472 to 0-0.044
 // }
 
 }  // namespace openarm_hardware

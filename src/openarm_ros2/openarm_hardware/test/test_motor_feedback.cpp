@@ -31,6 +31,22 @@ TEST(MotorFeedback, IdleAfterHomingDoesNotConsumeTheFirstReplyWindow) {
 
 namespace openarm_hardware {
 
+TEST(MotorFeedback, ConvertsGripperFeedbackInBothJointCoordinates) {
+  struct SampleMotor : openarm::damiao_motor::Motor {
+    using Motor::Motor;
+    using Motor::update_state;
+  } motor(openarm::damiao_motor::MotorType::DM4310, 8, 24);
+  motor.update_state(-0.5236, -2.38, -0.5, 25, 26);
+  const auto finger = gripper_joint_state(motor, PARALLEL_MOTOR_RAD_PER_M);
+  EXPECT_DOUBLE_EQ(finger.position, 0.022);
+  EXPECT_DOUBLE_EQ(finger.velocity, 0.1);
+  EXPECT_DOUBLE_EQ(finger.effort, 11.9);
+  const auto pinch = gripper_joint_state(motor, 1.0);
+  EXPECT_DOUBLE_EQ(pinch.position, -0.5236);
+  EXPECT_DOUBLE_EQ(pinch.velocity, -2.38);
+  EXPECT_DOUBLE_EQ(pinch.effort, -0.5);
+}
+
 constexpr std::uint8_t DISABLED = 0x0;
 constexpr std::uint8_t ENABLED = 0x1;
 constexpr std::uint8_t OVERCURRENT = 0xA;
