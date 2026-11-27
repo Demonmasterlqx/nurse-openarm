@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
+openarm-ros2-tf = "vr_teleop.ros2_bridge:tf_main"
 openarm-ros2-bridge = "vr_teleop.ros2_bridge:main"
 openarm-scripted-target = "vr_teleop.scripted_target:main"
 

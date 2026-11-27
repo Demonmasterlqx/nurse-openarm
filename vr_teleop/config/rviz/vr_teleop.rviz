@@ -1,0 +1,37 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Global Options:
+    Background Color: 82; 85; 90
+    Fixed Frame: openarm_body_link0
+  Displays:
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+        Depth: 1
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: true
+      Filter (whitelist): '^(vr_.*|openarm_(left|right)_(hand|ee_base_link))$'
+      Show Names: true
+      Show Axes: true
+      Show Arrows: false
+      Marker Scale: 0.45
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 1.85
+      Pitch: 0.28
+      Yaw: 0.42
+      Focal Point: {X: 0, Y: 0, Z: 0.44}
+Window Geometry:
+  Width: 1100
+  Height: 720
