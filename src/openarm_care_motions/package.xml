@@ -11,7 +11,6 @@
   <depend>libfcl-dev</depend>
   <exec_depend>action_msgs</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
-  <exec_depend>controller_manager_msgs</exec_depend>
   <exec_depend>control_msgs</exec_depend>
   <exec_depend>openarm_description</exec_depend>
   <exec_depend>openarm_bimanual_moveit_config</exec_depend>

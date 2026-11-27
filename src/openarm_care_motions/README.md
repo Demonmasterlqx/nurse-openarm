@@ -1,6 +1,6 @@
 # OpenArm v1 双臂关怀动作
 
-`care_motion_player` 从 `/joint_states` 接入 `rest`，再同步播放 `hug`、`handover`、`salute` 或 `wave`。播放器要求 `v1/default_bimanual`、两个 active `mock_components/GenericSystem` 和 trajectory 模式。拥抱和递物使用 `near_person` 限值，敬礼和挥手使用 `gesture` 限值。
+`care_motion_player` 从 `/joint_states` 接入 `rest`，再同步播放 `hug`、`handover`、`salute` 或 `wave`。播放器核对 `/robot_description` 的关节树是否与 `v1/default_bimanual` 一致，播放需要左右两侧的关节轨迹控制器（JTC）和夹爪 action server 均可用。拥抱和递物使用 `near_person` 限值，敬礼和挥手使用 `gesture` 限值。
 
 标称时长从到达 `rest` 起算，拥抱 20.0 s、递物 21.8 s、敬礼 8.8 s、挥手 12.56 s。
 

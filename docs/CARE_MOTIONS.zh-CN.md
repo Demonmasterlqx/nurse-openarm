@@ -126,7 +126,7 @@ ros2 run openarm_care_motions care_motion_player wave --amplitude 0.16 --cycles 
 /usr/bin/python3 src/openarm_care_motions/scripts/preview.py processing/care_motions/preview
 ```
 
-播放器核对当前 v1 关节树、两侧假硬件和 trajectory 模式，读取 `/joint_states`。两臂向 `/{left,right}_joint_trajectory_controller/follow_joint_trajectory` 发送含位置、速度、加速度的关键帧，用同一未来时间戳起步。两爪通过 `/{left,right}_gripper_controller/gripper_cmd` 在变动段按 10 Hz 发出样条目标。播放器等待两臂结果，单侧失败会取消仍在执行的臂并返回非零。预览中虚线表示全部 TCP 路径，灰色为躯干网格投影；GIF 以标称速度、10 帧/s 回放，画面标注动作时间。冒烟脚本订阅 `/joint_states`，按左右 JTC 共用的起始时间戳对照实发样条，输出逐轴峰值误差。
+播放器核对 `/robot_description` 的关节树是否与 `v1/default_bimanual` 一致，等待左右两侧的 JTC 和夹爪 action server 就绪，再读取 `/joint_states`。两臂向 `/{left,right}_joint_trajectory_controller/follow_joint_trajectory` 发送含位置、速度、加速度的关键帧，用同一未来时间戳起步。两爪通过 `/{left,right}_gripper_controller/gripper_cmd` 在变动段按 10 Hz 发出样条目标。播放器等待两臂结果，单侧失败会取消仍在执行的臂并返回非零。预览中虚线表示全部 TCP 路径，灰色为躯干网格投影；GIF 以标称速度、10 帧/s 回放，画面标注动作时间。冒烟脚本订阅 `/joint_states`，按左右 JTC 共用的起始时间戳对照实发样条，输出逐轴峰值误差。
 
 ## 后续接入与上机前检查
 

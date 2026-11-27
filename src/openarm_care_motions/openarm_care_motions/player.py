@@ -1,4 +1,4 @@
-"""Play one checked v1 gesture on the fake bimanual trajectory chain."""
+"""Play one checked v1 gesture on the bimanual trajectory controllers."""
 
 import argparse
 import time
@@ -6,7 +6,6 @@ from xml.etree import ElementTree as ET
 
 from action_msgs.msg import GoalStatus
 from control_msgs.action import FollowJointTrajectory, GripperCommand
-from controller_manager_msgs.srv import ListControllers, ListHardwareComponents
 import numpy as np
 import rclpy
 from rclpy.action import ActionClient
@@ -27,35 +26,11 @@ from .trajectory import ACTION_PROFILES, FINGERS, JOINTS, SIDES, generate
 def wait(node, future, timeout=5.0):
     rclpy.spin_until_future_complete(node, future, timeout_sec=timeout)
     if not future.done():
-        raise TimeoutError("action or service did not respond")
+        raise TimeoutError("action did not respond")
     return future.result()
 
 
-def listing(node, service, name):
-    client = node.create_client(service, "/controller_manager/" + name)
-    if not client.wait_for_service(timeout_sec=5.0):
-        raise RuntimeError(f"controller manager service unavailable: {name}")
-    return wait(node, client.call_async(service.Request()))
-
-
-PLUGINS = {"mock": "mock_components/GenericSystem", "real": "openarm_hardware/OpenArmHW"}
-
-
-def require_trajectory(node, model, hardware_kind):
-    plugin = PLUGINS[hardware_kind]
-    hardware = listing(node, ListHardwareComponents, "list_hardware_components").component
-    if len(hardware) != 2 or any(
-        h.plugin_name != plugin or h.state.label != "active" for h in hardware
-    ):
-        raise RuntimeError(f"both hardware components must be active {plugin}")
-    controllers = listing(node, ListControllers, "list_controllers").controller
-    active = {c.name for c in controllers if c.state == "active"}
-    if not all(
-        f"{s}_{suffix}" in active
-        for s in SIDES
-        for suffix in ("joint_trajectory_controller", "gripper_controller", "mit_controller")
-    ):
-        raise RuntimeError("both arms must be in trajectory mode")
+def require_kinematics(node, model):
     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     ok, msg = wait_for_message(
         String, node, "/robot_description", qos_profile=qos, time_to_wait=5.0
@@ -118,9 +93,9 @@ def positions(msg):
     return np.array([fields[n] for n in JOINTS + FINGERS])
 
 
-def play(node, name, speed, hardware_kind, options):
+def play(node, name, speed, options):
     model = Model()
-    require_trajectory(node, model, hardware_kind)
+    require_kinematics(node, model)
     frames = load(name, model, **options)
     checker = SafetyCheck(model)
     arms = [
@@ -201,12 +176,6 @@ def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("motion", choices=NAMES)
     parser.add_argument("--speed-scale", type=float, default=1.0)
-    parser.add_argument(
-        "--hardware",
-        choices=PLUGINS,
-        default="mock",
-        help="real plays on both active OpenArmHW arms; keep the workspace clear",
-    )
     parser.add_argument("--side", choices=SIDES, default="right")
     parser.add_argument("--reach", type=float, default=REACH, help="handover TCP x in world metres")
     parser.add_argument(
@@ -228,7 +197,7 @@ def main():
     rclpy.init()
     node = rclpy.create_node("care_motion_player")
     try:
-        play(node, name, args.pop("speed_scale"), args.pop("hardware"), args)
+        play(node, name, args.pop("speed_scale"), args)
         print(f"{name} succeeded")
     except (ValueError, RuntimeError, TimeoutError) as exc:
         raise SystemExit(f"{name} failed: {exc}") from None
