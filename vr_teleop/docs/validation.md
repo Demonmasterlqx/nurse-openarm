@@ -2,10 +2,9 @@
 
 # 假硬件验收与性能测试
 
-从仓库根目录运行。选一个空闲的私有 ROS 域，所有验收终端使用相同的环境。
+从仓库根目录运行。
 
 ```bash
-export ROS_DOMAIN_ID=87 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST OPENBLAS_NUM_THREADS=1
 export PYTHONDONTWRITEBYTECODE=1
 source setup.bash
 colcon build --base-paths src --packages-select openarm_control_msgs openarm_vr_ik openarm_mit_bringup --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
@@ -18,13 +17,16 @@ pytest 检查接管与退出、首帧限幅、夹爪换算、WebXR 转发、TF �
 
 ## 脚本画圆
 
-终端 1 启动假硬件。终端 2 使用上述环境运行检查程序，它会验证两侧都是 `mock_components/GenericSystem` 后启动 `run_ik.sh v1 scripted:=true`。脚本提供双手目标，无需头显或 dora。
+终端 1 启动假硬件和常驻 IK。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，再执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
 
 ```bash
 # 终端 1
+source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
 # 终端 2
+source setup.bash
+source vr_teleop/.venv/bin/activate
 mkdir -p processing/vr_ik_ros2
 python vr_teleop/tests/check_scripted.py processing/vr_ik_ros2/ik-v1.log --arm-type v1.0
 ```
@@ -35,7 +37,7 @@ python vr_teleop/tests/check_scripted.py processing/vr_ik_ros2/ik-v1.log --arm-t
 
 ## 头显跟踪与性能
 
-按 bringup → `run_ik.sh` → `run.sh` 顺序启动。仅启动前两项时，IK 保持空闲。比较 `v1 webxr` 与 `v1 webxr_camera` 时，使用相同假硬件和手柄运动。双臂开始跟踪后预热 2 s，分别采样 60 s，记录轨迹发布频率、同期 `ros2_control_node` 的 `Overrun detected!` 条数和 WebRTC 解码帧数。500 Hz 是定时器频率，实际输出取决于求解与调度耗时。
+先启动 bringup，常驻 IK 此时空闲。再用 `run.sh` 启动头显输入。比较 `v1 webxr` 与 `v1 webxr_camera` 时，使用相同假硬件和手柄运动。双臂开始跟踪后预热 2 s，分别采样 60 s，记录轨迹发布频率、同期 `ros2_control_node` 的 `Overrun detected!` 条数和 WebRTC 解码帧数。500 Hz 是定时器频率，实际输出取决于求解与调度耗时。
 
 ```bash
 ros2 topic hz /left_joint_trajectory_controller/joint_trajectory

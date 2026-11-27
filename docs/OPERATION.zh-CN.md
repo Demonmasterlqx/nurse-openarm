@@ -4,25 +4,12 @@
 
 所有命令都在仓库根目录 `/home/minipc/openarm` 下执行。安装步骤见 [SETUP.zh-CN.md](SETUP.zh-CN.md)。
 
-## ROS 域约定
-
-主机上会同时跑好几套 ROS 图，各自用自己的 `ROS_DOMAIN_ID` 隔开。每个终端都还要设置 `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`，把发现范围限制在本机。
-
-| 域 | 用途 |
-| --- | --- |
-| **192** | 真机 |
-| 197 / 198 / 199 | 假硬件测试和自动化验收 |
-| 240 | 护理动作（care_motions） |
-
-**同一套系统的所有终端必须用同一个域。** bringup、`run_ik.sh`、`run.sh` 和 ROS 命令行均沿用当前终端的 `ROS_DOMAIN_ID`。IK 需要在该域收到 `/robot_description`、完整的 `/joint_states` 和双手目标才能接管。
-
 ## 1. 控制链
 
 ### 假硬件
 
 ```bash
 source setup.bash
-export ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 ```
 
@@ -38,7 +25,6 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 
 ```bash
 source setup.bash
-export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
 ```
 
@@ -53,6 +39,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 | `left_can_interface` / `right_can_interface` | `can_left` / `can_right` | 一般不用改 |
 | `control_mode` | `impedance` | 设为 `gravity` 时，启动后直接进入拖动示教 |
 | `feedback_timeout_action` | `warn` | 某个关节超过 `feedback_timeout_ms`（默认 20 ms）没有反馈时：`warn` 只告警，继续用旧反馈控制；`stop` 停用这一侧整臂，电机失能后手臂会变软 |
+| `vr_ik` | `true` | 随控制链启动对应臂型的 IK |
 | `rviz` | `false` | 设为 `true` 时打开 RViz |
 
 ### 加 MoveIt
@@ -77,16 +64,10 @@ VR 和 MoveIt 都使用默认的 trajectory 模式，JTC 全程 active。拖动�
 
 ## 2. VR 遥操作
 
-先按第 1 节在终端 1 启动控制链，等 7 个控制器都 active。接管之前，先结束正在执行的轨迹，让系统保持在默认的 trajectory 模式。
-
-在终端 2 启动常驻 IK，然后在终端 3 启动头显 dataflow。下例使用前述真机域，假硬件使用对应的私有域。
+在终端 1 按第 1 节启动控制链。两个入口默认都启动对应臂型的 `openarm_vr_ik`。等 7 个控制器都 active，结束正在执行的轨迹，保持默认的 trajectory 模式。在终端 2 启动头显 dataflow。
 
 ```bash
-# 终端 2
-ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run_ik.sh v1
-
-# 终端 3
-ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.sh v1 webxr
+vr_teleop/scripts/run.sh v1 webxr
 ```
 
 | dataflow | 用途 |
@@ -96,7 +77,7 @@ ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 | `v1 camera_preview` | 只有相机和 WebXR，不接机械臂，用来单独检查画面 |
 | `v2 webxr` | v2 臂，此时控制链要用 `arm_type:=v2.0` |
 
-`run.sh` 后面的参数传给 `dora run`。假硬件上用 `run_ik.sh v1 scripted:=true` 可直接验证画圆，见[验收步骤](../vr_teleop/docs/validation.md)。
+`run.sh` 后面的参数传给 `dora run`。假硬件上可在终端 2 加载 `setup.bash`，执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true` 画圆，见[验收步骤](../vr_teleop/docs/validation.md)。
 
 ### 头显操作
 
@@ -122,7 +103,7 @@ ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run.
 
 ### 停止与恢复
 
-按右手 **B** 会发送 `quit`。关闭 dataflow 后，常驻 IK 也会在两侧目标均超过 0.1 s 未更新时退出跟踪。两条路径都向每侧 JTC 发送一次零速度终点，随后停止发指令。MoveIt 可继续执行轨迹，全程保持 JTC → MIT 链式控制。
+按右手 **B** 会发送 `quit`。关闭 dataflow 后，常驻 IK 也会在两侧目标均超过 0.1 s 未更新时退出跟踪。两条路径都向每侧 JTC 发送一次零速度终点，随后停止发指令。此时可继续执行 MoveIt 轨迹，或用 `openarm_mode` 切换模式。关闭系统时先结束 dataflow，再关闭 bringup。
 
 ## 3. 头部相机预览
 
@@ -158,7 +139,6 @@ curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n
 
 ```bash
 source setup.bash
-export ROS_DOMAIN_ID=192 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST   # 与控制链一致
 rviz2 -d vr_teleop/config/rviz/vr_teleop.rviz
 ```
 

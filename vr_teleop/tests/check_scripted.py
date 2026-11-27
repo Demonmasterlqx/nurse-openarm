@@ -68,22 +68,6 @@ def check_circle(samples, targets, start, arm_type):
         assert lower - 1e-6 <= min(fingers) <= max(fingers) <= upper + 1e-6
 
 
-def scripted_pid(launch):
-    # Select only a direct child of the launch process created by this check.
-    children = (
-        Path(f"/proc/{launch.pid}/task/{launch.pid}/children").read_text().split()
-    )
-    (pid,) = (
-        int(child)
-        for child in children
-        if any(
-            arg.endswith(b"/lib/openarm_vr_ik/scripted_target")
-            for arg in Path(f"/proc/{child}/cmdline").read_bytes().split(b"\0")
-        )
-    )
-    return pid
-
-
 def hold_times(refs):
     held = {}
     for side in SIDES:
@@ -179,20 +163,37 @@ def check(node, logfile, arm_type):
     assert all(c.state.label == "active" for c in activities[-1].controllers)
     activities.clear()
 
-    runner = Path(__file__).resolve().parents[1] / "scripts/run_ik.sh"
+    until(node, "bringup IK", lambda: node.get_node_names().count("openarm_vr_ik") == 1)
     with logfile.open("w") as log:
         launch = subprocess.Popen(
-            [str(runner), arm_type.split(".")[0], "scripted:=true"],
+            [
+                "ros2",
+                "launch",
+                "openarm_vr_ik",
+                "vr_ik.launch.py",
+                f"arm:={arm_type.split('.')[0]}",
+                "ik:=false",
+                "scripted:=true",
+            ],
+            stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
         try:
-            until(node, "both JTC streams", lambda: all(refs.values()), timeout=30)
+            until(
+                node,
+                "targets and JTC references on both arms",
+                lambda: all(targets.values()) and all(refs.values()),
+                timeout=90,
+            )
             start = time.time() + 1.0
             while time.time() < start + 2 * PERIOD:
                 executor.spin_once(timeout_sec=0.05)
-            pid = scripted_pid(launch)
+            # This launch owns only the target. Signal it directly to time its quit.
+            children = Path(f"/proc/{launch.pid}/task/{launch.pid}/children")
+            (pid,) = map(int, children.read_text().split())
+            assert Path(f"/proc/{pid}/comm").read_text().strip() == "scripted_target"
             os.kill(pid, signal.SIGSTOP)
             try:
                 deadline = time.monotonic() + 0.3
@@ -216,9 +217,8 @@ def check(node, logfile, arm_type):
             )
             stopped = time.time()
             os.kill(pid, signal.SIGINT)
-            until(
-                node, "scripted process exit", lambda: not Path(f"/proc/{pid}").exists()
-            )
+            until(node, "scripted process exit", lambda: launch.poll() is not None)
+            assert launch.returncode == 0
             last_refs = hold_times(refs)
             for side, held in last_refs.items():
                 print(
@@ -229,18 +229,19 @@ def check(node, logfile, arm_type):
             assert all(refs[s][-1][0] == last_refs[s] for s in SIDES), (
                 "IK published in IDLE"
             )
-            assert launch.poll() is None and "openarm_vr_ik" in node.get_node_names()
+            assert node.get_node_names().count("openarm_vr_ik") == 1
             assert not activities, (
                 "controller manager reported a state transition during VR or action"
             )
             wait_for_chain(node)
         finally:
-            launch.send_signal(signal.SIGINT)
-            try:
-                launch.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(launch.pid, signal.SIGKILL)
-                launch.wait()
+            if launch.poll() is None:
+                launch.send_signal(signal.SIGINT)
+                try:
+                    launch.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(launch.pid, signal.SIGKILL)
+                    launch.wait()
     check_circle(samples, targets, start, arm_type)
     print(
         "JTCs stayed active and both MIT controllers chained through streaming, timeout and action."
@@ -252,13 +253,6 @@ if __name__ == "__main__":
     parser.add_argument("launch_log", type=Path)
     parser.add_argument("--arm-type", choices=["v1.0", "v2.0"], default="v1.0")
     args = parser.parse_args()
-    if (
-        not os.environ.get("ROS_DOMAIN_ID")
-        or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST"
-    ):
-        parser.error(
-            "select the private fake bringup ROS_DOMAIN_ID and ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST"
-        )
     rclpy.init()
     node = rclpy.create_node("verify_scripted_teleop")
     try:

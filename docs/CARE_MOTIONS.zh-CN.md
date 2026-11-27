@@ -111,8 +111,6 @@ v1 躯干碰撞网格顶部在 z=0.773 m，额前目标取 `(0.150, −0.090, 0.
 
 ```bash
 source setup.bash
-export ROS_DOMAIN_ID=240 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/src/openarm_care_motions/config/fastdds_domain240.xml"
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 ```
 

@@ -4,7 +4,7 @@
 
 ## 数据流、接管与退出
 
-启动顺序为 bringup → `scripts/run_ik.sh <v1|v2>` → `scripts/run.sh <v1|v2> webxr`。WebXR 每 2 ms 输出平滑目标 `[x,y,z,qw,qx,qy,qz,gripper]`。`vr-ros2-pub` 在收到每个目标时立即发布 `EndEffectorTarget`，用当前 ROS 时间盖戳，坐标系为 `vr_arm_origin`，位置单位 m。动态 TF 以最高 90 Hz 批量发布，各侧 target TF 随该侧 controller 采样。
+启动顺序为 bringup（默认带 IK）→ `scripts/run.sh <v1|v2> webxr`。WebXR 每 2 ms 输出平滑目标 `[x,y,z,qw,qx,qy,qz,gripper]`。`vr-ros2-pub` 在收到每个目标时立即发布 `EndEffectorTarget`，用当前 ROS 时间盖戳，坐标系为 `vr_arm_origin`，位置单位 m。动态 TF 以最高 90 Hz 批量发布，各侧 target TF 随该侧 controller 采样。
 
 - **接管**。空闲时 IK 不发手臂或夹爪指令。收到 URDF、完整的双臂测量和两侧新鲜目标后，以右八轴、左八轴的实测值重新初始化 IK，再开始积分。首个有效解从同侧实测七轴起步，最多允许一个 2 ms 周期的位移。
 - **跟踪**。500 Hz 定时器每轮使用两侧最后的目标解一次 IK。某侧丢失时继续保持该侧最后的末端目标，另一侧正常跟踪。WebXR 在缺少手柄、扳机或头部参考时暂停对应手的目标，连续 0.2 s 没有新帧也会暂停。目标新鲜度按 IK 收到消息时的单调时钟判定。

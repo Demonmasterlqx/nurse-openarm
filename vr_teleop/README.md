@@ -12,24 +12,21 @@ Quest → webxr → vr-ros2-pub → /vr/{right,left}/target → openarm_vr_ik �
 
 ## 安装与启动
 
-按[安装文档](../docs/SETUP.zh-CN.md)构建工作区、准备虚拟环境与证书。三个终端均从仓库根目录运行，使用同一个 ROS 域。以下为 v1 假硬件示例，每个终端先设置 `export ROS_DOMAIN_ID=87 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`，其中 87 应为本机空闲域。
+按[安装文档](../docs/SETUP.zh-CN.md)构建工作区、准备虚拟环境与证书。下面的 v1 假硬件示例使用两个终端，均从仓库根目录运行。
 
 ```bash
-# 终端 1
+# 终端 1，bringup 同时启动 IK
 source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
-# 终端 2，七个控制器 active 后启动常驻 IK
-vr_teleop/scripts/run_ik.sh v1
-
-# 终端 3，启动头显输入
+# 终端 2，七个控制器 active 后启动头显输入
 adb reverse tcp:8443 tcp:8443
 vr_teleop/scripts/run.sh v1 webxr
 ```
 
-在头显打开 `https://localhost:8443/`，点击 **Start**，用扳机控制夹爪。`v1 webxr_camera` 增加头部视频。v2 使用 `arm_type:=v2.0`、`run_ik.sh v2` 和 `run.sh v2 webxr`。真机的 CAN 检查和启动参数见[操作手册](../docs/OPERATION.zh-CN.md)。
+在头显打开 `https://localhost:8443/`，点击 **Start**，用扳机控制夹爪。`v1 webxr_camera` 增加头部视频。v2 使用 `arm_type:=v2.0` 和 `run.sh v2 webxr`。真机的 CAN 检查和启动参数见[操作手册](../docs/OPERATION.zh-CN.md)。
 
-双手目标都新鲜时，IK 从当前实测关节位置接管。单手失去追踪时该侧保持最后目标。按 **B** 退出或双手目标均超时后，IK 发出零速度终点并停止发布，MoveIt 可继续向同一对 JTC 下发轨迹。未连接头显时，常驻 IK 空闲。假硬件上可用 `run_ik.sh v1 scripted:=true` 启动脚本目标和 IK，跳过头显输入终端。
+双手目标都新鲜时，IK 从当前实测关节位置接管。单手失去追踪时该侧保持最后目标。按 **B** 退出或双手目标均超时后，IK 发出零速度终点并停止发布，MoveIt 可继续向同一对 JTC 下发轨迹。未连接头显时，常驻 IK 空闲。假硬件上可在终端 2 加载 `setup.bash`，执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`，用脚本目标代替头显输入。
 
 ## 代码与验证
 

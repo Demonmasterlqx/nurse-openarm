@@ -1,0 +1,7 @@
+#!@VR_PYTHON@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+from openarm_vr_ik.@node@ import main
+
+main()

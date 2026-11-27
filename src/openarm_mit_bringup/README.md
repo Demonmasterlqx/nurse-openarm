@@ -2,13 +2,13 @@
 
 # OpenArm 双臂 MIT 控制链启动包
 
-在工作区根目录加载环境，按用途选一个入口。两个入口都会启动 `robot_state_publisher`、一个 1 kHz 的 `controller_manager` 和七个 active 控制器，其中两侧夹爪始终 active。
+在工作区根目录加载环境，按用途选一个入口。两个入口都会启动 `robot_state_publisher`、一个 1 kHz 的 `controller_manager` 和七个 active 控制器，其中两侧夹爪始终 active。两个入口也默认启动对应臂型的 [VR IK](../openarm_vr_ik/README.md)。
 
 ```bash
 cd /home/minipc/openarm
 source setup.bash
 
-# 只启动控制链，供 FollowJointTrajectory 客户端或直接 reference 调试使用
+# 启动控制链和 IK，供 FollowJointTrajectory 客户端或直接 reference 调试使用
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
 ```
 
@@ -30,6 +30,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `feedback_timeout_ms` | `20` | 硬件逐轴反馈超时时间（正整数，ms），检查包括夹爪 |
 | `feedback_timeout_action` | `warn` | 周期反馈超时时，`warn` 告警并继续用该轴最后一次反馈控制。`stop` 停用该侧整臂，电机失能后手臂会变软 |
 | `control_mode` | `impedance` | 两侧 MIT 的初始控制律，可选 `gravity` 进入拖动示教；两侧 JTC 均按常规激活 |
+| `vr_ik` | `true` | 启动 `openarm_vr_ik`，等待双手目标 |
 | `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用对应版本的规划面板 |
 
 激活时不检查每个关节是否已回包，某个关节不回包时照样激活，该关节按位置 0 起步。控制中有电机报告失能时，硬件接口会自动补发使能帧（同一电机每 100 ms 最多一次）。
@@ -55,7 +56,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 
 ## 切换轨迹与遥操作模式
 
-两个 launch 默认使用 trajectory。待 spawner 完成后，在同一 ROS 域执行以下命令切换双臂。
+两个 launch 默认使用 trajectory。待 spawner 完成后，执行以下命令切换双臂。
 
 ```bash
 ros2 run openarm_mit_bringup openarm_mode teleop
@@ -63,7 +64,7 @@ ros2 control list_controllers --chained-interfaces
 ros2 run openarm_mit_bringup openarm_mode trajectory
 ```
 
-`openarm_mode` 向 `/controller_manager/switch_controller` 发送一次 `STRICT`、`activate_asap` 请求。进入 teleop 时停用两个手臂 JTC，使两侧 MIT 接收 `/{side}_mit_controller/reference`。切回时重新激活两个手臂 JTC。两侧夹爪始终接收 `gripper_cmd` 和 `/{side}_gripper_controller/reference`（`std_msgs/msg/Float64`），后到的有效输入生效。严格切换要求当前处于相反模式。使用 WebXR 或脚本 dataflow 时由桥接统一接管和交还。[遥操作说明](../../vr_teleop/README.md)
+`openarm_mode` 向 `/controller_manager/switch_controller` 发送一次 `STRICT`、`activate_asap` 请求。进入 teleop 时停用两个手臂 JTC，使两侧 MIT 接收 `/{side}_mit_controller/reference`。切回时重新激活两个手臂 JTC。两侧夹爪始终接收 `gripper_cmd` 和 `/{side}_gripper_controller/reference`（`std_msgs/msg/Float64`），后到的有效输入生效。严格切换要求当前处于相反模式。WebXR 和脚本目标都使用 trajectory 模式，IK 接管和退出期间两侧 JTC 保持 active。[遥操作说明](../../vr_teleop/README.md)
 
 ### 拖动示教与恢复阻抗
 
@@ -73,7 +74,7 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 
 ## 假硬件验证
 
-以下命令在工作区根目录执行。两个脚本在指定的本地 ROS 域中自行启动、验证并关闭节点。MoveIt 测试通过 `/move_action` 依次执行左臂关节目标、由 FK 构造的右臂位姿目标和左夹爪目标，并从 `/joint_states` 与左 MIT 状态核对实际运动。
+以下命令在工作区根目录执行。两个脚本自行隔离测试、启动并关闭假硬件节点。MoveIt 测试通过 `/move_action` 依次执行左臂关节目标、由 FK 构造的右臂位姿目标和左夹爪目标，并从 `/joint_states` 与左 MIT 状态核对实际运动。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -88,8 +89,8 @@ log_dir="$PWD/processing/mit_moveit"
 export ROS_LOG_DIR="$log_dir/ros"
 mkdir -p "$ROS_LOG_DIR"
 tests="$(ros2 pkg prefix --share openarm_mit_bringup)/test"
-/usr/bin/python3 -u "$tests/smoke_moveit.py" --arm-type v1.0 --domain 191 2>&1 | tee "$log_dir/moveit-v1.log"
-/usr/bin/python3 -u "$tests/smoke_moveit.py" --arm-type v2.0 --domain 192 2>&1 | tee "$log_dir/moveit-v2.log"
-/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" --arm-type v1.0 --domain 188 2>&1 | tee "$log_dir/control-v1.log"
-/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" --arm-type v2.0 --domain 189 2>&1 | tee "$log_dir/control-v2.log"
+/usr/bin/python3 -u "$tests/smoke_moveit.py" --arm-type v1.0 2>&1 | tee "$log_dir/moveit-v1.log"
+/usr/bin/python3 -u "$tests/smoke_moveit.py" --arm-type v2.0 2>&1 | tee "$log_dir/moveit-v2.log"
+/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" --arm-type v1.0 2>&1 | tee "$log_dir/control-v1.log"
+/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" --arm-type v2.0 2>&1 | tee "$log_dir/control-v2.log"
 ```

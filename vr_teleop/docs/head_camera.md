@@ -25,10 +25,9 @@ lsusb -v -d 2bc5:0800 | grep iSerial
 
 [v1 预览](../dataflows/v1/camera_preview.yaml)和[带相机遥操作](../dataflows/v1/webxr_camera.yaml)中 `camera` 节点的 `--serial` 已填头部相机 `CP0T963000FC`，换相机时改成 `iSerial` 最后一列。默认采集彩色 MJPG，1280×720、30 fps。两个 dataflow 都加了 `--codec h264`，在核显上转成 H264 再发出，环境和参数见 [SETUP 第 7 节](../../docs/SETUP.zh-CN.md#7-gpu-硬件编解码可选)。要调整，在同一行追加例如 `--width 640 --height 480 --fps 30`。若三项参数与相机的 MJPG 模式不匹配，节点会列出可用组合并退出。
 
-把 `ROS_DOMAIN_ID` 设为本次测试域（例如 197），生成 TLS 证书后即可单独启动预览。
+生成 TLS 证书后即可单独启动预览。
 
 ```bash
-export ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 vr_teleop/scripts/prepare_tls.sh
 vr_teleop/scripts/run.sh v1 camera_preview
 ```

@@ -4,14 +4,12 @@
 
 标称时长从到达 `rest` 起算，拥抱 20.0 s、递物 21.8 s、敬礼 8.8 s、挥手 12.56 s。
 
-在工作区根目录构建。域 240 使用包内 Fast DDS 端口配置，启动端与播放端均需设置相同环境。
+在工作区根目录构建并启动假硬件。
 
 ```bash
 source /opt/ros/jazzy/setup.bash
 colcon build --base-paths src --symlink-install --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
 source setup.bash
-export ROS_DOMAIN_ID=240 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export FASTRTPS_DEFAULT_PROFILES_FILE="$PWD/src/openarm_care_motions/config/fastdds_domain240.xml"
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 ```
 

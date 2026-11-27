@@ -16,15 +16,25 @@ def generate_launch_description():
         [str(config) + "/", LaunchConfiguration("arm"), ".yaml"], allow_substs=True
     )
     common = dict(
-        package="openarm_vr_ik", prefix="python3", parameters=[params], output="screen"
+        package="openarm_vr_ik",
+        parameters=[params],
+        output="screen",
+        additional_env={"OPENBLAS_NUM_THREADS": "1"},
     )
     return LaunchDescription(
         [
             DeclareLaunchArgument("arm", default_value="v1", choices=["v1", "v2"]),
             DeclareLaunchArgument(
+                "ik", default_value="true", choices=["true", "false"]
+            ),
+            DeclareLaunchArgument(
                 "scripted", default_value="false", choices=["true", "false"]
             ),
-            Node(executable="ik_node", **common),
+            Node(
+                executable="ik_node",
+                condition=IfCondition(LaunchConfiguration("ik")),
+                **common,
+            ),
             Node(
                 executable="scripted_target",
                 condition=IfCondition(LaunchConfiguration("scripted")),

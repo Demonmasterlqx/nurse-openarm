@@ -126,6 +126,6 @@ ros2 control list_controllers --chained-interfaces
 
 ## VR 双臂遥操作
 
-`vr_teleop/` 的 dora dataflow 通过 WebRTC 接收手柄目标，转发到 `/vr/{side}/target`。ROS 节点 `openarm_vr_ik` 在每次双手接管时使用实测关节和夹爪值同步 IK，在 `arm_origin` 坐标系求解双臂目标。限幅后的七轴参考通过轨迹话题发送给两侧 JTC，夹爪参考按当前 URDF 行程换算后发送到 `/{side}_gripper_controller/reference`。ROS 控制循环保持 1 kHz。
+`vr_teleop/` 的 dora dataflow 通过 WebRTC 接收手柄目标，转发到 `/vr/{side}/target`。MIT 双臂和 MoveIt 两个入口默认都启动对应臂型的 `openarm_vr_ik`（`vr_ik:=false` 可关闭）。IK 在每次双手接管时使用实测关节和夹爪值同步 IK，在 `arm_origin` 坐标系求解双臂目标。限幅后的七轴参考通过轨迹话题发送给两侧 JTC，夹爪参考按当前 URDF 行程换算后发送到 `/{side}_gripper_controller/reference`。ROS 控制循环保持 1 kHz。
 
 JTC 在 MoveIt 和遥操作期间持续 active，MIT 保持链式模式。按 B 键或双手目标均超时后，IK 发出零速度终点并转为空闲，MoveIt 可继续执行。默认 v1 MJCF 的控制点对应 `hand`，两版夹爪的换算见[坐标与接管约定](../vr_teleop/docs/conventions.md)，画圆的误差阈值和运行命令见[假硬件验收](../vr_teleop/docs/validation.md)。
