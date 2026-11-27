@@ -222,7 +222,8 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
                              "effort",
                              "kp",
                              "kd",
-                             "mode"};
+                             "mode",
+                             "gravity"};
     joint.values.resize(joint.interface_names.size());
   }
   return CallbackReturn::SUCCESS;
@@ -342,6 +343,7 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
       values[6] = kp;
       values[7] = kd;
       values[8] = static_cast<double>(mode);
+      values[9] = gravity_[i];
     }
   }
   if (published_mode_ != mode && mode_publisher_->trylock()) {

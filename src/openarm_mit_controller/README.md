@@ -54,7 +54,7 @@ $$
 | `<joint>/{position,velocity}` 状态 | 来自硬件的测量反馈 |
 | `<joint>/{position,velocity,effort,kp,kd}` 命令 | 写入当前控制律选定的位置、速度、限幅前馈力矩及增益。电机固件执行关节阻抗反馈 |
 
-`~/controller_state` 使用 `control_msgs/msg/DynamicJointState`。每个 `joint_names[i]` 对应一组具名的 `interface_values[i]`，一次采样即可对齐三项 reference、两项 feedback，以及本周期成功写入的 `effort`、`kp`、`kd`。`mode` 为 0（impedance）或 1（gravity），三项 `reference/*` 表示本拍采用的目标。其中 `effort` 是前馈命令，单位 N·m。状态通过 `RealtimePublisher` 发布，发布线程忙时可以跳过一个样本。
+`~/controller_state` 使用 `control_msgs/msg/DynamicJointState`。每个 `joint_names[i]` 对应一组具名的 `interface_values[i]`，一次采样即可对齐三项 reference、两项 feedback，以及本周期成功写入的 `effort`、`kp`、`kd`。`mode` 为 0（impedance）或 1（gravity），三项 `reference/*` 表示本拍采用的目标。`effort` 是限幅后的前馈命令，`gravity` 是在反馈位置计算、未经缩放和限幅的 KDL 重力项，两者单位均为 N·m。状态通过 `RealtimePublisher` 发布，发布线程忙时可以跳过一个样本。
 
 ## 参数与调试
 

@@ -11,6 +11,14 @@
   <buildtool_depend>ament_cmake_python</buildtool_depend>
   <exec_depend>controller_manager</exec_depend>
   <exec_depend>controller_manager_msgs</exec_depend>
+  <exec_depend>control_msgs</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>trajectory_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>
+  <exec_depend>python3-matplotlib</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
   <exec_depend>rclpy</exec_depend>
   <exec_depend>joint_state_broadcaster</exec_depend>
   <exec_depend>joint_trajectory_controller</exec_depend>
@@ -30,15 +38,12 @@
   <exec_depend>ros2launch</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>xacro</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
   <test_depend>action_msgs</test_depend>
   <test_depend>builtin_interfaces</test_depend>
-  <test_depend>control_msgs</test_depend>
   <test_depend>moveit_msgs</test_depend>
   <test_depend>ros2controlcli</test_depend>
   <test_depend>ros2param</test_depend>
-  <test_depend>sensor_msgs</test_depend>
   <test_depend>shape_msgs</test_depend>
-  <test_depend>std_msgs</test_depend>
-  <test_depend>trajectory_msgs</test_depend>
   <export><build_type>ament_cmake</build_type></export>
 </package>
