@@ -128,4 +128,4 @@ ros2 control list_controllers --chained-interfaces
 
 `vr_teleop/` 中的 dora dataflow 通过 WebRTC 接收手柄目标，在 MJCF 的 `arm_origin` 坐标系用 mink 求解带速度限制的双臂 IK。桥接从 `/joint_states` 读回两臂的实测关节和夹爪开度，先同步 IK，再开放手柄或脚本的 500 Hz 目标 tick。它向两个 MIT 的 `~/reference` 发布逐关节限幅的位置与速度，向 `/{side}_gripper_controller/reference` 发布按当前 URDF 行程换算的 `Float64`。ROS 控制循环保持 1 kHz。
 
-默认轨迹模式使用两个手臂 JTC。遥操作接管时，一次 STRICT 请求停用两者，MIT 转为独立模式。夹爪保持 active，流式目标接管当前 action。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。默认 v1 MJCF 的控制点对应 `hand`，完整坐标约定、两版夹爪单位和测试命令见[遥操作说明](../vr_teleop/README.md)。
+默认轨迹模式使用两个手臂 JTC。遥操作接管时，一次 STRICT 请求停用两者，MIT 转为独立模式。夹爪保持 active，流式目标接管当前 action。按 B 键或停止 dataflow 后，桥接恢复轨迹模式，MoveIt 可以继续执行。无头显时可从当前双臂姿态驱动双手画圆。默认 v1 MJCF 的控制点对应 `hand`，两版夹爪的换算见[坐标与接管约定](../vr_teleop/docs/conventions.md)，画圆的误差阈值和运行命令见[假硬件验收](../vr_teleop/docs/validation.md)。

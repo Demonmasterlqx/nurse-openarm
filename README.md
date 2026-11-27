@@ -75,7 +75,11 @@ colcon test --base-paths src --packages-select openarm_mit_controller openarm_gr
 
 ## 快速开始（假硬件）
 
+在每个终端选择同一个假硬件域。
+
 ```bash
+export ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+
 # 控制链：1 kHz controller_manager + 双臂 MIT + JTC + 夹爪
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
@@ -87,7 +91,7 @@ ros2 run openarm_mit_bringup openarm_mode teleop
 ros2 run openarm_mit_bringup openarm_mode trajectory
 ```
 
-默认 `arm_type:=v1.0`。使用 `arm_type:=v2.0` 时，请选择同名带 `_v2.yaml` 后缀的遥操作数据流。不带头显时可以跑脚本圆周数据流，验证遥操作全链路：`dora run vr_teleop/dataflows/scripted_teleop.yaml --stop-after 28s`。Quest 2 实际操作步骤见 [vr_teleop/README.md](vr_teleop/README.md)。
+默认使用 `arm_type:=v1.0`。无头显时运行 `vr_teleop/scripts/run.sh v1 scripted --stop-after 28s` 验证脚本画圆。使用 `arm_type:=v2.0` 的控制链时将脚本参数 `v1` 换为 `v2`。[Quest 2 启动说明](vr_teleop/README.md)
 
 ## 实时性
 
