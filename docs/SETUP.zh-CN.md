@@ -98,7 +98,7 @@ rosdep update --rosdistro jazzy
 ### 克隆与编译
 
 ```bash
-git clone --recurse-submodules <本仓库> /home/minipc/openarm
+git clone <本仓库> /home/minipc/openarm
 cd /home/minipc/openarm
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
@@ -112,14 +112,9 @@ colcon test --base-paths src --packages-select openarm_mit_controller openarm_gr
 - **编译只用两个并行任务。** 主机只有 4 核，开满容易耗尽内存。
 - **`setup.bash` 已写入 `~/.bashrc`。** 新开的交互式终端会自动加载 ROS 和本工作区。非交互的 SSH 命令不会加载 `~/.bashrc`，需要手动 `source setup.bash`。
 
-## 4. 子模块与分支
+## 4. 分支
 
-```bash
-git submodule update --init --recursive
-git submodule foreach 'git branch --show-current'   # 都应是 doctor-openarm
-```
-
-主仓库和四个子模块的工作分支都是 `doctor-openarm`。子模块的 remote 还指向 enactic 上游，本地补丁只在这台主机上，克隆到别的机器之前，要先推到自己的 fork。每个子模块改了什么，见[根 README](../README.md#子模块分支)。
+主仓库的工作分支是 `doctor-openarm`。`openarm_ros2`、`openarm_description`、`openarm_teleop`、`dora-openarm-webxr` 这四个上游项目已经并入主仓库，不再是子模块，普通 `git clone` 就能拿到全部代码。相对上游的补丁见[根 README](../README.md#上游代码的本地补丁)。
 
 ## 5. VR 遥操作的 Python 环境
 

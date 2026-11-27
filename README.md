@@ -22,7 +22,7 @@ MoveIt ────────────────── FollowJointTraject
 
 | 文档 | 内容 |
 | --- | --- |
-| [安装与环境](docs/SETUP.zh-CN.md) | 从全新的 Ubuntu 24.04 开始：硬件连接、RT 内核、ROS 2、子模块、VR 环境、相机、TLS 证书 |
+| [安装与环境](docs/SETUP.zh-CN.md) | 从全新的 Ubuntu 24.04 开始：硬件连接、RT 内核、ROS 2、VR 环境、相机、TLS 证书 |
 | [启动与操作](docs/OPERATION.zh-CN.md) | 假硬件、真机、MoveIt、VR 遥操作、相机预览的完整启动步骤，以及 ROS 域约定 |
 | [故障排查](docs/TROUBLESHOOTING.zh-CN.md) | 实际遇到过的问题、现象和处理办法 |
 | [控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) | 上游控制框架梳理，以及 MIT 前馈控制链的设计 |
@@ -79,21 +79,21 @@ ROS_DOMAIN_ID=197 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST vr_teleop/scripts/run_
 | `src/openarm_gripper_controller/` | 单关节夹爪：action、流式参考、限速、力限钳位 |
 | `src/openarm_mit_bringup/` | 控制器配置、launch（只启动控制链 / 加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
 | `src/openarm_care_motions/` | 护理动作回放 |
-| `src/openarm_ros2/` | 子模块：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
-| `src/openarm_description/` | 子模块：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
-| `src/openarm_mit_controller/third_party/openarm_teleop/` | 子模块：只用其中的 `Dynamics` 类，补丁改为预分配缓冲区 |
+| `src/openarm_ros2/` | 上游代码：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
+| `src/openarm_description/` | 上游代码：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
+| `src/openarm_mit_controller/third_party/openarm_teleop/` | 上游代码：只用其中的 `Dynamics` 类，补丁改为预分配缓冲区 |
 | `vr_teleop/` | VR 遥操作：uv 环境、dora 数据流、ROS 2 桥接、头部相机节点 |
-| `vr_teleop/third_party/dora-openarm-webxr/` | 子模块：官方 WebXR dora 节点 |
+| `vr_teleop/third_party/dora-openarm-webxr/` | 上游代码：官方 WebXR dora 节点 |
 | `docs/` | 本仓库的文档 |
 | `setup.bash` | 加载 ROS 2 Jazzy 和本工作区 |
 
 `build/`、`install/`、`log/`、`setup_logs/`、`processing/` 不纳入版本控制。其中 `processing/` 存放任务说明和验证记录。
 
-## 子模块分支
+## 上游代码的本地补丁
 
-四个子模块都带本地补丁，分支名都是 `doctor-openarm`。它们的 remote 仍指向上游，提交只保存在本机。要推送，先建 fork，再改 `.gitmodules` 里的 URL。
+这四个目录原本是子模块，现在已连同完整历史并入主仓库，由主仓库直接管理，没有 `.gitmodules`。用 `git log` 可以查到上游提交和本地补丁。要同步上游，在主仓库执行 `git fetch <上游 URL> <分支>`，再执行 `git merge -X subtree=<目录> FETCH_HEAD`。
 
-| 子模块 | 改动 |
+| 目录 | 相对上游的改动 |
 | --- | --- |
 | `src/openarm_ros2` | 臂和夹爪的增益接口、逐轴反馈超时、从实测位置回零 |
 | `src/openarm_description` | OpenArmHW 和对应假硬件中，臂与夹爪关节都声明 `kp`/`kd` |

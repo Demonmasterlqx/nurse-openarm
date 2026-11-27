@@ -68,7 +68,7 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 请依次排查下面三项。
 
-1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了子模块的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
+1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了 `vr_teleop/third_party/dora-openarm-webxr` 的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
 2. **ROS 域不一致**：常驻 IK 从 `/joint_states` 读取接管起点。
    - 先看控制链终端、`run_ik.sh` 和 `run.sh` 用的是不是同一个 `ROS_DOMAIN_ID`。
    - 再用 `ros2 topic echo /joint_states --once` 确认能收到数据。
