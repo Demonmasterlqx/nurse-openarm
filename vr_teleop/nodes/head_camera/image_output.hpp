@@ -12,7 +12,7 @@
 #include <span>
 #include <string>
 
-std::future<void> wait_for_quit(rust::Box<Events> events);
+std::future<void> wait_for_stop(rust::Box<Events> events);
 
 struct VideoOptions {
   std::string codec = "jpeg";

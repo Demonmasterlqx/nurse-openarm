@@ -50,7 +50,7 @@ int main(int argc, char **argv) try {
   ob::Pipeline pipeline(context.queryDeviceList()->getDeviceBySN(serial.c_str()));
   auto config = std::make_shared<ob::Config>();
   config->enableStream(color_profile(pipeline, width, height, fps));
-  auto stopped = wait_for_quit(std::move(node.events));
+  auto stopped = wait_for_stop(std::move(node.events));
   pipeline.start(config);
   for (;;) {
     auto frames = pipeline.waitForFrameset(2000);

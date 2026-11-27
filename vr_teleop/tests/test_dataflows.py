@@ -19,29 +19,42 @@ def test_webxr_inputs(version):
             "source": "dora/timer/millis/2",
             "queue_size": 1,
         }
+        assert "--quit-button" not in nodes["webxr"]["args"]
         if "camera" in nodes:
-            assert nodes["camera"]["inputs"]["quit"] == "webxr/command"
+            assert nodes["camera"]["inputs"] == {"session": "webxr/status"}
         if path.stem == "camera_preview":
+            assert nodes["webxr"]["outputs"] == ["status"]
+            assert "vr-ros2-pub" not in nodes
             continue
         pub = nodes["vr-ros2-pub"]
         assert pub["path"] == "openarm-vr-ros2-pub"
         assert pub["args"] == f"--ros-args -p arm_type:={version}.0"
+        inputs = [
+            "status",
+            "pose_reference",
+            "pose_world",
+            "controller_left",
+            "controller_right",
+            "target_left",
+            "target_right",
+            "button_a",
+            "button_b",
+            "button_x",
+            "button_y",
+            *(
+                f"{axis}_{side}"
+                for side in ("left", "right")
+                for axis in ("joystick_x", "joystick_y", "grip")
+            ),
+        ]
+        outputs = [name.replace("target_", "pose_") for name in inputs]
+        assert set(nodes["webxr"]["outputs"]) == set(outputs)
         assert pub["inputs"] == {
-            **{
-                name: {
-                    "source": "webxr/" + name.replace("target_", "pose_"),
-                    "queue_size": 1,
-                }
-                for name in (
-                    "pose_reference",
-                    "pose_world",
-                    "controller_left",
-                    "controller_right",
-                    "target_left",
-                    "target_right",
-                )
-            },
-            "command": "webxr/command",
+            name: {
+                "source": f"webxr/{output}",
+                "queue_size": 10 if name == "button_b" else 1,
+            }
+            for name, output in zip(inputs, outputs)
         }
 
 
@@ -57,6 +70,7 @@ def test_ik_parameters(version):
         posture_cost=0.0,
         lm_damping=0.01,
         limit_velocity=True,
+        enabled=True,
         target_timeout=0.1,
         time_from_start=0.01,
     )

@@ -12,12 +12,12 @@ from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from openarm_control_msgs.msg import EndEffectorTarget
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from std_msgs.msg import Bool, Float64, String
+from std_msgs.msg import Bool, Float64
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from openarm_vr_ik.feedback import ArmNode, LATEST
+from openarm_vr_ik.feedback import ArmNode
 from openarm_vr_ik.mapping import JOINTS, SIDES, limit_reference
+from openarm_vr_ik.qos import LATCHED, LATEST
 
 
 class IkNode(ArmNode):
@@ -55,17 +55,7 @@ class IkNode(ArmNode):
             self.finger[side] = self.create_publisher(
                 Float64, f"/{side}_gripper_controller/reference", 1
             )
-        self.create_subscription(String, "/vr/command", self.command, 10)
-        self.create_subscription(
-            Bool,
-            "/vr/enable",
-            self.set_enabled,
-            QoSProfile(
-                depth=1,
-                reliability=ReliabilityPolicy.RELIABLE,
-                durability=DurabilityPolicy.TRANSIENT_LOCAL,
-            ),
-        )
+        self.create_subscription(Bool, "/vr/enable", self.set_enabled, LATCHED)
         self.create_timer(self.period, self.tick)
 
     def measurement(self, q):
@@ -93,10 +83,6 @@ class IkNode(ArmNode):
         self.previous = None
         self.received.clear()
         self.targets.clear()
-
-    def command(self, msg):
-        if msg.data == "quit":
-            self.stop()
 
     def set_enabled(self, msg):
         if msg.data == self.enabled:

@@ -82,7 +82,7 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
    ```
 
 4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**。移动手柄控制同侧手臂，扳机从释放到按到底对应夹爪从全开到全闭。
-5. 按右手 **B** 退出，或关闭 dataflow 并等待双手目标均超时（默认 0.1 s）。IK 给两侧 JTC 各发一次零速终点后转为空闲，此时可继续执行 MoveIt 轨迹或用 `openarm_mode` 切换模式。关闭系统时先结束 dataflow，再在终端 1 按 Ctrl+C 关闭 bringup。
+5. 按一次右手 **B** 暂停遥操作，头显会话和视频继续运行。IK 向两侧 JTC 各发一次零速终点后停止输出，此时可执行 MoveIt 轨迹。结束轨迹后，再按一次 **B**，双手目标新鲜时 IK 从实测位置重新接管。关闭系统时先在终端 2 按 Ctrl+C 结束 dataflow，再关闭 bringup。
 
 需要 MoveIt 时，在第 2 步选用自带控制链和 IK 的 `openarm_mit_moveit.launch.py`，详见[启动与操作](docs/OPERATION.zh-CN.md#加-moveit)。
 

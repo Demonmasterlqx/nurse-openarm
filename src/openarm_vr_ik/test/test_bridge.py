@@ -79,7 +79,7 @@ def test_takeover_reseeds_and_limits_first_successful_frame(ik):
     sub["/joint_states"](JointState(name=JOINTS["right"], position=[0.0] * 8))
     node.tick()
     node.kin.sync.assert_not_called()
-    sub["/vr/command"](String(data="quit"))
+    now.return_value += 0.2
     limits = np.array(ARM_JOINT_VELOCITY_LIMITS_RAD_S)
     for i, measured in enumerate([0.1, 0.3], 1):
         feedback(sub, measured)
@@ -105,7 +105,7 @@ def test_takeover_reseeds_and_limits_first_successful_frame(ik):
             assert node.finger[side].publish.call_args.args[0].data == pytest.approx(
                 0.08
             )
-        sub["/vr/command"](String(data="quit"))
+        now.return_value += 0.2
         node.tick()
         for side in SIDES:
             point = last_point(node, side)

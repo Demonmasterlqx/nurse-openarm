@@ -10,11 +10,11 @@ nodes:
       LIBVA_DRIVER_NAME: iHD
       LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
     inputs:
-      quit: verify/quit
+      session: verify/status
     outputs: [image]
 
   - id: verify
     path: verify_h264.py
     inputs:
       camera_head_right: {source: source/image, queue_size: 90}
-    outputs: [quit]
+    outputs: [status]

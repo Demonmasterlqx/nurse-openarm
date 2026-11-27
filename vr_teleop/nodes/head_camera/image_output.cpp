@@ -12,12 +12,11 @@ extern "C" {
 #include <thread>
 #include <utility>
 
-std::future<void> wait_for_quit(rust::Box<Events> events) {
+std::future<void> wait_for_stop(rust::Box<Events> events) {
   // next() blocks. The reader owns the stream so a camera error can exit without waiting for a peer.
   std::packaged_task<void()> listen([events = std::move(events)]() mutable {
     for (;;) {
       switch (event_type(events->next())) {
-        case DoraEventType::Input:  // The only input is the quit command.
         case DoraEventType::InputClosed:
         case DoraEventType::AllInputsClosed:
         case DoraEventType::Stop:

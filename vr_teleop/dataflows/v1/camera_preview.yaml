@@ -10,14 +10,14 @@ nodes:
       LIBVA_DRIVER_NAME: iHD
       LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
     inputs:
-      quit: webxr/command
+      session: webxr/status
     outputs: [image]
 
   - id: webxr
     path: dora-openarm-webxr
-    args: --quit-button b --view-configuration-file ../../config/views/camera.yaml
+    args: --view-configuration-file ../../config/views/camera.yaml
     inputs:
       tick: {source: dora/timer/millis/2, queue_size: 1}
       # Inter frames need their predecessors across short scheduling stalls.
       camera_head_right: {source: camera/image, queue_size: 4}
-    outputs: [command]
+    outputs: [status]

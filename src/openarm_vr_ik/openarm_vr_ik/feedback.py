@@ -8,13 +8,11 @@ import numpy as np
 from openarm_control import register_common_args, register_ik_args
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
 from .mapping import JOINTS, SIDES, Gripper
-
-LATEST = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+from .qos import LATCHED, LATEST
 
 
 class ArmNode(Node):
@@ -66,6 +64,6 @@ class ArmNode(Node):
             String,
             "/robot_description",
             description,
-            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            LATCHED,
         )
         return self.create_subscription(JointState, "/joint_states", feedback, LATEST)

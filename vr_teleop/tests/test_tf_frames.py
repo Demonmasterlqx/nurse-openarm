@@ -10,7 +10,9 @@ import pytest
 from builtin_interfaces.msg import Time
 from dora_openarm_webxr import main as webxr
 from dora_openarm_webxr.frames import build_pose_output
+from rclpy.qos import DurabilityPolicy, ReliabilityPolicy
 from scipy.spatial.transform import Rotation
+from std_msgs.msg import Bool, Float32
 
 from vr_teleop import vr_ros2_pub
 from vr_teleop.vr_ros2_pub import TfBridge, TF_FRAMES, _arm_origin_transform
@@ -126,45 +128,164 @@ def test_static_origin_matches_ik_model(arm_type, xml, tip):
     )
 
 
-def test_targets_publish_on_arrival_and_tf_samples_controller_frames(monkeypatch):
+@pytest.fixture
+def bridge(monkeypatch):
     now = Mock(return_value=0.0)
     monkeypatch.setattr(vr_ros2_pub, "time", SimpleNamespace(monotonic=now))
-    monkeypatch.setattr(vr_ros2_pub.rclpy, "ok", lambda: True)
-    monkeypatch.setattr(vr_ros2_pub.rclpy, "spin_once", Mock())
-    bridge = Mock(targets={f"target_{s}": Mock() for s in ("left", "right")})
-    bridge.get_clock.return_value.now.return_value.to_msg.return_value = Time(sec=3)
+    monkeypatch.setattr(vr_ros2_pub, "rclpy", Mock(ok=lambda: True))
+    monkeypatch.setattr(vr_ros2_pub, "signal", Mock())
+    monkeypatch.setattr(vr_ros2_pub, "TransformBroadcaster", Mock())
+    monkeypatch.setattr(vr_ros2_pub, "StaticTransformBroadcaster", Mock())
+    monkeypatch.setattr(vr_ros2_pub.Node, "__init__", lambda self, name: None)
+    monkeypatch.setattr(
+        TfBridge, "declare_parameter", Mock(return_value=SimpleNamespace(value="v1.0"))
+    )
+    subscriptions = {}
+    monkeypatch.setattr(
+        TfBridge,
+        "create_subscription",
+        lambda self, typ, topic, cb, qos: subscriptions.update({topic: cb}),
+    )
+    publishers = {}
+
+    def publisher(self, typ, topic, qos):
+        publishers[topic] = Mock(msg_type=typ, qos=qos)
+        return publishers[topic]
+
+    monkeypatch.setattr(TfBridge, "create_publisher", publisher)
+    monkeypatch.setattr(TfBridge, "get_clock", Mock())
+    monkeypatch.setattr(TfBridge, "destroy_node", Mock())
+    node = TfBridge()
+    node.get_clock().now.return_value.to_msg.return_value = Time(sec=3)
+    flow = Mock()
+    monkeypatch.setattr(vr_ros2_pub.dora, "Node", lambda: flow)
+    monkeypatch.setattr(vr_ros2_pub, "TfBridge", lambda: node)
+    return SimpleNamespace(
+        node=node, flow=flow, now=now, pubs=publishers, subs=subscriptions
+    )
+
+
+def samples(publisher):
+    return [call.args[0].data for call in publisher.publish.call_args_list]
+
+
+def input_event(name, value):
+    return {"type": "INPUT", "id": name, "value": value}
+
+
+def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
+    node = bridge.node
     pose = build_pose_output(np.array([1, 2, 3, 0.5, -0.5, 0.5, -0.5, -0.2]))
     batches = []
-    bridge.publish_tf_batch.side_effect = lambda batch: batches.append(set(batch))
+    node.publish_tf_batch = lambda batch: batches.append(set(batch))
 
     def events():
-        for name in (
-            "target_right",
-            "target_right",
-            "target_left",
-            "controller_left",
-            "command",
-        ):
-            yield {
-                "type": "INPUT",
-                "id": name,
-                "value": pa.array(["quit"]) if name == "command" else pose,
-            }
-        assert bridge.targets["target_right"].publish.call_count == 2
-        assert bridge.targets["target_left"].publish.call_count == 1
-        assert bridge.commands.publish.call_args.args[0].data == "quit"
+        for name in ("target_right", "target_right", "target_left", "controller_left"):
+            yield input_event(name, pose)
+        assert node.targets["target_right"].publish.call_count == 2
+        assert node.targets["target_left"].publish.call_count == 1
         assert batches == []
-        now.return_value = 0.012
-        yield {"type": "INPUT", "id": "pose_world", "value": pose}
+        bridge.now.return_value = 0.012
+        yield input_event("pose_world", pose)
         yield {"type": "STOP"}
 
-    flow = Mock()
-    flow.next.side_effect = events()
-    TfBridge.run(bridge, flow)
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
     assert batches == [{"controller_left", "target_left", "pose_world"}]
-    msg = bridge.targets["target_right"].publish.call_args.args[0]
+    msg = node.targets["target_right"].publish.call_args.args[0]
     assert msg.header.stamp.sec == 3 and msg.header.frame_id == "vr_arm_origin"
     p, q = msg.pose.position, msg.pose.orientation
     np.testing.assert_allclose(
         [p.x, p.y, p.z, q.w, q.x, q.y, q.z, msg.gripper], pose.field("pose")[0].as_py()
     )
+
+
+def test_controls_and_b_rising_edge_follow_external_enable(bridge):
+    axes = {"joystick_x": -0.5, "joystick_y": 0.25, "grip": 0.75}
+
+    def events():
+        for button in ("a", "x", "y"):
+            yield input_event(f"button_{button}", pa.array([True]))
+        for side in ("left", "right"):
+            for axis, value in axes.items():
+                yield input_event(
+                    f"{axis}_{side}", pa.array([value], type=pa.float32())
+                )
+        for pressed in (False, True, True, False):
+            yield input_event("button_b", pa.array([pressed]))
+        assert samples(bridge.node.enable_pub) == [True, False]
+        bridge.subs["/vr/enable"](Bool(data=True))
+        for pressed in (True, False, True):
+            yield input_event("button_b", pa.array([pressed]))
+        assert samples(bridge.node.enable_pub) == [True, False, False, True]
+        yield {"type": "STOP"}
+
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
+    for side, buttons in (("left", "xy"), ("right", "ab")):
+        for name in (*buttons, *axes):
+            pub = bridge.pubs[f"/vr/{side}/{name}"]
+            assert pub.qos.depth == 1
+            assert pub.qos.reliability == ReliabilityPolicy.BEST_EFFORT
+            assert pub.msg_type is (Bool if name in buttons else Float32)
+            if name == "b":
+                assert samples(pub) == [False, True, True, False, True, False, True]
+            else:
+                assert samples(pub) == [axes.get(name, True)]
+
+
+def test_status_tracks_both_hands_and_recovers_after_timeout(bridge):
+    pose = build_pose_output(np.array([0, 0, 0, 1, 0, 0, 0, 0]))
+    ready = input_event("status", pa.array(["ready"]))
+
+    def events():
+        yield ready
+        yield ready
+        yield input_event("target_left", pose)
+        assert samples(bridge.node.status_pub) == ["waiting", "ready"]
+        yield input_event("target_right", pose)
+        bridge.now.return_value = 0.09
+        yield input_event("target_right", pose)
+        bridge.now.return_value = 0.101
+        yield {"type": "ERROR", "error": "timeout"}
+        yield input_event("target_left", pose)
+        yield {"type": "STOP"}
+
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
+    assert samples(bridge.node.status_pub) == [
+        "waiting",
+        "ready",
+        "tracking",
+        "lost",
+        "tracking",
+        "ended",
+    ]
+
+
+def test_ready_after_both_targets_goes_directly_to_tracking(bridge):
+    pose = build_pose_output(np.array([0, 0, 0, 1, 0, 0, 0, 0]))
+    bridge.flow.next.side_effect = [
+        input_event("target_right", pose),
+        input_event("target_left", pose),
+        input_event("status", pa.array(["ready"])),
+        {"type": "STOP"},
+    ]
+    vr_ros2_pub.main()
+    assert samples(bridge.node.status_pub) == ["waiting", "tracking", "ended"]
+
+
+@pytest.mark.parametrize(
+    "ending", [{"type": "STOP"}, {"type": "INPUT_CLOSED"}, None, KeyboardInterrupt()]
+)
+def test_bridge_session_enables_at_start_and_disables_on_exit(bridge, ending):
+    for pub in (bridge.node.enable_pub, bridge.node.status_pub):
+        assert pub.qos.depth == 1
+        assert pub.qos.reliability == ReliabilityPolicy.RELIABLE
+        assert pub.qos.durability == DurabilityPolicy.TRANSIENT_LOCAL
+    assert samples(bridge.node.enable_pub) == [True]
+    assert samples(bridge.node.status_pub) == ["waiting"]
+    bridge.flow.next.side_effect = [ending]
+    vr_ros2_pub.main()
+    assert samples(bridge.node.enable_pub) == [True, False]
+    assert samples(bridge.node.status_pub) == ["waiting", "ended"]

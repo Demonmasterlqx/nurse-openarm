@@ -17,6 +17,7 @@ async def main():
         expected = source.streams.video[0]
         size = expected.width, expected.height
     node = dora.Node()
+    node.send_output("status", pa.array(["ready"]))
     track = webrtc._EyeVideoTrack("right", webrtc._SharedClock())
     decoder = av.CodecContext.create("h264", "r")
     timestamp = 0
@@ -57,7 +58,6 @@ async def main():
             print(
                 f"{count} decoded {size[0]}x{size[1]} frames, IDR + SPS/PPS at 0, 30, 60"
             )
-            node.send_output("quit", pa.array(["quit"]))
             return
     raise RuntimeError(f"Source closed after {count} frames")
 

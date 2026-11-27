@@ -5,11 +5,11 @@ nodes:
   - id: source
     path: ../build/fake-jpeg-source
     inputs:
-      quit: verify/quit
+      session: verify/status
     outputs: [image]
 
   - id: verify
     path: verify_jpeg.py
     inputs:
       camera_head_right: {source: source/image, queue_size: 1}
-    outputs: [quit]
+    outputs: [status]

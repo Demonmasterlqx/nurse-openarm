@@ -190,7 +190,7 @@ def check(node, logfile, arm_type):
             start = time.time() + 1.0
             while time.time() < start + 2 * PERIOD:
                 executor.spin_once(timeout_sec=0.05)
-            # This launch owns only the target. Signal it directly to time its quit.
+            # This launch owns only the target. Signal it directly to time the disable.
             children = Path(f"/proc/{launch.pid}/task/{launch.pid}/children")
             (pid,) = map(int, children.read_text().split())
             assert Path(f"/proc/{pid}/comm").read_text().strip() == "scripted_target"

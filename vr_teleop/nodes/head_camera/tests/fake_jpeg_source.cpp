@@ -24,7 +24,7 @@ int main(int argc, char **argv) try {
   const std::vector<uint8_t> jpeg(std::istreambuf_iterator<char>{file}, {});
   ImageOutput output(options, 30);
   auto node = init_dora_node();
-  auto stopped = wait_for_quit(std::move(node.events));
+  auto stopped = wait_for_stop(std::move(node.events));
   auto next = steady_clock::now();
   while (stopped.wait_until(next) != std::future_status::ready) {
     const auto timestamp = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();

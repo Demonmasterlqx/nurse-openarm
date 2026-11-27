@@ -6,10 +6,11 @@
 
 启动顺序为 bringup（默认带 IK）→ `scripts/run.sh <v1|v2> webxr`。WebXR 每 2 ms 输出平滑目标 `[x,y,z,qw,qx,qy,qz,gripper]`。`vr-ros2-pub` 在收到每个目标时立即发布 `EndEffectorTarget`，用当前 ROS 时间盖戳，坐标系为 `vr_arm_origin`，位置单位 m。动态 TF 以最高 90 Hz 批量发布，各侧 target TF 随该侧 controller 采样。
 
-- **接管**。空闲时 IK 不发手臂或夹爪指令。收到 URDF、完整的双臂测量和两侧新鲜目标后，以右八轴、左八轴的实测值重新初始化 IK，再开始积分。首个有效解从同侧实测七轴起步，最多允许一个 2 ms 周期的位移。
+- **接管**。`/vr/enable` 为 `true` 时允许接管。空闲时 IK 不发手臂或夹爪指令。收到 URDF、完整的双臂测量和两侧新鲜目标后，以右八轴、左八轴的实测值重新初始化 IK，再开始积分。首个有效解从同侧实测七轴起步，最多允许一个 2 ms 周期的位移。
 - **跟踪**。500 Hz 定时器每轮使用两侧最后的目标解一次 IK。某侧丢失时继续保持该侧最后的末端目标，另一侧正常跟踪。WebXR 在缺少手柄、扳机或头部参考时暂停对应手的目标，连续 0.2 s 没有新帧也会暂停。目标新鲜度按 IK 收到消息时的单调时钟判定。
 - **输出**。每侧发一条零时间戳单点 `JointTrajectory` 到 JTC 的 `joint_trajectory` 话题。位置步长上限为 `velocity_limits × min(实际间隔, 10 ms)`，速度为限幅后位置的有限差分。`time_from_start` 默认 10 ms。IK 无解时跳过该 tick。夹爪参考直接发送到 `/{side}_gripper_controller/reference`。
-- **退出**。`quit`（头显 **B** 或脚本目标正常退出）或双侧目标均超过 `target_timeout`（默认 0.1 s）后，两臂各发一次最后参考位置和七轴零速度，再回到空闲。JTC 持续 active，MIT 保持链式模式。随后可执行 MoveIt action，再次接管时使用最新测量。
+- **暂停和恢复**。桥启动时发布 `/vr/enable=true`，并订阅该话题。右手 **B** 的上升沿将当前值取反。桥结束或脚本目标收到 Ctrl+C、SIGTERM 时发布 `false`。禁用后即使持续收到目标，IK 也保持空闲。跟踪中禁用或双侧目标均超过 `target_timeout`（默认 0.1 s）时，两臂各发一次最后参考位置和七轴零速度。JTC 持续 active，可执行 MoveIt action。
+- **跟踪状态**。桥在 `/vr/status` 发布 `waiting`，收到 WebXR 的 `ready` 后发布 `ready`。双手目标最近 0.1 s 都更新过时进入 `tracking`。跟踪后任一侧超时进入 `lost`，双手恢复后重新进入 `tracking`，结束时发布 `ended`。该状态只反映输入新鲜度，暂停 IK 期间仍会更新。手柄原始输入和 QoS 见[VR 话题表](../../docs/OPERATION.zh-CN.md#vr-话题)。
 
 `src/openarm_vr_ik/config/{v1,v2}.yaml` 选择模型和求解参数。v1 使用包内 `models/openarm_v1_bimanual.xml`，v2 使用 `openarm_mujoco` 的默认模型。`velocity_limits` 默认取 `ARM_JOINT_VELOCITY_LIMITS_RAD_S`（rad/s），`ik_open_angle` 的幅值分别为 0.044 m 和 π/4 rad。
 

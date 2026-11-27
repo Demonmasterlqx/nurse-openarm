@@ -15,6 +15,7 @@ from dora_openarm_webxr import video
 def main():
     expected = Path(os.environ["JPEG_FILE"]).read_bytes()
     node = dora.Node()
+    node.send_output("status", pa.array(["ready"]))
     sequence = 0
     timestamp = 0
     for event in node:
@@ -35,7 +36,6 @@ def main():
                 f"{sequence} UInt8Array frames, {len(jpeg)} bytes each, timestamp {timestamp}"
             )
             print(f"Matching WebXR JPEG SHA-256 {hashlib.sha256(jpeg).hexdigest()}")
-            node.send_output("quit", pa.array(["quit"]))
             return
     raise RuntimeError(f"Source closed after {sequence} frames")
 

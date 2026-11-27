@@ -97,13 +97,30 @@ vr_teleop/scripts/run.sh v1 webxr
    | 移动手柄 | 对应的手臂跟着走。目标位置是相对头显计算的 |
    | 扳机 | 从释放到按到底，夹爪从全开到全闭 |
    | 松开手柄或手柄失去追踪 | 这只手停止发布目标，手臂保持在原位 |
-   | 右手 **B** 键 | 结束遥操作 |
+   | 右手 **B** 键 | 按一次暂停，再按一次恢复，头显会话和视频继续运行 |
 
 5. **视频**：视频走 WebRTC 的 UDP，`adb reverse` 不会转发，所以头显必须能通过局域网直接访问主机。
 
 ### 停止与恢复
 
-按右手 **B** 会发送 `quit`。关闭 dataflow 后，常驻 IK 也会在两侧目标均超过 0.1 s 未更新时退出跟踪。两条路径都向每侧 JTC 发送一次零速度终点，随后停止发指令。此时可继续执行 MoveIt 轨迹，或用 `openarm_mode` 切换模式。关闭系统时先结束 dataflow，再关闭 bringup。
+桥启动时发布 `/vr/enable=true`。按右手 **B** 切换当前使能值，长按只切换一次。跟踪时收到 `false`，IK 给每侧 JTC 发一次零速度终点，随后停止手臂和夹爪输出。暂停后可执行 MoveIt 轨迹，结束轨迹后再启用。双手目标新鲜且已有实测反馈时，IK 从最新实测位置接管。
+
+两侧目标同时超过 0.1 s 未更新时，IK 也会停止输出。使能仍为 `true` 时，双手恢复追踪即可自动接管。关闭系统时，先在终端 2 按 Ctrl+C 结束 dataflow，桥会发布 `false`，再关闭 bringup。
+
+### VR 话题
+
+`{side}` 为 `left` 或 `right`。下表队列深度均为 1。
+
+| 话题 | 消息类型 | 含义 | QoS |
+| --- | --- | --- | --- |
+| `/vr/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | 每侧末端位姿和夹爪目标 | BEST_EFFORT |
+| `/vr/right/a`、`/vr/right/b`、`/vr/left/x`、`/vr/left/y` | `std_msgs/Bool` | 对应按键是否按下 | BEST_EFFORT |
+| `/vr/{side}/joystick_x`、`/vr/{side}/joystick_y` | `std_msgs/Float32` | 摇杆两轴 | BEST_EFFORT |
+| `/vr/{side}/grip` | `std_msgs/Float32` | 手柄侧握值，夹爪由扳机控制 | BEST_EFFORT |
+| `/vr/enable` | `std_msgs/Bool` | IK 使能，桥也订阅外部切换 | RELIABLE、TRANSIENT_LOCAL |
+| `/vr/status` | `std_msgs/String` | 桥仅在状态改变时发布 `waiting`、`ready`、`tracking`、`lost`、`ended` | RELIABLE、TRANSIENT_LOCAL |
+
+从终端暂停 IK 可执行 `ros2 topic pub --once --qos-durability transient_local /vr/enable std_msgs/msg/Bool '{data: false}'`。将 `false` 改为 `true` 可重新启用。
 
 ## 3. 头部相机预览
 

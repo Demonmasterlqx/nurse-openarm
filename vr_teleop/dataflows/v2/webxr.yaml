@@ -8,11 +8,28 @@ nodes:
   - id: webxr
     path: dora-openarm-webxr
     args: >-
-      --quit-button b --pose-timeout 0.2
+      --pose-timeout 0.2
       --view-configuration-file ../../config/views/none.yaml
     inputs:
       tick: {source: dora/timer/millis/2, queue_size: 1}
-    outputs: [status, pose_right, pose_left, pose_reference, pose_world, controller_right, controller_left, command]
+    outputs:
+      - status
+      - pose_right
+      - pose_left
+      - pose_reference
+      - pose_world
+      - controller_right
+      - controller_left
+      - button_a
+      - button_b
+      - button_x
+      - button_y
+      - joystick_x_right
+      - joystick_y_right
+      - grip_right
+      - joystick_x_left
+      - joystick_y_left
+      - grip_left
 
   - id: vr-ros2-pub
     path: openarm-vr-ros2-pub
@@ -24,4 +41,14 @@ nodes:
       controller_left: {source: webxr/controller_left, queue_size: 1}
       target_right: {source: webxr/pose_right, queue_size: 1}
       target_left: {source: webxr/pose_left, queue_size: 1}
-      command: webxr/command
+      status: {source: webxr/status, queue_size: 1}
+      button_a: {source: webxr/button_a, queue_size: 1}
+      button_b: {source: webxr/button_b, queue_size: 10}
+      button_x: {source: webxr/button_x, queue_size: 1}
+      button_y: {source: webxr/button_y, queue_size: 1}
+      joystick_x_right: {source: webxr/joystick_x_right, queue_size: 1}
+      joystick_y_right: {source: webxr/joystick_y_right, queue_size: 1}
+      grip_right: {source: webxr/grip_right, queue_size: 1}
+      joystick_x_left: {source: webxr/joystick_x_left, queue_size: 1}
+      joystick_y_left: {source: webxr/joystick_y_left, queue_size: 1}
+      grip_left: {source: webxr/grip_left, queue_size: 1}

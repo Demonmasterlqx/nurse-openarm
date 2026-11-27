@@ -1,6 +1,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
+import signal
 import time
 from xml.etree import ElementTree
 
@@ -11,14 +12,13 @@ from dora_openarm_webxr.frames import ros_pose
 from geometry_msgs.msg import TransformStamped
 from openarm_control_msgs.msg import EndEffectorTarget
 from openarm_vr_ik.mapping import SIDES, target_message
+from openarm_vr_ik.qos import LATCHED, LATEST
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
-from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
 from scipy.spatial.transform import Rotation
-from std_msgs.msg import String
+from std_msgs.msg import Bool, Float32, String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
-
-LATEST = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 TF_FRAMES = {
     "pose_world": ("vr_arm_origin", "vr_world"),
@@ -80,18 +80,52 @@ class TfBridge(Node):
             )
             for side in SIDES
         }
-        self.commands = self.create_publisher(String, "/vr/command", 10)
+        self.controls = {}
+        for side, buttons in (("right", "ab"), ("left", "xy")):
+            for button in buttons:
+                self.controls[f"button_{button}"] = self.create_publisher(
+                    Bool, f"/vr/{side}/{button}", LATEST
+                )
+            for axis in ("joystick_x", "joystick_y", "grip"):
+                self.controls[f"{axis}_{side}"] = self.create_publisher(
+                    Float32, f"/vr/{side}/{axis}", LATEST
+                )
+        self.enable_pub = self.create_publisher(Bool, "/vr/enable", LATCHED)
+        self.create_subscription(Bool, "/vr/enable", self.on_enable, LATCHED)
+        self.b_pressed = False
+        self.status_pub = self.create_publisher(String, "/vr/status", LATCHED)
+        self.target_times = dict.fromkeys(self.targets, -float("inf"))
         self.arm_type = self.declare_parameter(
             "arm_type", "v1.0", ParameterDescriptor(read_only=True)
         ).value
         self.tf = TransformBroadcaster(self)
         self.static_tf = StaticTransformBroadcaster(self)
         self.create_subscription(
-            String,
-            "/robot_description",
-            self.description,
-            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            String, "/robot_description", self.description, LATCHED
         )
+        self.status = "waiting"
+        self.status_pub.publish(String(data=self.status))
+        self.publish_enable(True)
+
+    def on_enable(self, msg):
+        self.enabled = msg.data
+
+    def publish_enable(self, enabled):
+        self.enabled = enabled
+        self.enable_pub.publish(Bool(data=enabled))
+
+    def set_status(self, status):
+        if status != self.status:
+            self.status = status
+            self.status_pub.publish(String(data=status))
+
+    def publish_control(self, name, data):
+        pub = self.controls[name]
+        pub.publish(pub.msg_type(data=data))
+        if name == "button_b":
+            if data and not self.b_pressed:
+                self.publish_enable(not self.enabled)
+            self.b_pressed = data
 
     def description(self, msg):
         parent, position, rotation = _arm_origin_transform(
@@ -124,10 +158,14 @@ class TfBridge(Node):
             event = flow.next(timeout=max(0.0, next_tf - time.monotonic()))
             if event is None or event["type"] in ("STOP", "INPUT_CLOSED"):
                 return
+            now = time.monotonic()
+            ready = False
             if event["type"] == "INPUT":
                 name, value = event["id"], event["value"]
-                if name == "command":
-                    self.commands.publish(String(data=value[0].as_py()))
+                if name == "status":
+                    ready = value[0].as_py() == "ready"
+                elif name in self.controls:
+                    self.publish_control(name, value[0].as_py())
                 else:
                     if name in self.targets:
                         pose = value.field("pose")[0].values.to_numpy()
@@ -135,8 +173,16 @@ class TfBridge(Node):
                         self.targets[name].publish(
                             target_message(pose[:7], pose[7], stamp)
                         )
+                        self.target_times[name] = now
                     pending[name] = value
-            if time.monotonic() >= next_tf:
+            if ready or self.status != "waiting":
+                if now - min(self.target_times.values()) <= 0.1:
+                    self.set_status("tracking")
+                elif ready:
+                    self.set_status("ready")
+                elif self.status == "tracking":
+                    self.set_status("lost")
+            if now >= next_tf:
                 rclpy.spin_once(self, timeout_sec=0)
                 for side in SIDES:
                     if f"controller_{side}" not in pending:
@@ -149,10 +195,16 @@ class TfBridge(Node):
 
 def main():
     flow = dora.Node()
-    rclpy.init()
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     node = TfBridge()
     try:
         node.run(flow)
+    except KeyboardInterrupt:
+        pass
     finally:
+        node.publish_enable(False)
+        node.set_status("ended")
         node.destroy_node()
         rclpy.try_shutdown()

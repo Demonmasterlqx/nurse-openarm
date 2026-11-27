@@ -10,10 +10,11 @@ import rclpy
 from openarm_control import Kinematics, setup_from_args
 from openarm_control_msgs.msg import EndEffectorTarget
 from rclpy.signals import SignalHandlerOptions
-from std_msgs.msg import String
+from std_msgs.msg import Bool
 
-from openarm_vr_ik.feedback import ArmNode, LATEST
+from openarm_vr_ik.feedback import ArmNode
 from openarm_vr_ik.mapping import JOINTS, SIDES, target_message
+from openarm_vr_ik.qos import LATCHED, LATEST
 
 RADIUS = 0.008  # metres
 PERIOD = 6.0  # seconds
@@ -34,7 +35,7 @@ class ScriptedTarget(ArmNode):
             side: self.create_publisher(EndEffectorTarget, f"/vr/{side}/target", LATEST)
             for side in SIDES
         }
-        self.commands = self.create_publisher(String, "/vr/command", 10)
+        self.enable_pub = self.create_publisher(Bool, "/vr/enable", LATCHED)
         self.feedback_sub = self.subscribe_feedback(self.start)
 
     def start(self, q):
@@ -64,7 +65,7 @@ class ScriptedTarget(ArmNode):
 
 
 def main():
-    # Keep the publisher alive until the normal stop command has been sent.
+    # Keep the publisher alive until the disable message has been sent.
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
@@ -72,7 +73,7 @@ def main():
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
-        node.commands.publish(String(data="quit"))
+        node.enable_pub.publish(Bool(data=False))
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
