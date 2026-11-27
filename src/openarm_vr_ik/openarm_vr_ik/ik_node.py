@@ -12,7 +12,8 @@ from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from openarm_control_msgs.msg import EndEffectorTarget
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
-from std_msgs.msg import Float64, String
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import Bool, Float64, String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from openarm_vr_ik.feedback import ArmNode, LATEST
@@ -28,6 +29,7 @@ class IkNode(ArmNode):
         self.limits = np.array(
             self.parameter("velocity_limits", ARM_JOINT_VELOCITY_LIMITS_RAD_S)
         )
+        self.enabled = self.parameter("enabled", True)
         self.timeout = self.parameter("target_timeout", 0.1)
         self.horizon = Duration(
             seconds=self.parameter("time_from_start", 0.01)
@@ -54,6 +56,16 @@ class IkNode(ArmNode):
                 Float64, f"/{side}_gripper_controller/reference", 1
             )
         self.create_subscription(String, "/vr/command", self.command, 10)
+        self.create_subscription(
+            Bool,
+            "/vr/enable",
+            self.set_enabled,
+            QoSProfile(
+                depth=1,
+                reliability=ReliabilityPolicy.RELIABLE,
+                durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            ),
+        )
         self.create_timer(self.period, self.tick)
 
     def measurement(self, q):
@@ -86,7 +98,19 @@ class IkNode(ArmNode):
         if msg.data == "quit":
             self.stop()
 
+    def set_enabled(self, msg):
+        if msg.data == self.enabled:
+            return
+        self.enabled = msg.data
+        if not self.enabled:
+            self.stop()
+        self.get_logger().info(
+            f"VR control {'enabled' if self.enabled else 'disabled'}"
+        )
+
     def tick(self):
+        if not self.enabled:
+            return
         now = time.monotonic()
         fresh = sum(now - stamp <= self.timeout for stamp in self.received.values())
         if self.previous is None:

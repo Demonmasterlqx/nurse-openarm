@@ -10,7 +10,7 @@ from builtin_interfaces.msg import Time
 from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from rclpy.duration import Duration
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
+from std_msgs.msg import Bool, String
 
 from openarm_vr_ik import ik_node
 from openarm_vr_ik.feedback import ArmNode
@@ -18,14 +18,15 @@ from openarm_vr_ik.mapping import JOINTS, SIDES, target_message
 
 
 @pytest.fixture
-def ik(monkeypatch):
+def ik(monkeypatch, request):
+    params = {"tick_hz": 500.0, **getattr(request, "param", {})}
     now = Mock(return_value=1.0)
     monkeypatch.setattr(ik_node, "time", SimpleNamespace(monotonic=now))
     monkeypatch.setattr(ArmNode, "__init__", lambda self, name: None)
     monkeypatch.setattr(
         ArmNode,
         "parameter",
-        lambda self, name, default: 500.0 if name == "tick_hz" else default,
+        lambda self, name, default: params.get(name, default),
     )
     monkeypatch.setattr(ArmNode, "create_timer", Mock())
     monkeypatch.setattr(ArmNode, "get_logger", Mock())
@@ -146,3 +147,61 @@ def test_nonfinite_measurement(ik):
     _, sub, _ = ik
     with pytest.raises(ValueError, match="non-finite /joint_states"):
         feedback(sub, float("nan"))
+
+
+def test_disable_stops_once_and_reenable_reseeds_from_feedback(ik):
+    node, sub, now = ik
+    feedback(sub, 0.1)
+    for side in SIDES:
+        send_target(sub, side)
+    node.tick()
+    last_positions = {side: last_point(node, side).positions for side in SIDES}
+    sub["/vr/enable"](Bool(data=False))
+    for side in SIDES:
+        point = last_point(node, side)
+        assert point.positions == last_positions[side]
+        assert list(point.velocities) == [0.0] * 7
+
+    feedback(sub, 0.3)
+    for _ in range(3):
+        now.return_value += 0.2
+        for side in SIDES:
+            send_target(sub, side)
+        node.tick()
+    sub["/vr/enable"](Bool(data=False))
+    assert node.kin.sync.call_count == node.kin.solve.call_count == 1
+    for side in SIDES:
+        assert node.arm[side].publish.call_count == 2
+        assert node.finger[side].publish.call_count == 1
+
+    sub["/vr/enable"](Bool(data=True))
+    node.tick()
+    assert node.kin.sync.call_count == node.kin.solve.call_count == 2
+    np.testing.assert_allclose(node.kin.sync.call_args.args[0], node.measured.ravel())
+    step = np.array(ARM_JOINT_VELOCITY_LIMITS_RAD_S) * min(node.period, 0.01)
+    for side, start in zip(SIDES, (0.3, -0.3)):
+        np.testing.assert_allclose(last_point(node, side).positions, start + step)
+        assert node.arm[side].publish.call_count == 3
+        assert node.finger[side].publish.call_count == 2
+    sub["/vr/enable"](Bool(data=True))
+    assert node.get_logger().info.call_count == 2
+
+
+@pytest.mark.parametrize("ik", [{"enabled": False}], indirect=True)
+def test_start_disabled_waits_for_enable(ik):
+    node, sub, _ = ik
+    feedback(sub, 0.1)
+    for side in SIDES:
+        send_target(sub, side)
+    node.tick()
+    node.kin.sync.assert_not_called()
+    for side in SIDES:
+        node.arm[side].publish.assert_not_called()
+        node.finger[side].publish.assert_not_called()
+
+    sub["/vr/enable"](Bool(data=True))
+    node.tick()
+    node.kin.sync.assert_called_once()
+    for side in SIDES:
+        node.arm[side].publish.assert_called_once()
+        node.finger[side].publish.assert_called_once()
