@@ -14,9 +14,8 @@
 
 """Head camera video downlink for the WebXR front-end.
 
-Takes the JPEG images of the robot's head camera and forwards them to
-the VR device, so the operator can see the robot's workspace while
-teleoperating. The image is drawn on a panel fixed in the room.
+Forwards head-camera JPEG images or H264 access units to the VR device
+so the operator can see the robot's workspace while teleoperating. The image is drawn on a panel fixed in the room.
 
 Frames leave on their own WebRTC video track, one per eye, separately
 from the pose messages that feed IK. This module only keeps the newest
@@ -28,6 +27,7 @@ import argparse
 import asyncio
 import os
 import pathlib
+from typing import NamedTuple
 
 import yaml
 
@@ -45,6 +45,15 @@ DEFAULT_VIEW_CONFIGURATION: dict = {
     "session": {"mode": "immersive-ar"},
     "panel": {"lock": "room", "distance": 1.3, "width": 1.5},
 }
+
+
+class H264AccessUnit(NamedTuple):
+    """Annex-B payload and IDR flag from the camera node."""
+
+    data: bytes
+    keyframe: bool
+    index: int
+
 
 _frames: dict = {"left": None, "right": None}
 # Incremented on every frame so that a track can tell a new frame from a
@@ -120,8 +129,16 @@ def handle_event(event) -> bool:
     if event["type"] != "INPUT" or event["id"] not in CAMERA_INPUTS:
         return False
     eye = CAMERA_INPUTS[event["id"]]
-    # The camera node sends JPEG data as a uint8 array.
-    _frames[eye] = event["value"].to_numpy(zero_copy_only=False).tobytes()
+    metadata = event["metadata"]
+    encoding = metadata["encoding"]
+    payload = event["value"].to_numpy(zero_copy_only=False).tobytes()
+    if encoding == "h264":
+        payload = H264AccessUnit(
+            payload, bool(metadata["keyframe"]), metadata["frame_index"]
+        )
+    elif encoding != "jpeg":
+        raise ValueError(f"unsupported camera encoding: {encoding!r}")
+    _frames[eye] = payload
     _sequences[eye] += 1
     _events[eye].set()
     return True
@@ -130,9 +147,8 @@ def handle_event(event) -> bool:
 async def wait_next(eye: str, seen_sequence: int) -> tuple:
     """Wait for a frame of ``eye`` newer than ``seen_sequence``, return it.
 
-    Returns the JPEG payload and its sequence number. A slow encoder
-    skips ahead to the newest frame rather than building a queue, which
-    is the right trade for teleoperation video.
+    Returns the newest access unit and its sequence number. A slow
+    sender skips ahead to the newest frame rather than building a queue.
     """
     while _sequences[eye] == seen_sequence:
         _events[eye].clear()
