@@ -81,10 +81,11 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 
 用 USB 3 数据线将头部的 Orbbec Gemini 335 接到主机。`openarm-orbbec-camera` 是原生 C++20 dora 节点，使用系统 Orbbec SDK（本机为 2.10.6）和 CLI11。WebXR 和 ROS 继续使用 `vr_teleop/.venv` 的 NumPy 1.26.4。
 
-C++ 节点 API 来自 `dora-rs/dora` 的 `v0.5.0` 标签，与 teleop 的 dora 版本一致。本机在 `~/processing/dora-rs-0.5.0` 已有编译产物。首次构建该 API 时运行以下命令。
+C++ 节点 API 来自 `dora-rs/dora` 的 `v0.5.0` 标签，与 teleop 的 dora 版本一致。本机在 `~/opt/dora-rs-0.5.0` 已有编译产物。首次构建该 API 时运行以下命令。
 
 ```bash
-(cd ~/processing/dora-rs-0.5.0 && cargo build --locked --release --package dora-node-api-cxx)
+git clone --branch v0.5.0 https://github.com/dora-rs/dora ~/opt/dora-rs-0.5.0
+(cd ~/opt/dora-rs-0.5.0 && cargo build --locked --release --package dora-node-api-cxx)
 ```
 
 在 OpenArm 仓库根目录构建采集节点并读取相机序列号。若 dora 源码在别处，在配置 CMake 时传 `-DDORA_ROOT=/实际路径`。
@@ -93,6 +94,12 @@ C++ 节点 API 来自 `dora-rs/dora` 的 `v0.5.0` 标签，与 teleop 的 dora �
 cmake -S vr_teleop/orbbec_camera -B vr_teleop/orbbec_camera/build -DCMAKE_BUILD_TYPE=Release
 cmake --build vr_teleop/orbbec_camera/build -j2
 lsusb -v -d 2bc5:0800 | grep iSerial
+```
+
+在已激活 `vr_teleop/.venv` 的终端，将 `JPEG_FILE` 指向本地 JPEG 的绝对路径，即可从仓库根目录验证 WebXR 收到的 10 帧与原图逐字节相同。
+
+```bash
+(cd vr_teleop/orbbec_camera/tests && JPEG_FILE=/绝对路径/frame.jpg dora run jpeg_roundtrip.yaml)
 ```
 
 dataflow 中 `camera` 节点的 `--serial` 已填头部相机 `CP0T963000FC`，换相机时改成 `iSerial` 最后一列。默认采集彩色 MJPG，1280×720、30 fps。要调整，在同一行追加例如 `--width 640 --height 480 --fps 30`。若三项参数与相机的 MJPG 模式不匹配，节点会列出可用组合并退出。

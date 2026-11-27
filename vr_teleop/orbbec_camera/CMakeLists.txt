@@ -6,7 +6,7 @@ project(openarm_orbbec_camera LANGUAGES CXX)
 find_package(OrbbecSDK REQUIRED HINTS "/usr/local/lib")
 find_package(CLI11 REQUIRED)
 find_package(Threads REQUIRED)
-set(DORA_ROOT "$ENV{HOME}/processing/dora-rs-0.5.0" CACHE PATH "Built dora v0.5.0 checkout")
+set(DORA_ROOT "$ENV{HOME}/opt/dora-rs-0.5.0" CACHE PATH "Built dora v0.5.0 checkout")
 set(dora_bridge "${DORA_ROOT}/target/cxxbridge/dora-node-api-cxx/install")
 
 add_library(jpeg_output STATIC jpeg_output.cpp "${dora_bridge}/dora-node-api.cc")
