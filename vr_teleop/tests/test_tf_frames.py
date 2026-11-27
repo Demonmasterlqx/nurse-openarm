@@ -10,7 +10,7 @@ from dora_openarm_webxr import main as webxr
 from scipy.spatial.transform import Rotation
 
 from vr_teleop.ros2_bridge import TfBridge, TF_FRAMES, _arm_origin_transform
-from test_model_consistency import MODEL_CASES, kin_for, load_urdf
+from test_model_consistency import MODEL_CASES, V1_XML, kin_for, load_urdf
 
 
 def web_pose(position, angles):
@@ -69,7 +69,7 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
     basis = np.array([[0, 0, -1], [-1, 0, 0], [0, 1, 0]])
     tool_turn = Rotation.from_euler("z", 90, degrees=True)
     if tool == "parallel_link":
-        tool_turn *= Rotation.from_euler("y", 180, degrees=True)
+        tool_turn *= Rotation.from_euler("x", 180, degrees=True)
     for side in ("left", "right"):
         controller = world @ transforms[f"vr_{side}_controller"]
         offset = np.linalg.inv(controller) @ transforms[f"vr_{side}_target"]
@@ -77,6 +77,22 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
         np.testing.assert_allclose(
             offset[:3, :3], basis @ tool_turn.as_matrix(), atol=1e-6
         )
+
+
+def test_neutral_parallel_link_aim_matches_bent_elbow_hands(monkeypatch):
+    monkeypatch.setattr(webxr, "_END_EFFECTOR", "parallel_link")
+    neutral = [0, 0, 0, 1, 0, 0, 0]
+    transform = webxr.arm_from_xr(
+        neutral, "neck", webxr._NECK_PIVOT_OFFSET, webxr._FRAME_OFFSET_CELL
+    )
+    target = webxr._adjust_pose(neutral, *transform)
+
+    joints = np.zeros(8)
+    joints[3] = np.pi / 2
+    hands = kin_for(V1_XML).fk_bimanual(joints, joints)
+    for hand in hands:
+        # q and -q represent the same hand orientation in arm_origin.
+        np.testing.assert_allclose(abs(target[3:] @ hand[3:]), 1, rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("arm_type,xml,tip", MODEL_CASES)
