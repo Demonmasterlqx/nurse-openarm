@@ -116,7 +116,7 @@ class Gripper : public ::testing::Test {
     ASSERT_EQ(controller->init(params), return_type::OK);
     ASSERT_EQ(controller->configure().id(), State::PRIMARY_STATE_INACTIVE);
     std::vector<hardware_interface::LoanedCommandInterface> loaned;
-    for (const auto* name : {"position", "kp", "kd"}) {
+    for (const auto* name : {"position", "kp", "kd", "effort"}) {
       commands.push_back(std::make_shared<CommandInterface>("finger", name));
       loaned.emplace_back(commands.back(), nullptr);
     }

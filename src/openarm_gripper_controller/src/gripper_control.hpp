@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 
 namespace openarm_gripper_controller::control {
 
@@ -30,6 +31,14 @@ inline double allowed_error(double max_effort, double stiffness,
              ? std::min(max_effort / (stiffness * motor_per_joint_unit),
                         max_position_error)
              : max_position_error;
+}
+
+// Joint-space effort that cancels motor-side Coulomb friction while the
+// target leads the measurement.
+inline double friction_effort(double target, double position, double breakaway,
+                              double error_scale, double motor_per_joint_unit) {
+  return breakaway * motor_per_joint_unit *
+         std::tanh((target - position) / error_scale);
 }
 
 }  // namespace openarm_gripper_controller::control

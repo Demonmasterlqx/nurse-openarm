@@ -59,7 +59,7 @@ def wait_for_chain(node):
         gripper = chain[side + '_gripper_controller']
         assert gripper.type == 'openarm_gripper_controller/GripperController'
         assert set(gripper.claimed_interfaces) == {
-            f'openarm_{side}_finger_joint1/{kind}' for kind in ('position', 'kp', 'kd')}
+            f'openarm_{side}_finger_joint1/{kind}' for kind in ('position', 'kp', 'kd', 'effort')}
     assert set(chain) == expected
     print('Both GenericSystems and all seven controllers active; each JTC claims 21 MIT references.')
     return listing

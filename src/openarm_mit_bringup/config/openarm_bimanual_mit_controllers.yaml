@@ -75,6 +75,7 @@
     goal_tolerance: 0.005
     stall_velocity_threshold: 0.005
     stall_timeout: 0.2
+    friction_error_scale: 0.01
 
 /**/right_mit_controller:
   ros__parameters:
@@ -128,3 +129,4 @@
     goal_tolerance: 0.005
     stall_velocity_threshold: 0.005
     stall_timeout: 0.2
+    friction_error_scale: 0.01

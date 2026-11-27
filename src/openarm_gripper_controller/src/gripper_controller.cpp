@@ -68,7 +68,7 @@ class GripperController : public controller_interface::ControllerInterface {
   InterfaceConfiguration command_interface_configuration() const override {
     return {individual,
             {params_.joint + "/position", params_.joint + "/kp",
-             params_.joint + "/kd"}};
+             params_.joint + "/kd", params_.joint + "/effort"}};
   }
   InterfaceConfiguration state_interface_configuration() const override {
     return {individual, {params_.joint + "/position"}};
@@ -163,7 +163,7 @@ CallbackReturn GripperController::on_configure(const LifecycleState&) {
   auto& fields = msg.interface_values.front();
   fields.interface_names = {
       "goal", "target", "command",      "feedback/position",
-      "kp",   "kd",     "allowed_error"};
+      "kp",   "kd",     "allowed_error", "effort"};
   fields.values.resize(fields.interface_names.size());
   return CallbackReturn::SUCCESS;
 }
@@ -230,13 +230,17 @@ return_type GripperController::update(const rclcpp::Time& time,
   } else {
     stationary_time_ += dt;
   }
-  double command;
+  double command, effort;
   auto write = [&] {
     target_ = control::rate_limit(target_, goal_, params_.max_velocity, dt);
     command = control::position_command(q, target_, allowed_error_);
+    effort = control::friction_effort(target_, q, params_.friction_breakaway,
+                                      params_.friction_error_scale,
+                                      params_.motor_per_joint_unit);
     return command_interfaces_[0].set_value(command) &&
            command_interfaces_[1].set_value(params_.stiffness) &&
-           command_interfaces_[2].set_value(params_.damping);
+           command_interfaces_[2].set_value(params_.damping) &&
+           command_interfaces_[3].set_value(effort);
   };
   bool written;
   auto tick = [&](Input& in) {
@@ -271,7 +275,7 @@ return_type GripperController::update(const rclcpp::Time& time,
     publisher_->msg_.header.stamp = time;
     const std::array values{
         goal_,           target_,       command, q, params_.stiffness,
-        params_.damping, allowed_error_};
+        params_.damping, allowed_error_, effort};
     std::copy(values.begin(), values.end(),
               publisher_->msg_.interface_values[0].values.begin());
     publisher_->unlockAndPublish();
