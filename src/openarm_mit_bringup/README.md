@@ -32,7 +32,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `control_mode` | `impedance` | 两侧 MIT 的初始控制律，可选 `gravity` 进入拖动示教；两侧 JTC 均按常规激活 |
 | `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用对应版本的规划面板 |
 
-两种模式在激活时都要求七轴和夹爪各返回有效首帧。缺少实测位置就无法安全确定回零起点，硬件会取消激活。
+激活时不检查每个关节是否已回包，某个关节不回包时照样激活，该关节按位置 0 起步。控制中有电机报告失能时，硬件接口会自动补发使能帧（同一电机每 100 ms 最多一次）。
 
 ## 轨迹从 MoveIt 到关节的路径
 

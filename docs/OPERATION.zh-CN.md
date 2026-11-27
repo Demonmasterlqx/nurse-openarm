@@ -33,7 +33,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 启动前确认：
 
 1. `ip -br link | grep can`：`can_left`、`can_right` 都是 UP。
-2. 两臂已上电，周围留出足够空间。**激活时会自动回零**：七个关节和夹爪都返回有效的首帧后，从实测位置开始用 2 s 回到零位。只要有一个关节缺首帧，硬件就取消激活。
+2. 两臂已上电，周围留出足够空间。**激活时会自动回零**：使能后从各关节最近一次的实测位置开始，用 2 s 回到零位。激活时不检查每个关节是否回包，某个关节不回包时照样激活，该关节按位置 0 起步，运行中会持续打印 `no feedback` 告警，所以上电后先用 `openarm-can-health can_left 3 8`（右臂换成 `can_right`）确认 8 个电机都在回包。控制中若有电机掉使能（状态帧报 DISABLED），硬件接口会自动给它补发使能帧，日志出现 `reported disabled, re-enabling`。重新使能后电机立刻按当前参考出力，掉电期间手臂若已下垂，会被拉回参考位置。
 3. 第一次上电或改过参数后，先用单臂、低增益复测。
 
 ```bash
