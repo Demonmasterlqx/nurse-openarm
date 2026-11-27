@@ -98,8 +98,9 @@ _FRAME_OFFSET_CELL: np.ndarray = np.array([-0.085, 0, -0.14], dtype=np.float32)
 # This turn maps the aim frame onto the end effector one, which points the
 # gripper along its own -z and opens it across y.
 _CONTROLLER_TO_EE: Rotation = Rotation.from_euler("z", 90, degrees=True)
-# V1 opens across the same y axis, with the hand TCP along +z.
-_CONTROLLER_TO_HAND = _CONTROLLER_TO_EE * Rotation.from_euler("y", 180, degrees=True)
+# The v1 TCP lies along hand +z and the fingers open along y. A neutral aim
+# puts hand +x up, matching the natural wrist orientation with the elbow bent.
+_CONTROLLER_TO_HAND = _CONTROLLER_TO_EE * Rotation.from_euler("x", 180, degrees=True)
 
 
 # Eyes to the neck's rotation axis, in the headset's own frame: -Z is forward

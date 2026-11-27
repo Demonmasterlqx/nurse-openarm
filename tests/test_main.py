@@ -233,9 +233,9 @@ def test_parallel_link_aim_and_opening(node, monkeypatch, trigger):
     for side in ("right", "left"):
         pose = node.value(f"pose_{side}")[0].as_py()["pose"]
         rotation = main.Rotation.from_quat(pose[4:7] + [pose[3]])
-        # A neutral ray points forward in robot coordinates; both fingers open across y in the tool.
+        # With a neutral aim, hand +z points forward and the opening axis +y points right.
         np.testing.assert_allclose(rotation.apply([0, 0, 1]), [1, 0, 0], atol=1e-6)
-        np.testing.assert_allclose(rotation.apply([0, 1, 0]), [0, 1, 0], atol=1e-6)
+        np.testing.assert_allclose(rotation.apply([0, 1, 0]), [0, -1, 0], atol=1e-6)
         assert pose[7] == pytest.approx(0.044 * (1 - trigger))
 
 
