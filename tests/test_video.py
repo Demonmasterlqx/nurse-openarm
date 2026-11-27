@@ -126,3 +126,18 @@ async def _run_wait_next_eyes():
     _push("right", b"right-frame")
     payload, _sequence = await asyncio.wait_for(waiter, 5.0)
     assert payload == b"right-frame"
+
+
+def test_h264_metadata_is_preserved():
+    video.handle_event(
+        {
+            "type": "INPUT",
+            "id": "camera_head_right",
+            "value": pa.array(np.frombuffer(b"h264-access-unit", dtype=np.uint8)),
+            "metadata": {"encoding": "h264", "keyframe": 1},
+        }
+    )
+    payload, sequence = asyncio.run(video.wait_next("right", 0))
+    assert payload.data == b"h264-access-unit"
+    assert payload.keyframe is True
+    assert sequence == 1

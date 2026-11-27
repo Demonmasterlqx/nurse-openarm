@@ -138,6 +138,13 @@ async def _run_answer_session():
         answer = await server.answer(pc.localDescription.sdp)
         await pc.setRemoteDescription(RTCSessionDescription(sdp=answer, type="answer"))
 
+        for media in webrtc.sdp.SessionDescription.parse(answer).media:
+            if media.kind == "video":
+                (codec,) = media.rtp.codecs
+                assert codec.mimeType == "video/H264"
+                assert codec.parameters["packetization-mode"] == "1"
+                assert codec.parameters["profile-level-id"] == "42e01f"
+
         # The node speaks first: the configuration rides "control" as
         # soon as it opens, so a page the node never served still knows
         # how to draw itself.
@@ -473,3 +480,44 @@ def test_peer_built_with_default_ice_servers(monkeypatch):
     )
     asyncio.run(_create_and_close_peer(server))
     assert captured == [[]]
+
+
+def test_h264_track_forwards_packet():
+    asyncio.run(_run_h264_track_forwards_packet())
+
+
+async def _run_h264_track_forwards_packet():
+    track = webrtc._EyeVideoTrack("right", webrtc._SharedClock())
+
+    def push(index, keyframe):
+        header = 0x65 if keyframe else 0x41
+        payload = bytes([0, 0, 1, header, index])
+        video.handle_event(
+            {
+                "type": "INPUT",
+                "id": "camera_head_right",
+                "value": pa.array(np.frombuffer(payload, dtype=np.uint8)),
+                "metadata": {
+                    "encoding": "h264",
+                    "keyframe": keyframe,
+                    "frame_index": index,
+                },
+            }
+        )
+        return payload
+
+    first = push(0, True)
+    packet = await track.recv()
+    assert isinstance(packet, av.Packet) and bytes(packet) == first
+    assert packet.is_keyframe and packet.pts == 0
+    assert packet.time_base == fractions.Fraction(1, webrtc._CLOCK_RATE)
+    second = push(1, False)
+    assert bytes(await track.recv()) == second
+
+    # A missed reference before Dora or inside the latest-frame cache needs a new IDR.
+    push(3, False)
+    waiting = asyncio.create_task(track.recv())
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    idr = push(30, True)
+    assert bytes(await asyncio.wait_for(waiting, 1)) == idr

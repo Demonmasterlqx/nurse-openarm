@@ -56,8 +56,10 @@ from aiortc import (
     RTCIceServer,
     RTCPeerConnection,
     RTCSessionDescription,
+    sdp,
 )
 from aiortc.mediastreams import VideoStreamTrack
+from aiortc.rtcrtpreceiver import RTCRtpReceiver
 
 from . import video
 
@@ -138,7 +140,7 @@ class _SharedClock:
 
 
 class _EyeVideoTrack(VideoStreamTrack):
-    """Video track that decodes one eye's JPEG frames on demand."""
+    """Video track that forwards H264 or decodes JPEG frames on demand."""
 
     def __init__(self, eye: str, clock: _SharedClock) -> None:
         """Attach to an eye before its first frame, sharing ``clock``."""
@@ -147,17 +149,33 @@ class _EyeVideoTrack(VideoStreamTrack):
         self._clock = clock
         self._seen_sequence = 0
         # The MJPEG decoder is stateful, so each track owns one.
-        self._decoder = av.CodecContext.create("mjpeg", "r")
+        self._decoder = None
+        self._last_h264_index = None
         self._warned_decode = False
 
-    async def recv(self) -> av.VideoFrame:
-        """Return the eye's next camera frame, stamped from the shared clock."""
+    async def recv(self) -> av.VideoFrame | av.Packet:
+        """Return the eye's next JPEG frame or H264 access unit."""
         while True:
-            jpeg, self._seen_sequence = await video.wait_next(
+            payload, self._seen_sequence = await video.wait_next(
                 self._eye, self._seen_sequence
             )
+            timestamp = self._clock.timestamp()
+            if isinstance(payload, video.H264AccessUnit):
+                if not payload.keyframe and self._last_h264_index != payload.index - 1:
+                    continue
+                self._last_h264_index = payload.index
+                packet = av.Packet(payload.data)
+                packet.pts = timestamp
+                packet.time_base = fractions.Fraction(1, _CLOCK_RATE)
+                packet.is_keyframe = payload.keyframe
+                return packet
+            self._last_h264_index = None
+            if self._decoder is None:
+                self._decoder = av.CodecContext.create("mjpeg", "r")
             try:
-                frames = await asyncio.to_thread(self._decoder.decode, av.Packet(jpeg))
+                frames = await asyncio.to_thread(
+                    self._decoder.decode, av.Packet(payload)
+                )
             except av.error.FFmpegError:
                 if not self._warned_decode:
                     self._warned_decode = True
@@ -171,7 +189,7 @@ class _EyeVideoTrack(VideoStreamTrack):
         frame = frames[-1]
         # Wall-clock pts instead of VideoStreamTrack's fixed 30 fps pacing:
         # frames should leave when the camera produces them, at its rate.
-        frame.pts = self._clock.timestamp()
+        frame.pts = timestamp
         frame.time_base = fractions.Fraction(1, _CLOCK_RATE)
         return frame
 
@@ -310,18 +328,29 @@ class WebRTCServer:
     async def _answer(self, pc: RTCPeerConnection, offer: RTCSessionDescription) -> str:
         """Consume an offer and return the answer SDP.
 
-        The video tracks are attached between setting the remote and the
-        local description, so they bind to the transceivers the browser
-        offered rather than adding new ones the browser never asked for.
-
         aiortc's ``setLocalDescription`` waits for ICE gathering to
         finish, so the returned SDP already carries every candidate:
         signaling is a single exchange with no trickle.
         """
-        await pc.setRemoteDescription(offer)
+        h264 = [
+            codec
+            for codec in RTCRtpReceiver.getCapabilities("video").codecs
+            if codec.mimeType.lower() == "video/h264"
+            and codec.parameters.get("packetization-mode") == "1"
+            and codec.parameters.get("profile-level-id") == "42e01f"
+        ]
+        # aiortc intersects capabilities while applying the remote offer.
+        eyes = iter(video.eyes())
         clock = _SharedClock()
-        for eye in video.eyes():
-            pc.addTrack(_EyeVideoTrack(eye, clock))
+        for media in sdp.SessionDescription.parse(offer.sdp).media:
+            if media.kind == "video" and media.port:
+                eye = next(eyes, None)
+                track = _EyeVideoTrack(eye, clock) if eye else "video"
+                transceiver = pc.addTransceiver(
+                    track, direction="sendonly" if eye else "inactive"
+                )
+                transceiver.setCodecPreferences(h264)
+        await pc.setRemoteDescription(offer)
         await pc.setLocalDescription(await pc.createAnswer())
         return pc.localDescription.sdp
 
