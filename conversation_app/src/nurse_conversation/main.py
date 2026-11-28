@@ -9,7 +9,7 @@ from contextlib import AsyncExitStack
 from .config import Config, load_config
 from .conversation_handler import ConversationHandler
 from .event_bus import EventBus
-from .events import RobotStateChanged, ToolCallFinished, TranscriptDelta
+from .events import ResponseError, RobotStateChanged, ToolCallFinished, TranscriptDelta
 from .ports import ConversationBackend, SessionConfig
 from .profile import load_profile
 from .task_manager import TaskManager
@@ -24,32 +24,12 @@ def make_backend(config: Config) -> ConversationBackend:
         return RealtimeBackend(
             config.realtime_ws_url, config.realtime_api_key, config.realtime_model
         )
-    if config.backend == "pipeline":
-        from .backends.pipeline import PipelineBackend
-
-        return PipelineBackend(
-            config.pipeline_asr_url, config.pipeline_llm_url, config.pipeline_tts_url
-        )
     from .backends.scripted import ScriptedBackend
 
     return ScriptedBackend()
 
 
 async def run(config: Config) -> None:
-    """Wiring order:
-
-    1. RosBridge (robot/ros.py) starts its spin thread; MotionClient and
-       StateClient attach to it. Startup fails if the
-       /openarm/execute_care_motion server is not available within 5 s.
-    2. Profile -> ToolRegistry(profile.tools) -> SessionConfig.
-    3. EventBus, TaskManager(motion, bus, profile.speed_scale), ToolContext.
-    4. Backend from make_backend(); task_manager.bind_inject(backend.inject).
-    5. Audio (audio/stream.py) unless config.text_mode.
-    6. ConversationHandler; UiServer (ui/server.py) when config.ui;
-       a stdin reader calling handler.send_text() when config.text_mode.
-    7. Run handler, UI server and stdin reader concurrently; on exit close the
-       backend and audio and shut down the RosBridge.
-    """
     from .robot.motion_client import MotionClient
     from .robot.ros import RosBridge
     from .robot.state_client import StateClient
@@ -68,11 +48,10 @@ async def run(config: Config) -> None:
         state.on_change(
             lambda s: bus.publish(RobotStateChanged(s.state, s.motion, s.control_owner))
         )
-        tasks = TaskManager(motion, bus, profile.speed_scale)
-        ctx = ToolContext(tasks, state, None)
         backend = make_backend(config)
         resources.push_async_callback(backend.close)
-        tasks.bind_inject(backend.inject)
+        tasks = TaskManager(motion, bus, profile.speed_scale, backend.inject)
+        ctx = ToolContext(tasks, state)
         resources.push_async_callback(tasks.close)
         audio = None
         if not config.text_mode:
@@ -99,6 +78,7 @@ async def run(config: Config) -> None:
                     profile,
                     config.backend,
                     config.text_mode,
+                    config.ui_origins,
                 )
                 workers.append(group.create_task(ui.run()))
             if config.text_mode:
@@ -137,6 +117,8 @@ async def print_events(bus):
             event = await queue.get()
             if isinstance(event, TranscriptDelta) and event.final and event.role != "user":
                 print(event.text, flush=True)
+            elif isinstance(event, ResponseError):
+                print(event.message, file=sys.stderr, flush=True)
             elif isinstance(event, ToolCallFinished):
                 print(f"{event.name}: {event.result}", flush=True)
     finally:

@@ -4,10 +4,10 @@
 const $ = (id) => document.getElementById(id);
 const MAX_EVENTS = 300;
 const MAX_TASKS = 50;
-const FINISHED = new Set(["succeeded", "failed", "canceled", "rejected"]);
+const FINISHED = new Set(["succeeded", "failed", "canceled", "rejected", "unconfirmed"]);
 const STATUS_TEXT = {
   starting: "启动中", running: "执行中", succeeded: "完成",
-  failed: "失败", canceled: "已取消", rejected: "被拒绝",
+  unconfirmed: "执行及停稳未确认", failed: "失败", canceled: "已取消", rejected: "被拒绝",
 };
 const PHASE_TEXT = { entering: "进入休息位", executing: "执行", stopping: "停止中" };
 const ROBOT_TEXT = { idle: "空闲", executing: "执行中", stopping: "停止中", offline: "离线" };
@@ -35,17 +35,26 @@ function connect() {
   ws.onclose = () => {
     chip("chip-link", "bad", "UI 断开，重连中");
     $("cancel").disabled = true;
+    $("send").disabled = true;
+    $("delivery").textContent = "连接断开，草稿已保留";
     setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
   };
 }
 
 function send(msg) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(JSON.stringify(msg));
+  return true;
 }
 
 function handle(msg) {
   if (msg.type === "snapshot") return applySnapshot(msg);
   if (msg.type === "event") return applyEvent(msg.event);
+  if (msg.type === "cancel_result") {
+    const result = msg.result;
+    $("cancel-result").textContent = result.message || ({idle: "此任务已不在本会话执行", ...STATUS_TEXT}[result.status]);
+    return;
+  }
   if (msg.type === "error") return logLine({ kind: "UiError", t: Date.now() / 1000, message: msg.message }, "bad");
 }
 
@@ -59,6 +68,10 @@ function applySnapshot(s) {
   setBackend(s.backend.connected, s.backend.detail);
   setRobot(s.robot);
 
+  $("send").disabled = false;
+  $("delivery").textContent = "";
+  setSpeech("user", s.speech.user);
+  setSpeech("assistant", s.speech.assistant);
   state.tasks.clear();
   for (const t of [...s.tasks].reverse()) state.tasks.set(t.task_id, t);
   renderTasks();
@@ -90,13 +103,19 @@ function applyEvent(e) {
     case "ToolCallFinished":
       addNote("tool", `← ${e.name}: ${compact(e.result)}`, e.t);
       break;
+    case "MotionStarting":
+      putTask({ task_id: e.task_id, motion: e.motion, side: e.side, status: "starting",
+                phase: "", progress: 0, message: "", started_at: e.t, finished_at: null });
+      break;
     case "MotionAccepted":
-      putTask({ task_id: e.task_id, motion: e.motion, side: e.side, status: "running",
-                phase: "entering", progress: 0, message: "", started_at: e.t, finished_at: null });
+      patchTask(e.task_id, { status: "running" });
+      break;
+    case "ResponseError":
+      addNote("system", e.message, e.t);
       break;
     case "MotionRejected":
-      putTask({ task_id: e.task_id, motion: e.motion, side: "", status: "rejected",
-                phase: "", progress: 0, message: `${e.reason}: ${e.message}`, started_at: e.t, finished_at: e.t });
+      putTask({ task_id: e.task_id, motion: e.motion, side: e.side, status: "rejected",
+                phase: "", progress: 0, message: e.message, reason: e.reason, started_at: e.started_at, finished_at: e.t });
       break;
     case "MotionProgress":
       patchTask(e.task_id, { status: "running", phase: e.phase, progress: e.progress, elapsed: e.elapsed });
@@ -105,7 +124,7 @@ function applyEvent(e) {
       patchTask(e.task_id, { status: "succeeded", progress: 1, finished_at: e.t });
       break;
     case "MotionFailed":
-      patchTask(e.task_id, { status: "failed", message: `${e.reason}: ${e.message}`, finished_at: e.t });
+      patchTask(e.task_id, { status: e.reason === "unconfirmed" ? "unconfirmed" : "failed", message: e.message, reason: e.reason, finished_at: e.t });
       break;
     case "MotionCanceled":
       patchTask(e.task_id, { status: "canceled", finished_at: e.t });
@@ -162,7 +181,6 @@ function roleName(role) {
 function putTask(task) {
   state.tasks.delete(task.task_id);
   state.tasks.set(task.task_id, task);
-  while (state.tasks.size > MAX_TASKS) state.tasks.delete(state.tasks.keys().next().value);
   renderTasks();
 }
 
@@ -175,11 +193,16 @@ function patchTask(id, fields) {
 
 function activeTask() {
   let active = null;
-  for (const t of state.tasks.values()) if (!FINISHED.has(t.status)) active = t;
+  for (const t of state.tasks.values()) {
+    if (t.status === "running") return t;
+    if (t.status === "starting") active = t;
+  }
   return active;
 }
 
 function renderTasks() {
+  const finished = [...state.tasks.values()].filter(t => FINISHED.has(t.status));
+  for (const t of finished.slice(0, Math.max(0, finished.length - MAX_TASKS))) state.tasks.delete(t.task_id);
   const active = activeTask();
   const cur = $("current");
   if (active) {
@@ -201,7 +224,7 @@ function renderTasks() {
   for (const t of state.tasks.values()) {
     if (t === active) continue;
     const left = el("span", {}, motionLabel(t), " ",
-      el("span", { class: "why" }, [clock(t.started_at), t.message].filter(Boolean).join(" · ")));
+      el("span", { class: "why" }, [clock(t.started_at), t.reason, t.message].filter(Boolean).join(" · ")));
     rows.unshift(el("li", {}, left, el("span", { class: `badge ${t.status}` }, STATUS_TEXT[t.status] || t.status)));
   }
   $("tasks").replaceChildren(...rows);
@@ -237,7 +260,11 @@ function setSpeech(who, on) {
 }
 
 function updateCancel() {
-  const moving = activeTask() || (state.robot && state.robot.state === "executing");
+  const moving = activeTask();
+  if (!moving) {
+    const elsewhere = state.robot && ["executing", "stopping"].includes(state.robot.state);
+    $("current").textContent = elsewhere ? "机器人有动作，本会话无可取消的目标" : "无进行中的动作";
+  }
   $("cancel").disabled = !moving || !ws || ws.readyState !== WebSocket.OPEN;
 }
 
@@ -288,11 +315,14 @@ $("composer").addEventListener("submit", (ev) => {
   ev.preventDefault();
   const text = $("text").value.trim();
   if (!text) return;
-  send({ type: "text", text });
-  $("text").value = "";
+  if (send({ type: "text", text })) {
+    $("text").value = "";
+  } else {
+    $("delivery").textContent = "未发送，草稿已保留";
+  }
 });
 
-$("cancel").addEventListener("click", () => send({ type: "cancel_motion" }));
+$("cancel").addEventListener("click", () => send({ type: "cancel_motion", task_id: activeTask().task_id }));
 
 chip("chip-speech", "", "安静");
 connect();

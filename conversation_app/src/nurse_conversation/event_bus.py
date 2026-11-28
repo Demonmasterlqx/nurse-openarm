@@ -1,29 +1,29 @@
 """In-process publish/subscribe on the asyncio loop."""
 
 import asyncio
+from collections.abc import Callable
 
 from .events import Event
 
 
 class EventBus:
-    """Fan-out of events to independent subscribers.
-
-    `publish` never blocks: each subscriber owns an unbounded queue. It must be
-    called on the event loop thread; adapter threads hand events over with
-    `loop.call_soon_threadsafe(bus.publish, event)`.
-    """
-
     def __init__(self) -> None:
-        self._queues: set[asyncio.Queue[Event]] = set()
+        self._listeners: set[Callable[[Event], None]] = set()
 
     def publish(self, event: Event) -> None:
-        for queue in self._queues:
-            queue.put_nowait(event)
+        for listener in self._listeners:
+            listener(event)
+
+    def add_listener(self, listener: Callable[[Event], None]) -> None:
+        self._listeners.add(listener)
+
+    def remove_listener(self, listener: Callable[[Event], None]) -> None:
+        self._listeners.discard(listener)
 
     def subscribe(self) -> asyncio.Queue[Event]:
         queue: asyncio.Queue[Event] = asyncio.Queue()
-        self._queues.add(queue)
+        self.add_listener(queue.put_nowait)
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue[Event]) -> None:
-        self._queues.discard(queue)
+        self.remove_listener(queue.put_nowait)

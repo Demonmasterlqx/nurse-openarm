@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from ..ports import CameraPort, RobotStatePort
+from ..ports import RobotStatePort
 
 if TYPE_CHECKING:
     from ..task_manager import TaskManager
@@ -14,7 +14,6 @@ if TYPE_CHECKING:
 class ToolContext:
     tasks: "TaskManager"
     state: RobotStatePort
-    camera: CameraPort | None
 
 
 class Tool(ABC):

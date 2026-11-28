@@ -1,4 +1,4 @@
-"""Connects audio, backend, tools and the event bus for one session."""
+"""Connect audio, backend and tools for the lifetime of one conversation."""
 
 import asyncio
 from uuid import uuid4
@@ -11,31 +11,6 @@ from .tools.registry import ToolRegistry
 
 
 class ConversationHandler:
-    """Session core. Runs until the backend or the audio device closes.
-
-    run() starts these concurrent loops:
-
-    1. uplink    audio.frames() -> backend.send_audio()      (skipped when audio is None)
-    2. downlink  backend.events():
-                   AudioOut     -> audio.play(); publish AssistantSpeechStarted on the
-                                   first chunk of a response
-                   Transcript   -> publish TranscriptDelta
-                   ToolCall     -> dispatch in its own asyncio task (see below)
-                   SpeechStarted-> barge-in (see below)
-                   ResponseDone -> publish AssistantSpeechEnded(interrupted=False)
-                                   once audio.playing turns False
-                   BackendError -> publish BackendStatus(connected=False) and raise
-    3. barge-in  on local UserSpeechStarted (from the bus) or SpeechStarted while the
-                 assistant is speaking: audio.clear(); backend.interrupt();
-                 publish AssistantSpeechEnded(interrupted=True).
-                 Barge-in never cancels a motion.
-
-    Tool dispatch: publish ToolCallRequested; result = await registry.call(ctx, ...);
-    publish ToolCallFinished; backend.send_tool_result(). Tool calls run as
-    separate tasks so a slow tool (cancel_motion waits for the arms to stop)
-    does not block the downlink.
-    """
-
     def __init__(
         self,
         backend: ConversationBackend,
@@ -52,37 +27,60 @@ class ConversationHandler:
         self.interrupted = False
         self.connected = asyncio.Event()
         self.drain = None
+        self.pending = set()
         self.disconnect_detail = ""
 
+    def _schedule(self, job):
+        task = self.group.create_task(job)
+        self.pending.add(task)
+        task.add_done_callback(self.pending.discard)
+        return task
+
     async def run(self) -> None:
-        """connect(), publish BackendStatus(connected=True), speak the greeting
-        via backend.inject(greeting, respond=True) when non-empty, then run the
-        loops above until one of them ends."""
         queue = self.bus.subscribe()
         try:
             await self.backend.connect(self.session)
-            self.connected.set()
-            self.bus.publish(events.BackendStatus(True, ""))
-            if self.session.greeting:
-                await self.backend.inject(self.session.greeting, True)
-            async with asyncio.TaskGroup() as group:
+            if self.audio is not None:
+                self.audio.start()
+            async with asyncio.TaskGroup() as self.group:
+                self.connected.set()
+                self.bus.publish(events.BackendStatus(True, ""))
+                if self.session.greeting:
+                    await self.backend.inject(self.session.greeting, True)
                 workers = [
-                    group.create_task(self._downlink()),
-                    group.create_task(self._local_speech(queue)),
+                    self._schedule(self._downlink()),
+                    self._schedule(self._local_speech(queue)),
                 ]
                 if self.audio is not None:
-                    workers.append(group.create_task(self._uplink()))
-                await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
-                for task in workers:
-                    task.cancel()
+                    workers.append(self._schedule(self._uplink()))
+                try:
+                    await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    self.connected.clear()
+                    for task in self.pending:
+                        task.cancel()
+        except (ConnectionError, TimeoutError) as exc:
+            self.disconnect_detail = str(exc)
+            raise
         finally:
             self.connected.clear()
             self.bus.unsubscribe(queue)
             self.bus.publish(events.BackendStatus(False, self.disconnect_detail))
 
     async def _uplink(self):
-        async for pcm in self.audio.frames():
-            await self.backend.send_audio(pcm)
+        try:
+            async for pcm in self.audio.frames():
+                async with asyncio.timeout(ports.INPUT_BUFFER_SECONDS):
+                    if pcm is None:
+                        await self.backend.clear_input()
+                    else:
+                        await self.backend.send_audio(pcm)
+        except TimeoutError as exc:
+            self.disconnect_detail = "麦克风上行超时，语段已丢弃"
+            raise ConnectionError(self.disconnect_detail) from exc
+        except ConnectionError as exc:
+            self.disconnect_detail = str(exc)
+            raise
 
     async def _local_speech(self, queue):
         while True:
@@ -94,8 +92,8 @@ class ConversationHandler:
             self.speaking = False
             self.interrupted = self.drain is None
             self.audio.clear()
-            await self.backend.interrupt()
             self.bus.publish(events.AssistantSpeechEnded(True))
+            await self.backend.interrupt()
 
     async def _finish_audio(self):
         while self.audio.playing:
@@ -111,50 +109,52 @@ class ConversationHandler:
         await self.backend.send_tool_result(call.call_id, result)
 
     async def _downlink(self):
-        async with asyncio.TaskGroup() as group:
-            pending = set()
-            try:
-                async for event in self.backend.events():
-                    if (
-                        isinstance(event, ports.AudioOut)
-                        and self.audio is not None
-                        and not self.interrupted
-                    ):
-                        if self.drain is not None:
-                            self.drain.cancel()
-                            self.drain = None
-                        if not self.speaking:
-                            self.speaking = True
-                            self.bus.publish(events.AssistantSpeechStarted())
-                        await self.audio.play(event.pcm)
-                    elif isinstance(event, ports.Transcript):
-                        self.bus.publish(
-                            events.TranscriptDelta(
-                                event.role, event.item_id, event.text, event.final
-                            )
-                        )
-                    elif isinstance(event, ports.ToolCall):
-                        task = group.create_task(self._tool(event))
-                        pending.add(task)
-                        task.add_done_callback(pending.discard)
-                    elif isinstance(event, ports.SpeechStarted):
-                        await self._interrupt()
-                    elif isinstance(event, ports.ResponseDone):
-                        self.interrupted = False
-                        if self.speaking and self.drain is None:
-                            self.drain = group.create_task(self._finish_audio())
-                    elif isinstance(event, ports.BackendError):
-                        self.disconnect_detail = event.message
-                        raise RuntimeError(event.message)
-            finally:
-                for task in pending:
-                    task.cancel()
+        async for event in self.backend.events():
+            if (
+                isinstance(event, ports.AudioOut)
+                and self.audio is not None
+                and not self.interrupted
+            ):
                 if self.drain is not None:
                     self.drain.cancel()
+                    self.drain = None
+                if not self.speaking:
+                    self.speaking = True
+                    self.bus.publish(events.AssistantSpeechStarted())
+                await self.audio.play(event.pcm)
+            elif isinstance(event, ports.Transcript):
+                self.bus.publish(
+                    events.TranscriptDelta(event.role, event.item_id, event.text, event.final)
+                )
+                if event.role == "user" and event.final:
+                    self._confirm_handover(event.text, event.item_id)
+            elif isinstance(event, ports.ToolCall):
+                self._schedule(self._tool(event))
+            elif isinstance(event, ports.SpeechStarted):
+                self.ctx.tasks.confirmation_utterance = event.item_id
+                await self._interrupt()
+            elif isinstance(event, ports.ResponseDone):
+                self.interrupted = False
+                if self.speaking and self.drain is None:
+                    self.drain = self._schedule(self._finish_audio())
+            elif isinstance(event, ports.BackendError):
+                if event.fatal:
+                    self.disconnect_detail = event.message
+                    raise ConnectionError(event.message)
+                self.bus.publish(events.ResponseError(event.message))
+
+    async def _handover(self, side):
+        result = await self.ctx.tasks.start_motion("handover", side)
+        await self.backend.inject(f"递物请求结果：{result}", True)
+
+    def _confirm_handover(self, text, utterance=None):
+        side = self.ctx.tasks.confirm_handover(text, utterance)
+        if side:
+            self._schedule(self._handover(side))
+        return side
 
     async def send_text(self, text: str) -> None:
-        """Typed user turn from --text mode or the Web UI. Publishes a final
-        user TranscriptDelta, then backend.send_text()."""
         await self.connected.wait()
         self.bus.publish(events.TranscriptDelta("user", uuid4().hex, text, True))
-        await self.backend.send_text(text)
+        if not self._confirm_handover(text):
+            await self.backend.send_text(text)

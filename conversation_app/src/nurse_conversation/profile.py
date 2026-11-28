@@ -44,6 +44,7 @@ def load_profile(directory: Path, name: str) -> Profile:
     speed = data["speed_scale"]
     if type(speed) not in (int, float) or not 0 < speed <= 1:
         raise ValueError("speed_scale must be in (0, 1]")
+    data["speed_scale"] = float(speed)
     for key in ("voice", "greeting"):
         if not isinstance(data.setdefault(key, ""), str):
             raise ValueError(f"{key} must be a string")

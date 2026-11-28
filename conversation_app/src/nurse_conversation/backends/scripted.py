@@ -37,6 +37,9 @@ class ScriptedBackend:
     async def send_audio(self, pcm: bytes) -> None:
         pass
 
+    async def clear_input(self) -> None:
+        pass
+
     async def send_text(self, text: str) -> None:
         parts = text.split()
         if (

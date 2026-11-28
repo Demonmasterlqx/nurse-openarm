@@ -13,3 +13,4 @@ __pycache__/
 /vr_teleop/dataflows/out/
 /vr_teleop/dataflows/*/out/
 /vr_teleop/dataflows/*/Log/
+/conversation_app/.env

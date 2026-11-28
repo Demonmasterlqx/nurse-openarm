@@ -7,7 +7,6 @@ protocols in this file. Each protocol has exactly one kind of coupling behind it
     AudioIO              -> sound card
     MotionPort           -> ROS 2 action /openarm/execute_care_motion
     RobotStatePort       -> ROS 2 topic  /openarm/motion_manager/state
-    CameraPort           -> ROS 2 image topic (stage 4)
 
 Adapters live in backends/, audio/ and robot/. Nothing in the core imports an
 adapter module; main.py is the only place that wires them together.
@@ -23,6 +22,7 @@ from typing import Protocol
 SAMPLE_RATE = 24_000
 FRAME_SAMPLES = 480
 FRAME_BYTES = FRAME_SAMPLES * 2
+INPUT_BUFFER_SECONDS = 0.5
 
 
 # --- conversation backend -----------------------------------------------------
@@ -60,6 +60,8 @@ class ToolCall:
 class SpeechStarted:
     """Server-side VAD detected the user. Local VAD is usually earlier."""
 
+    item_id: str | None = None
+
 
 @dataclass(frozen=True)
 class ResponseDone:
@@ -69,6 +71,7 @@ class ResponseDone:
 @dataclass(frozen=True)
 class BackendError:
     message: str
+    fatal: bool = False
 
 
 BackendEvent = AudioOut | Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError
@@ -78,6 +81,9 @@ class ConversationBackend(Protocol):
     async def connect(self, session: SessionConfig) -> None: ...
 
     async def send_audio(self, pcm: bytes) -> None: ...
+
+    async def clear_input(self) -> None:
+        """Discard the unfinished microphone turn after an input gap."""
 
     async def send_text(self, text: str) -> None:
         """A complete user turn typed instead of spoken; triggers a response."""
@@ -104,8 +110,10 @@ class ConversationBackend(Protocol):
 
 
 class AudioIO(Protocol):
-    def frames(self) -> AsyncIterator[bytes]:
-        """Echo-cancelled microphone frames."""
+    def start(self) -> None: ...
+
+    def frames(self) -> AsyncIterator[bytes | None]:
+        """Microphone frames. None marks a discarded input turn."""
 
     async def play(self, pcm: bytes) -> None:
         """Queue assistant audio for playback; returns without waiting."""
@@ -156,6 +164,18 @@ class MotionResult:
     message: str
 
 
+class MotionUnconfirmed(Exception):
+    """The action server could not confirm execution or stopping."""
+
+
+class MotionRequestNotSent(MotionUnconfirmed):
+    """The middleware failed to send the request."""
+
+
+class MotionRefused(Exception):
+    """The action server explicitly refused the request."""
+
+
 class MotionHandle(Protocol):
     async def started(self) -> MotionResult | None:
         """Wait until the motion starts (None) or ends before starting (its result).
@@ -168,7 +188,10 @@ class MotionHandle(Protocol):
     async def result(self) -> MotionResult: ...
 
     async def cancel(self) -> None:
-        """Request cancellation; result() then resolves once the arms are still."""
+        """Request cancellation. Only the terminal result confirms stopping.
+
+        MotionRefused and MotionUnconfirmed distinguish a refusal from loss of the reply.
+        """
 
 
 class MotionPort(Protocol):
@@ -192,10 +215,6 @@ class RobotStatePort(Protocol):
 
     def on_change(self, callback: Callable[[RobotState], None]) -> None:
         """callback is invoked on the event loop thread."""
-
-
-class CameraPort(Protocol):
-    async def capture_jpeg(self) -> bytes: ...
 
 
 Inject = Callable[[str, bool], Awaitable[None]]

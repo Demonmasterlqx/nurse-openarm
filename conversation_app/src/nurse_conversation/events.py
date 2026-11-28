@@ -50,6 +50,11 @@ class TranscriptDelta(Event):
 
 
 @dataclass(frozen=True)
+class ResponseError(Event):
+    message: str
+
+
+@dataclass(frozen=True)
 class BackendStatus(Event):
     connected: bool
     detail: str
@@ -76,6 +81,13 @@ class ToolCallFinished(Event):
 
 
 @dataclass(frozen=True)
+class MotionStarting(Event):
+    task_id: str
+    motion: str
+    side: str
+
+
+@dataclass(frozen=True)
 class MotionAccepted(Event):
     task_id: str
     motion: str
@@ -86,6 +98,8 @@ class MotionAccepted(Event):
 class MotionRejected(Event):
     task_id: str
     motion: str
+    side: str
+    started_at: float
     reason: str
     message: str
 

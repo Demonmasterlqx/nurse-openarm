@@ -51,6 +51,7 @@ class RosBridge:
                 result.set_result(source.result())
 
         ros_future.add_done_callback(lambda f: self.to_loop(complete, f))
+        result.add_done_callback(lambda f: ros_future.cancel() if f.cancelled() else None)
         return result
 
     def shutdown(self) -> None:

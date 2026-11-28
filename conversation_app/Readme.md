@@ -112,7 +112,7 @@ flowchart LR
 
 ### ports.py
 
-核心与外界之间的全部协议：`ConversationBackend`、`AudioIO`、`MotionPort` / `MotionHandle`、`RobotStatePort`、`CameraPort`，以及它们交换的数据类型。应用内音频统一为 PCM16、单声道、24 kHz、20 ms 帧；适配器在自己的边界重采样。
+核心与外界之间的全部协议：`ConversationBackend`、`AudioIO`、`MotionPort` / `MotionHandle`、`RobotStatePort`，以及它们交换的数据类型。应用内音频统一为 PCM16、单声道、24 kHz、20 ms 帧；适配器在自己的边界重采样。
 
 ### Conversation Handler
 
@@ -122,14 +122,14 @@ flowchart LR
 2. 下行：后端事件 → 播放、transcript、Tool 调度、发布事件。
 3. 打断：本地 `UserSpeechStarted` 或后端 `SpeechStarted` 出现在助手说话期间时，清空播放并 `backend.interrupt()`。
 
-Tool 调用各自在独立 asyncio task 中运行，`cancel_motion` 等待停稳期间不阻塞下行。
+Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个工具的结果写入后共同触发一次续答。`cancel_motion` 等待停稳期间可以继续对话。
 
 ### Conversation Backend
 
 | Backend | 实现 | 用途 |
 |---|---|---|
 | `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 远程 API 或兼容的本地服务 |
-| `PipelineBackend` | FunASR + Qwen + CosyVoice | 本地推理服务器，阶段 3+ |
+| `PipelineBackend` | FunASR + Qwen + CosyVoice | 规划中，配置阶段拒绝启动 |
 | `ScriptedBackend` | 无模型，`/wave`、`/salute side=left` 直接转成 Tool 调用 | 仿真、UI 开发、测试 |
 
 `inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时让模型据此说话；Task Manager 用它回报动作结果。
@@ -144,7 +144,7 @@ Tool 调用各自在独立 asyncio task 中运行，`cancel_motion` 等待停稳
 
 ### Audio Stream
 
-一个全双工 sounddevice 流。V1 依赖带硬件 AEC 的会议麦克风；软件 AEC 以后在 `audio/stream.py` 内接入，不改 port。本地 Silero VAD 产出用户说话起止事件。
+会话就绪后才启动全双工 sounddevice 流。待发音频最多 500 ms。本地 VAD 独立于网络发送。队列溢出或待发帧已超过 500 ms 时清除未提交语段，等本地语音结束再恢复。关闭本地 VAD 时丢失语段，或单次上行等待超过 500 ms，需要重新连接。V1 依赖带硬件 AEC 的会议麦克风；软件 AEC 以后在 `audio/stream.py` 内接入，不改 port。本地 Silero VAD 产出用户说话起止事件。
 
 ### Robot 客户端
 
@@ -173,9 +173,9 @@ Tool 调用各自在独立 asyncio task 中运行，`cancel_motion` 等待停稳
 | `UserSpeechStarted` / `UserSpeechEnded` | Audio | 本地 VAD |
 | `AssistantSpeechStarted` / `AssistantSpeechEnded` | Handler | 首帧 TTS 播放 / 播放结束或被打断 |
 | `TranscriptDelta` | Handler | 用户或助手文本 |
-| `BackendStatus` | Handler | 后端连接 / 断开 |
+| `BackendStatus` / `ResponseError` | Handler | 后端连接状态及原因 / 单次回复错误 |
 | `ToolCallRequested` / `ToolCallFinished` | Handler | Tool 调用前后 |
-| `MotionAccepted` / `MotionRejected` | Task Manager | 动作开始 / 被拒绝 |
+| `MotionStarting` / `MotionAccepted` / `MotionRejected` | Task Manager | 提交 / 动作开始 / 被拒绝 |
 | `MotionProgress` | Task Manager | Motion feedback，10 Hz |
 | `MotionCompleted` / `MotionFailed` / `MotionCanceled` | Task Manager | 动作结果 |
 | `SafetyTriggered` | Task Manager | 安全层介入 |
@@ -224,10 +224,10 @@ sequenceDiagram
 | `wave` | 双手挥手 | ✓ | ✓ |
 | `salute` | 敬礼，参数 `side` | ✓ | ✓ |
 | `hug` | 预置环抱动作，仅无人接触演示 | | ✓ |
-| `handover` | 递物，参数 `side`，按固定时间松爪 | | ✓ |
+| `handover` | 提示定时松爪，用户按提示确认左／右手后提交 | | ✓ |
 | `get_robot_state` | 空闲/执行、当前动作、控制权 | ✓ | ✓ |
 | `get_task_status` | 动作任务的阶段和进度 | ✓ | ✓ |
-| `cancel_motion` | 取消当前动作，停稳后返回 | ✓ | ✓ |
+| `cancel_motion` | 取消本会话的待决动作，报告终态或未确认 | ✓ | ✓ |
 | `camera` | 抓帧交给后端理解 | 阶段 4 | |
 | `call_caregiver` | 请求人工协助 | 阶段 4 | |
 
@@ -239,7 +239,7 @@ sequenceDiagram
 |---|---|
 | 动作开始 | `{"status": "accepted", "task_id": "..."}` |
 | 动作被拒绝 | `{"status": "rejected", "reason": "busy" \| "not_owner" \| "invalid_goal" \| "safety_check_failed" \| ..., "message": "..."}` |
-| 取消 | `{"status": "canceled", "task_id": "..."}` 或 `{"status": "idle"}` |
+| 取消 | 本会话无目标时返回 `idle`。有目标时返回实际终态、`cancel_rejected` 或 `unconfirmed`。同时有多个待决目标时按 `results` 逐个报告 |
 | 查询 | 数据本身 |
 
 ### 结果回报
@@ -277,7 +277,7 @@ Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：�
 | 4 | 规划与安全检查 | `SAFETY_CHECK_FAILED` |
 | 5 | 两侧 JTC 与夹爪执行 | `CONTROLLER_FAILED` / `TIMEOUT` |
 
-这样拒绝原因总能通过 Result 回到模型。状态以 5 Hz 发布在 `/openarm/motion_manager/state`。
+启动和取消请求应答限时 5 秒。取得目标句柄前的停止请求会锁存。执行期间监测动作服务及反馈，失联、查无目标或 5 秒无反馈时报告 `unconfirmed`。取消获应答后最多等 5 秒确认停稳，之后仍跟踪到达的结果。应用不会自动重发运动目标。状态以 5 Hz 发布在 `/openarm/motion_manager/state`。
 
 ### 执行器
 
@@ -330,7 +330,7 @@ V1 是协作式仲裁：Gateway 不拦截命令，依赖各命令方遵守。持
 
 - 对话记录：用户、机器人、Tool 调用与结果。
 - 机器人状态、控制权持有者。
-- 当前动作进度与取消按钮；动作历史及失败、拒绝原因。
+- 本会话的启动中、运行中任务可按 ID 取消。页面保留活动任务与最近 50 条终态记录。
 - Profile、可用工具、后端连接状态。
 - 事件流。
 - 文本输入：作为一轮用户输入；`scripted` 后端下用 `/wave`、`/salute side=left` 直接触发 Tool。
@@ -371,18 +371,17 @@ N250 需要保证 1 kHz 控制链，不在其上运行 ASR、LLM、TTS 模型。
 
 ## 配置与运行
 
-复制 `.env.example` 为 `.env`。
+在 `conversation_app/` 复制 `.env.example` 为 `.env`。该凭据文件已被 Git 忽略。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `NURSE_BACKEND` | `scripted` | `realtime` / `pipeline` / `scripted` |
-| `REALTIME_WS_URL` / `REALTIME_API_KEY` / `REALTIME_MODEL` | — | `realtime` 后端 |
-| `PIPELINE_ASR_URL` / `PIPELINE_LLM_URL` / `PIPELINE_TTS_URL` | — | `pipeline` 后端 |
+| `NURSE_BACKEND` | `scripted` | `realtime` / `scripted` |
+| `REALTIME_WS_URL` / `REALTIME_API_KEY` / `REALTIME_MODEL` | — | 远端使用密钥时须用 `wss://`。模型变量为空时沿用 URL 查询参数 |
 | `NURSE_PROFILE` | `nurse` | 启动 Profile |
 | `AUDIO_INPUT_DEVICE` / `AUDIO_OUTPUT_DEVICE` | 系统默认 | 声卡名或索引 |
 | `LOCAL_VAD_ENABLED` | `true` | 关闭后只用后端 VAD |
-| `CAMERA_ENABLED` | `false` | 阶段 4 前保持关闭 |
 | `UI_HOST` / `UI_PORT` | `0.0.0.0` / `7860` | Web UI |
+| `UI_ALLOWED_ORIGINS` | UI 自身来源 | 逗号分隔的操作台完整来源，含协议和非默认端口 |
 
 ```bash
 cd /home/minipc/openarm && source setup.bash
@@ -472,7 +471,7 @@ src/openarm_vr_ik/             # 接入控制权申请
 
 1. 在 `src/nurse_conversation/tools/` 新建 `<name>.py`，文件名与 `Tool.name` 一致。
 2. 继承 `Tool`，填写 `name`、面向模型的 `description`、`parameters_schema` 和 `async __call__`。
-3. 只通过 `ToolContext` 访问机器人和相机，不在 Tool 内创建 ROS 节点。
+3. 只通过 `ToolContext` 访问机器人，不在 Tool 内创建 ROS 节点。
 4. 耗时的机器人操作交给 `ctx.tasks`，立即返回 `task_id`。
 5. 把名字加入需要它的 Profile 的 `tools`。
 

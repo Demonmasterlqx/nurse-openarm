@@ -1,68 +1,81 @@
-"""Background motion tasks: one goal in flight, history kept for queries."""
+"""Track this session's motion goals through their action results."""
 
 import asyncio
 import time
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass
 from uuid import uuid4
 
 from . import events
 from .event_bus import EventBus
-from .ports import Inject, MotionGoal, MotionHandle, MotionPort
+from .ports import (
+    Inject,
+    MotionGoal,
+    MotionPort,
+    MotionRefused,
+    MotionRequestNotSent,
+    MotionResult,
+    MotionUnconfirmed,
+)
+
+
+STOP_TIMEOUT = 5.0
 
 
 @dataclass
 class MotionTask:
-    task_id: str  # also the goal's request_id
+    task_id: str
     motion: str
     side: str
-    status: str  # "starting" | "running" | "succeeded" | "failed" | "canceled" | "rejected"
-    phase: str
-    progress: float
-    message: str
     started_at: float
-    finished_at: float | None
-    handle: MotionHandle | None
+    status: str = "starting"
+    phase: str = ""
+    progress: float = 0.0
+    reason: str = ""
+    message: str = ""
+    finished_at: float | None = None
+
+
+@dataclass
+class ActiveGoal:
+    # Cancellation may arrive before ROS answers send_goal_async.
+    handle: asyncio.Future
+    finished: asyncio.Future
+    cancel_request: asyncio.Task | None = None
+    announce_cancel: bool = False
 
 
 class TaskManager:
-    """Owns the life cycle of motion goals sent on behalf of tools and the UI.
-
-    There is no queue: Motion Manager runs one motion at a time and refuses the
-    rest, and the refusal is passed back to the model unchanged.
-
-    Outcome reporting via `inject` (wired to ConversationBackend.inject):
-      succeeded          -> respond=False  ("<motion> 已完成")
-      failed             -> respond=True
-      safety triggered   -> respond=True
-    canceled           -> respond=announce of the cancel_current() call that
-                          caused it (False from the tool, which already answers
-                          the model; True from the Web UI)
-
-    Every state change publishes the matching Motion* event on the bus.
-    """
-
-    def __init__(self, motion: MotionPort, bus: EventBus, speed_scale: float) -> None:
-        self.motion = motion
-        self.bus = bus
-        self.speed_scale = speed_scale
+    def __init__(self, motion: MotionPort, bus: EventBus, speed_scale: float, inject: Inject):
+        self.motion, self.bus, self.speed_scale, self.inject = motion, bus, speed_scale, inject
+        self.handover_side = ""
+        self.confirmation_utterance = None
         self.history: dict[str, MotionTask] = {}
-        self.watchers: dict[str, asyncio.Task] = {}
-        self.cancel_announcements: dict[str, bool] = {}
+        self.active: dict[str, ActiveGoal] = {}
+        self.watchers: set[asyncio.Task] = set()
 
-    def bind_inject(self, inject: Inject) -> None:
-        """Set after the backend exists; main.py calls this once before run()."""
-        self.inject = inject
+    def prepare_handover(self, side):
+        self.handover_side = side
+        self.confirmation_utterance = None
+        hand = "左" if side == "left" else "右"
+        message = f"夹爪将定时松开，请在递交点接住物品。准备好后请说或输入“确认{hand}手递物”。"
+        self.bus.publish(events.TranscriptDelta("system", uuid4().hex, message, True))
+        return {"status": "awaiting_confirmation", "message": message}
+
+    def confirm_handover(self, text, utterance=None):
+        if utterance is not None and utterance != self.confirmation_utterance:
+            return None
+        side = {"确认左手递物": "left", "确认右手递物": "right"}.get(text.strip(" 。！!，,\n"))
+        if side == self.handover_side:
+            self.handover_side = ""
+            return side
 
     async def start_motion(self, motion: str, side: str) -> dict:
-        """Submit a goal and wait until it starts or is refused.
-
-        Returns {"status": "accepted", "task_id": ...} or
-        {"status": "rejected", "reason": <MOTION_ERRORS value>, "message": ...}.
-        Then follows the goal in a background asyncio task until its result.
-        """
+        loop = asyncio.get_running_loop()
         task_id = uuid4().hex
-        task = MotionTask(task_id, motion, side, "starting", "", 0.0, "", time.time(), None, None)
+        task = MotionTask(task_id, motion, side, time.time())
         self.history[task_id] = task
+        active = self.active[task_id] = ActiveGoal(loop.create_future(), loop.create_future())
+        self.bus.publish(events.MotionStarting(task_id, motion, side, t=task.started_at))
         pending = []
 
         def feedback(update):
@@ -74,107 +87,143 @@ class TaskManager:
                     events.MotionProgress(task_id, update.phase, update.progress, update.elapsed)
                 )
 
-        goal = MotionGoal(motion, side, self.speed_scale, task_id)
         try:
-            task.handle = await self.motion.submit(goal, feedback)
-            early = await task.handle.started()
-        except RuntimeError as exc:
-            task.status, task.message, task.finished_at = (
-                "failed",
-                str(exc),
-                time.time(),
+            handle = await self.motion.submit(
+                MotionGoal(motion, side, self.speed_scale, task_id), feedback
             )
-            self.bus.publish(events.MotionFailed(task_id, "controller_failed", str(exc)))
-            raise
+            active.handle.set_result(handle)
+            early = await handle.started()
+        except (MotionUnconfirmed, MotionRefused) as exc:
+            if not active.handle.done():
+                active.handle.set_result(None)
+            reason = "unconfirmed" if isinstance(exc, MotionUnconfirmed) else "refused"
+            early = MotionResult(False, reason, str(exc))
         if early is not None and not early.success:
-            task.handle = None
-            task.status, task.message, task.finished_at = (
-                "rejected",
-                early.message,
-                time.time(),
-            )
-            self.bus.publish(events.MotionRejected(task_id, motion, early.error, early.message))
-            if early.error == "safety_check_failed":
-                self.bus.publish(events.SafetyTriggered(task_id, early.message))
-                await self.inject(f"{motion} 安全检查失败：{early.message}", True)
-            return {
-                "status": "rejected",
-                "reason": early.error,
-                "message": early.message,
-            }
+            return await self._finish(task, early)
         task.status = "running"
         self.bus.publish(events.MotionAccepted(task_id, motion, side))
         for update in pending:
             feedback(update)
-        self.watchers[task_id] = asyncio.create_task(self._follow(task))
+        self._watch(self._follow(task, handle))
         return {"status": "accepted", "task_id": task_id}
 
-    async def _follow(self, task):
-        task_id = task.task_id
+    def _watch(self, job):
+        watcher = asyncio.create_task(job)
+        self.watchers.add(watcher)
+        watcher.add_done_callback(self._watcher_done)
+
+    def _watcher_done(self, watcher):
+        self.watchers.discard(watcher)
+        if not watcher.cancelled() and (error := watcher.exception()) is not None:
+            watcher.get_loop().call_exception_handler(
+                {
+                    "message": "motion result notification failed",
+                    "exception": error,
+                    "task": watcher,
+                }
+            )
+
+    async def _follow(self, task, handle):
         try:
-            result = await task.handle.result()
-            task.finished_at, task.message, task.phase = time.time(), result.message, ""
-            if result.success:
-                task.status, task.progress = "succeeded", 1.0
-                event = events.MotionCompleted(task_id)
-                text, respond = f"{task.motion} 已完成", False
-            elif result.error == "canceled":
-                task.status = "canceled"
-                event = events.MotionCanceled(task_id)
-                text, respond = (
-                    f"{task.motion} 已取消",
-                    self.cancel_announcements.get(task_id, False),
-                )
-            else:
-                task.status = "failed"
-                event = events.MotionFailed(task_id, result.error, result.message)
-                text, respond = f"{task.motion} 失败：{result.message}", True
-                if result.error == "safety_check_failed":
-                    self.bus.publish(events.SafetyTriggered(task_id, result.message))
-            self.bus.publish(event)
+            result = await handle.result()
+        except MotionUnconfirmed as exc:
+            result = MotionResult(False, "unconfirmed", f"执行及停稳状态未确认：{exc}")
+        await self._finish(task, result)
+
+    async def _finish(self, task, result):
+        active = self.active.pop(task.task_id)
+        task_id = task.task_id
+        task.finished_at, task.message, task.phase = time.time(), result.message, ""
+        task.reason = result.error if not result.success else ""
+        if result.success:
+            task.status, task.progress = "succeeded", 1.0
+            event = events.MotionCompleted(task_id)
+            text, respond = f"{task.motion} 已完成", False
+        elif result.error == "canceled":
+            task.status = "canceled"
+            event = events.MotionCanceled(task_id)
+            text, respond = f"{task.motion} 已取消", active.announce_cancel
+        elif task.status == "starting" and result.error != "unconfirmed":
+            task.status = "rejected"
+            event = events.MotionRejected(
+                task_id,
+                task.motion,
+                task.side,
+                task.started_at,
+                task.reason,
+                task.message,
+                t=task.finished_at,
+            )
+            text, respond = f"{task.motion} 安全检查失败：{task.message}", True
+        else:
+            task.status = "unconfirmed" if result.error == "unconfirmed" else "failed"
+            event = events.MotionFailed(task_id, task.reason, task.message)
+            text, respond = f"{task.motion} {task.message}", True
+        self.bus.publish(event)
+        if task.reason == "safety_check_failed":
+            self.bus.publish(events.SafetyTriggered(task_id, task.message))
+        reply = {"status": task.status, "task_id": task_id}
+        if task.status in {"failed", "rejected", "unconfirmed"}:
+            reply.update(reason=task.reason, message=task.message)
+        active.finished.set_result(reply)
+        if task.status != "rejected" or task.reason == "safety_check_failed":
             await self.inject(text, respond)
-        finally:
-            task.handle = None
-            self.watchers.pop(task_id)
-            self.cancel_announcements.pop(task_id, None)
+        if task.status == "rejected":
+            return {"status": "rejected", "reason": task.reason, "message": task.message}
+        return reply
 
-    async def cancel_current(self, announce: bool) -> dict:
-        """Cancel the running task and wait for its result.
+    async def _cancel(self, task_id, active, announce):
+        handle = await asyncio.shield(active.handle)
+        try:
+            if handle is not None and not active.finished.done():
+                active.announce_cancel = announce
+                await handle.cancel()
+            async with asyncio.timeout(STOP_TIMEOUT):
+                return await asyncio.shield(active.finished)
+        except (MotionRefused, MotionUnconfirmed, TimeoutError) as exc:
+            if active.finished.done():
+                return active.finished.result()
+            if isinstance(exc, (MotionRefused, MotionRequestNotSent)):
+                active.cancel_request, active.announce_cancel = None, False
+            if isinstance(exc, MotionRefused):
+                return {"status": "cancel_rejected", "task_id": task_id, "message": str(exc)}
+            message = "取消后停稳结果未确认"
+            if not isinstance(exc, TimeoutError):
+                message += f"：{exc}"
+            if announce:
+                self._watch(self.inject(f"{self.history[task_id].motion} {message}", True))
+            return {"status": "unconfirmed", "task_id": task_id, "message": message}
 
-        Returns {"status": "canceled", "task_id": ...}, or
-        {"status": "idle"} when nothing is running.
-        """
-        task = next((t for t in reversed(self.history.values()) if t.status == "running"), None)
-        if task is None:
+    async def cancel_current(self, announce: bool, task_id: str = "") -> dict:
+        if not task_id:
+            self.handover_side = ""
+        targets = [task_id] if task_id else list(self.active)
+        requests = []
+        for key in targets:
+            active = self.active.get(key)
+            if active is not None:
+                if active.cancel_request is None:
+                    active.cancel_request = asyncio.create_task(self._cancel(key, active, announce))
+                requests.append(asyncio.shield(active.cancel_request))
+        if not requests:
             return {"status": "idle"}
-        watcher = self.watchers[task.task_id]
-        if task.task_id not in self.cancel_announcements:
-            self.cancel_announcements[task.task_id] = announce
-            await task.handle.cancel()
-        await asyncio.shield(watcher)
-        if task.status == "canceled":
-            return {"status": "canceled", "task_id": task.task_id}
-        return {"status": "idle"}
+        replies = await asyncio.gather(*requests)
+        if len(replies) == 1:
+            return replies[0]
+        return {"results": replies}
 
     def status(self, task_id: str = "") -> dict:
-        """Task as a dict without `handle`; latest task when task_id is empty;
-        {"status": "none"} when there is no such task."""
         key = task_id or next(reversed(self.history), "")
-        if key not in self.history:
-            return {"status": "none"}
-        return {
-            f.name: getattr(self.history[key], f.name)
-            for f in fields(MotionTask)
-            if f.name != "handle"
-        }
+        return asdict(self.history[key]) if key in self.history else {"status": "none"}
 
     def snapshot(self) -> list[dict]:
-        """All tasks of this run, newest first, for the Web UI."""
         return [self.status(key) for key in reversed(self.history)]
 
     async def close(self):
-        """Detach result listeners when the session ends; accepted robot goals continue."""
-        watchers = list(self.watchers.values())
-        for watcher in watchers:
-            watcher.cancel()
-        await asyncio.gather(*watchers, return_exceptions=True)
+        workers = [
+            *self.watchers,
+            *(a.cancel_request for a in self.active.values() if a.cancel_request),
+        ]
+        for worker in workers:
+            worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)

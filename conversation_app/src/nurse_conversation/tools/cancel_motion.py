@@ -5,7 +5,7 @@ class CancelMotion(Tool):
     name = "cancel_motion"
     description = (
         "Stop the running motion. Call immediately when the user asks the robot to "
-        "stop or not to move. Returns after the arms have come to rest."
+        "stop or not to move. Only canceled confirms a controlled stop. Report an unconfirmed result to the user."
     )
     parameters_schema = NO_ARGS
 

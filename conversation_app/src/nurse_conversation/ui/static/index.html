@@ -23,8 +23,9 @@
       <ol id="transcript" class="transcript" aria-live="polite"></ol>
       <form id="composer" class="composer">
         <input id="text" type="text" autocomplete="off" placeholder="输入文字作为一轮用户输入，scripted 后端可用 /wave、/salute side=left">
-        <button type="submit">发送</button>
+        <button id="send" type="submit" disabled>发送</button>
       </form>
+      <span id="delivery" role="status"></span>
     </section>
 
     <aside class="side">
@@ -42,6 +43,7 @@
           <h2>动作任务</h2>
           <button id="cancel" class="danger" disabled>取消动作</button>
         </div>
+        <span id="cancel-result" role="status"></span>
         <div id="current" class="current empty">无进行中的动作</div>
         <ol id="tasks" class="tasks"></ol>
       </section>
