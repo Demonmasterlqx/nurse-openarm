@@ -18,10 +18,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <cinttypes>
-#include <openarm/damiao_motor/dm_motor_control.hpp>
-#include <stdexcept>
-#include <thread>
+#include <openarm/damiao_motor/dm_motor_device.hpp>
 #include <vector>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
@@ -102,8 +99,14 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
   }
   // Parse ee_type (default: parallel_link for v10)
   it = info.hardware_parameters.find("ee_type");
-  gripper_motor_per_joint_ = (it != info.hardware_parameters.end() && it->second == "pinch_gripper")
-                                 ? 1.0 : PARALLEL_MOTOR_RAD_PER_M;
+  const auto ee_type = it != info.hardware_parameters.end() ? it->second : "parallel_link";
+  const auto ratio = gripper_transmission(ee_type, hand_);
+  if (!ratio) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "Unsupported ee_type '%s' (hand=%s)",
+                 ee_type.c_str(), hand_ ? "true" : "false");
+    return false;
+  }
+  gripper_motor_per_joint_ = *ratio;
   if (hand_) {
     it = info.hardware_parameters.find("kp_hand");
     if (it != info.hardware_parameters.end()) {
@@ -122,33 +125,6 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
   return true;
 }
 
-void OpenArmHW::generate_joint_names() {
-  joint_names_.clear();
-  // TODO: read from urdf properly and sort in the future.
-  // Currently, the joint names are hardcoded for order consistency to align
-  // with hardware. Generate arm joint names: openarm_{arm_prefix}joint{N}
-  for (size_t i = 1; i <= ARM_DOF; ++i) {
-    std::string joint_name =
-        "openarm_" + arm_prefix_ + "joint" + std::to_string(i);
-    joint_names_.push_back(joint_name);
-  }
-
-  // Generate gripper joint name if enabled
-  if (hand_) {
-    std::string gripper_joint_name = "openarm_" + arm_prefix_ + "finger_joint1";
-    joint_names_.push_back(gripper_joint_name);
-    RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Added gripper joint: %s",
-                gripper_joint_name.c_str());
-  } else {
-    RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"),
-                "Gripper joint NOT added because hand_=false");
-  }
-
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"),
-              "Generated %zu joint names for arm prefix '%s'",
-              joint_names_.size(), arm_prefix_.c_str());
-}
-
 hardware_interface::CallbackReturn OpenArmHW::on_init(
     const hardware_interface::HardwareInfo& info) {
   if (hardware_interface::SystemInterface::on_init(info) !=
@@ -157,18 +133,6 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
   }
   // Parse configuration
   if (!parse_config(info)) {
-    return CallbackReturn::ERROR;
-  }
-
-  // Generate joint names based on arm prefix
-  generate_joint_names();
-
-  // Validate joint count (7 arm joints + optional gripper)
-  size_t expected_joints = ARM_DOF + (hand_ ? 1 : 0);
-  if (joint_names_.size() != expected_joints) {
-    RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"),
-                 "Generated %zu joint names, expected %zu", joint_names_.size(),
-                 expected_joints);
     return CallbackReturn::ERROR;
   }
 
@@ -191,277 +155,84 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
                                  DEFAULT_GRIPPER_RECV_CAN_ID);
   }
 
+  auto& collection = openarm_->get_master_can_device_collection();
+  auto& socket = collection.get_can_socket();
+  bus_.emplace(socket.get_socket_fd(), can_fd_, socket.get_bus_status(),
+               feedback_timeout_, feedback_timeout_action_);
+  auto& axes = bus_->axes;
+  axes.reserve(ARM_DOF + hand_);
+  const auto motor = [&](uint32_t recv_id) -> const Motor& {
+    auto& device = *collection.get_devices().at(recv_id);
+    return static_cast<openarm::damiao_motor::DMCANDevice&>(device).get_motor();
+  };
+  const auto prefix = "openarm_" + arm_prefix_;
   for (size_t i = 0; i < ARM_DOF; ++i) {
-    links_.push_back(&openarm_->get_arm().get_link_stats(i));
+    axes.emplace_back(motor(DEFAULT_RECV_CAN_IDS[i]), prefix + "joint" + std::to_string(i + 1),
+                      1.0, kp_[i], kd_[i]);
   }
-  if (hand_) links_.push_back(&openarm_->get_gripper().get_link_stats(0));
-  prepare_enable_frames();
-
-  // Initialize state and command vectors based on generated joint count
-  const size_t total_joints = joint_names_.size();
-  pos_commands_.resize(total_joints, 0.0);
-  vel_commands_.resize(total_joints, 0.0);
-  tau_commands_.resize(total_joints, 0.0);
-  kp_commands_ = kp_;
-  kd_commands_ = kd_;
   if (hand_) {
-    kp_commands_.push_back(gripper_kp_);
-    kd_commands_.push_back(gripper_kd_);
+    axes.emplace_back(motor(DEFAULT_GRIPPER_RECV_CAN_ID), prefix + "finger_joint1",
+                      gripper_motor_per_joint_, gripper_kp_, gripper_kd_);
   }
-  pos_states_.resize(total_joints, 0.0);
-  vel_states_.resize(total_joints, 0.0);
-  tau_states_.resize(total_joints, 0.0);
-
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"),
-              "OpenArm V10 Simple HW initialized successfully");
-
   return CallbackReturn::SUCCESS;
 }
 
-hardware_interface::CallbackReturn OpenArmHW::on_configure(
-    const rclcpp_lifecycle::State& /*previous_state*/) {
-  // Set callback mode to ignore during configuration
+hardware_interface::CallbackReturn OpenArmHW::on_configure(const rclcpp_lifecycle::State&) {
   openarm_->refresh_all();
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  openarm_->recv_all();
-
   return CallbackReturn::SUCCESS;
 }
 
-std::vector<hardware_interface::StateInterface>
-OpenArmHW::export_state_interfaces() {
-  std::vector<hardware_interface::StateInterface> state_interfaces;
-  for (size_t i = 0; i < joint_names_.size(); ++i) {
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-        joint_names_[i], hardware_interface::HW_IF_POSITION, &pos_states_[i]));
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-        joint_names_[i], hardware_interface::HW_IF_VELOCITY, &vel_states_[i]));
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
-        joint_names_[i], hardware_interface::HW_IF_EFFORT, &tau_states_[i]));
+std::vector<hardware_interface::StateInterface> OpenArmHW::export_state_interfaces() {
+  std::vector<hardware_interface::StateInterface> interfaces;
+  for (auto& axis : bus_->axes) {
+    interfaces.emplace_back(axis.name, hardware_interface::HW_IF_POSITION, &axis.measured.position);
+    interfaces.emplace_back(axis.name, hardware_interface::HW_IF_VELOCITY, &axis.measured.velocity);
+    interfaces.emplace_back(axis.name, hardware_interface::HW_IF_EFFORT, &axis.measured.effort);
   }
-
-  return state_interfaces;
+  return interfaces;
 }
 
-std::vector<hardware_interface::CommandInterface>
-OpenArmHW::export_command_interfaces() {
-  std::vector<hardware_interface::CommandInterface> command_interfaces;
-  // TODO: consider exposing only needed interfaces to avoid undefined behavior.
-  for (size_t i = 0; i < joint_names_.size(); ++i) {
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
-        joint_names_[i], hardware_interface::HW_IF_POSITION,
-        &pos_commands_[i]));
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
-        joint_names_[i], hardware_interface::HW_IF_VELOCITY,
-        &vel_commands_[i]));
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
-        joint_names_[i], hardware_interface::HW_IF_EFFORT, &tau_commands_[i]));
-    command_interfaces.emplace_back(joint_names_[i], HW_IF_KP, &kp_commands_[i]);
-    command_interfaces.emplace_back(joint_names_[i], HW_IF_KD, &kd_commands_[i]);
+std::vector<hardware_interface::CommandInterface> OpenArmHW::export_command_interfaces() {
+  std::vector<hardware_interface::CommandInterface> interfaces;
+  for (auto& axis : bus_->axes) {
+    interfaces.emplace_back(axis.name, hardware_interface::HW_IF_POSITION, &axis.command.q);
+    interfaces.emplace_back(axis.name, hardware_interface::HW_IF_VELOCITY, &axis.command.dq);
+    interfaces.emplace_back(axis.name, hardware_interface::HW_IF_EFFORT, &axis.command.tau);
+    interfaces.emplace_back(axis.name, HW_IF_KP, &axis.command.kp);
+    interfaces.emplace_back(axis.name, HW_IF_KD, &axis.command.kd);
   }
-
-  return command_interfaces;
+  return interfaces;
 }
 
-hardware_interface::CallbackReturn OpenArmHW::on_activate(
-    const rclcpp_lifecycle::State& /*previous_state*/) {
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Activating OpenArm V10...");
-  openarm_->set_callback_mode_all(openarm::damiao_motor::CallbackMode::STATE);
-  openarm_->enable_all();
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-  openarm_->recv_all(0);
-  return_to_zero();
-  // Replies from before control starts do not count as a lost enable.
-  for (size_t i = 0; i < links_.size(); ++i) {
-    reenable_history_[i] = {links_[i]->responses};
-  }
-  first_write_.reset();
-
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "OpenArm V10 activated");
-  return CallbackReturn::SUCCESS;
+hardware_interface::CallbackReturn OpenArmHW::on_activate(const rclcpp_lifecycle::State&) {
+  return bus_->activate() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
-hardware_interface::CallbackReturn OpenArmHW::on_deactivate(
-    const rclcpp_lifecycle::State& /*previous_state*/) {
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Deactivating OpenArm V10...");
-
-  // Disable all motors (like full_arm.cpp exit)
-  for (int i = 0; i < 3; ++i) {
-    openarm_->disable_all();
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    openarm_->recv_all();
-  }
-
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "OpenArm V10 deactivated");
-  return CallbackReturn::SUCCESS;
+hardware_interface::CallbackReturn OpenArmHW::on_deactivate(const rclcpp_lifecycle::State&) {
+  return bus_->deactivate() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
-namespace {
-
-openarm::damiao_motor::DMCANDevice* find_device(
-    openarm::damiao_motor::DMDeviceCollection& collection, uint32_t send_can_id) {
-  for (const auto& entry : collection.get_device_collection().get_devices()) {
-    if (entry.second->get_send_can_id() == send_can_id) {
-      return static_cast<openarm::damiao_motor::DMCANDevice*>(entry.second.get());
-    }
-  }
-  throw std::runtime_error("no motor with send CAN id " + std::to_string(send_can_id));
+hardware_interface::return_type OpenArmHW::read(const rclcpp::Time&, const rclcpp::Duration&) {
+  return bus_->read(Clock::now()) ? hardware_interface::return_type::OK
+                                  : hardware_interface::return_type::ERROR;
 }
 
-}  // namespace
-
-void OpenArmHW::prepare_enable_frames() {
-  for (size_t i = 0; i < ARM_DOF; ++i) {
-    devices_[i] = find_device(openarm_->get_arm(), DEFAULT_SEND_CAN_IDS[i]);
-  }
-  if (hand_) devices_[ARM_DOF] = find_device(openarm_->get_gripper(), DEFAULT_GRIPPER_SEND_CAN_ID);
-  for (size_t i = 0; i < links_.size(); ++i) {
-    const auto packet =
-        openarm::damiao_motor::CanPacketEncoder::create_enable_command(devices_[i]->get_motor());
-    enable_frames_[i] = devices_[i]->create_can_frame(packet.send_can_id, packet.data);
-    enable_fd_frames_[i] = devices_[i]->create_canfd_frame(packet.send_can_id, packet.data);
-  }
-}
-
-void OpenArmHW::reenable_disabled_motors(std::chrono::steady_clock::time_point now) {
-  auto& socket = openarm_->get_arm().get_device_collection().get_can_socket();
-  for (size_t i = 0; i < links_.size(); ++i) {
-    const auto [history, enable] = on_motor_status(
-        reenable_history_[i], devices_[i]->get_motor().get_error_code(), links_[i]->responses, now);
-    reenable_history_[i] = history;
-    if (!enable) continue;
-    if (can_fd_) {
-      socket.write_canfd_frame(enable_fd_frames_[i]);
-    } else {
-      socket.write_can_frame(enable_frames_[i]);
-    }
-    RCLCPP_WARN_THROTTLE(rclcpp::get_logger("OpenArmHW"), steady_clock_, 1000,
-                         "%s reported disabled, re-enabling (%" PRIu64 " times)",
-                         joint_names_[i].c_str(), history.count);
-  }
-}
-
-hardware_interface::return_type OpenArmHW::read(
-    const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
-  // In STATE callback mode every MIT command in write() is answered with a
-  // state frame. A per-cycle refresh doubles the bus load at 1 kHz.
-  openarm_->recv_all(0);
-  const auto now = std::chrono::steady_clock::now();
-  reenable_disabled_motors(now);
-  if (first_reply_window_elapsed(first_write_, now, feedback_timeout_)) {
-    for (size_t i = 0; i < links_.size(); ++i) {
-      const auto& link = *links_[i];
-      if (!link.is_stale(feedback_timeout_)) continue;
-      const auto [history, result] = on_feedback_timeout(
-          feedback_timeout_action_, timeout_history_[i], link.responses, now);
-      timeout_history_[i] = history;
-      if (result == TimeoutResult::Error) {
-        RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms",
-                     joint_names_[i].c_str(), link.since_last_response().count() / 1000.0);
-        return hardware_interface::return_type::ERROR;
-      }
-      if (result == TimeoutResult::Warn) {
-        RCLCPP_WARN(rclcpp::get_logger("OpenArmHW"), "%s: no feedback for %.3f ms (timeouts: %" PRIu64 ")",
-                    joint_names_[i].c_str(), link.since_last_response().count() / 1000.0, history.count);
-      }
-    }
-  }
-
-  // Read arm joint states
-  const auto& arm_motors = openarm_->get_arm().get_motors();
-  for (size_t i = 0; i < ARM_DOF && i < arm_motors.size(); ++i) {
-    pos_states_[i] = arm_motors[i].get_position();
-    vel_states_[i] = arm_motors[i].get_velocity();
-    tau_states_[i] = arm_motors[i].get_torque();
-  }
-
-  // Read gripper state if enabled
-  if (hand_ && joint_names_.size() > ARM_DOF) {
-    const auto& gripper_motors = openarm_->get_gripper().get_motors();
-    if (!gripper_motors.empty()) {
-      const auto state = gripper_joint_state(gripper_motors[0], gripper_motor_per_joint_);
-      pos_states_[ARM_DOF] = state.position;
-      vel_states_[ARM_DOF] = state.velocity;
-      tau_states_[ARM_DOF] = state.effort;
-    }
-  }
-
+hardware_interface::return_type OpenArmHW::write(const rclcpp::Time&, const rclcpp::Duration&) {
+  bus_->write();
   return hardware_interface::return_type::OK;
 }
 
-hardware_interface::return_type OpenArmHW::write(
-    const rclcpp::Time& /*time*/, const rclcpp::Duration& /*period*/) {
-  // Control arm motors with MIT control
-  std::vector<openarm::damiao_motor::MITParam> arm_params;
-  for (size_t i = 0; i < ARM_DOF; ++i) {
-    arm_params.push_back({kp_commands_[i], kd_commands_[i], pos_commands_[i],
-                          vel_commands_[i], tau_commands_[i]});
-  }
-  openarm_->get_arm().mit_control_all(arm_params);
-  // Control gripper if enabled
-  if (hand_ && joint_names_.size() > ARM_DOF) {
-    const double motor_command = pos_commands_[ARM_DOF] * gripper_motor_per_joint_;
-    const double motor_torque = tau_commands_[ARM_DOF] / gripper_motor_per_joint_;
-    openarm_->get_gripper().mit_control_all(
-        {{kp_commands_[ARM_DOF], kd_commands_[ARM_DOF], motor_command, 0.0, motor_torque}});
-  }
-  if (!first_write_) first_write_ = std::chrono::steady_clock::now();
-  // Collect early replies now. The next read drains the rest before update.
-  openarm_->recv_all(0);
+hardware_interface::return_type OpenArmHW::prepare_command_mode_switch(
+    const std::vector<std::string>&, const std::vector<std::string>&) {
+  // All exported interfaces can be claimed independently. Commit holds only on perform.
   return hardware_interface::return_type::OK;
 }
 
-void OpenArmHW::return_to_zero() {
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Returning to zero position...");
-
-  const auto arm_motors = openarm_->get_arm().get_motors();
-  const double gripper_start = hand_ ? openarm_->get_gripper().get_motor()->get_position() : 0.0;
-  const int steps = 200;
-  const int step_ms = 10;
-
-  for (int step = 0; step <= steps; ++step) {
-    double t = static_cast<double>(step) / steps;  // 0.0 → 1.0
-
-    std::vector<openarm::damiao_motor::MITParam> arm_params;
-    for (size_t i = 0; i < ARM_DOF; ++i) {
-      const double start = arm_motors[i].get_position();
-      double target = start + t * (ZERO_POSITION[i] - start);
-      arm_params.push_back({kp_[i], kd_[i], target, 0.0, 0.0});
-    }
-    openarm_->get_arm().mit_control_all(arm_params);
-
-    if (hand_) {
-      const double target = (1.0 - t) * gripper_start;
-      openarm_->get_gripper().mit_control_all(
-          {{GRIPPER_KP, GRIPPER_KD, target, 0.0, 0.0}});
-    }
-
-    openarm_->recv_all();
-    std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
-  }
-
-  RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Reached zero position");
+hardware_interface::return_type OpenArmHW::perform_command_mode_switch(
+    const std::vector<std::string>&, const std::vector<std::string>& stop) {
+  bus_->release(stop);
+  return hardware_interface::return_type::OK;
 }
-
-// void OpenArmHW::return_to_zero() {
-//   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"), "Returning to zero
-//   position...");
-
-//   // Return arm to zero with MIT control
-//   std::vector<openarm::damiao_motor::MITParam> arm_params;
-//   for (size_t i = 0; i < ARM_DOF; ++i) {
-//     arm_params.push_back({kp_[i], kd_[i], 0.0, 0.0, 0.0});
-//   }
-//   openarm_->get_arm().mit_control_all(arm_params);
-
-//   // Return gripper to zero if enabled
-//   if (hand_) {
-//     openarm_->get_gripper().mit_control_all(
-//         {{GRIPPER_KP, GRIPPER_KD, GRIPPER_JOINT_0_POSITION, 0.0, 0.0}});
-//   }
-//   std::this_thread::sleep_for(std::chrono::microseconds(1000));
-//   openarm_->recv_all();
-// }
 
 }  // namespace openarm_hardware
 

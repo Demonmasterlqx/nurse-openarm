@@ -30,13 +30,15 @@ find_package(rclcpp_lifecycle REQUIRED)
 find_package(OpenArmCAN REQUIRED)
 
 add_library(${PROJECT_NAME} SHARED
+  src/motor_feedback.cpp
   src/openarm_simple_hardware.cpp
 )
 
 target_include_directories(
   ${PROJECT_NAME}
-  PRIVATE
-  include
+  PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
 )
 
 target_link_libraries(${PROJECT_NAME}
@@ -54,6 +56,7 @@ pluginlib_export_plugin_description_file(hardware_interface openarm_hardware.xml
 
 install(
   TARGETS ${PROJECT_NAME}
+  EXPORT export_${PROJECT_NAME}
   DESTINATION lib
   )
 
@@ -61,6 +64,7 @@ install(DIRECTORY include/
 DESTINATION include
 )
 
+ament_export_targets(export_${PROJECT_NAME} HAS_LIBRARY_TARGET)
 ament_export_include_directories(
   include
 )
@@ -70,16 +74,24 @@ ament_export_libraries(
 )
 ament_export_dependencies(
   hardware_interface
-  openarm_can
+  OpenArmCAN
   pluginlib
   rclcpp
+  rclcpp_lifecycle
 )
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_motor_feedback test/test_motor_feedback.cpp)
   target_include_directories(test_motor_feedback PRIVATE include)
-  target_link_libraries(test_motor_feedback OpenArmCAN::openarm_can)
+  target_link_libraries(test_motor_feedback ${PROJECT_NAME} OpenArmCAN::openarm_can)
+  ament_add_test(downstream_package_config GENERATE_RESULT_FOR_RETURN_CODE_ZERO
+    COMMAND ${CMAKE_CTEST_COMMAND} --build-and-test ${CMAKE_CURRENT_SOURCE_DIR}/test/downstream
+            ${CMAKE_CURRENT_BINARY_DIR}/test_downstream --build-generator "${CMAKE_GENERATOR}"
+            --build-noclean --build-options
+            -Dopenarm_hardware_DIR=${CMAKE_INSTALL_PREFIX}/share/${PROJECT_NAME}/cmake
+            --test-command consumer
+    TIMEOUT 180)
 endif()
 
 ament_package()

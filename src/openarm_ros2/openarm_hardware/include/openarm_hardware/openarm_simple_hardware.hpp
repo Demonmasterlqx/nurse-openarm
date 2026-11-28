@@ -14,12 +14,10 @@
 
 #pragma once
 
-#include <array>
 #include <chrono>
 #include <memory>
 #include <openarm/can/socket/openarm.hpp>
 #include <openarm/damiao_motor/dm_motor_constants.hpp>
-#include <openarm/damiao_motor/dm_motor_device.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -30,19 +28,10 @@
 #include "hardware_interface/types/hardware_interface_return_values.hpp"
 #include "openarm_hardware/motor_feedback.hpp"
 #include "openarm_hardware/visibility_control.h"
-#include "rclcpp/clock.hpp"
-#include "rclcpp/macros.hpp"
 #include "rclcpp_lifecycle/state.hpp"
 
 namespace openarm_hardware {
 
-/**
- * @brief Simplified OpenArm V10 Hardware Interface
- *
- * This is a simplified version that uses the OpenArm CAN API directly,
- * following the pattern from full_arm.cpp example. Much simpler than
- * the original implementation.
- */
 class OpenArmHW : public hardware_interface::SystemInterface {
  public:
   OpenArmHW();
@@ -79,12 +68,17 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   hardware_interface::return_type write(
       const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
+  TEMPLATES__ROS2_CONTROL__VISIBILITY_PUBLIC
+  hardware_interface::return_type prepare_command_mode_switch(
+      const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
+  TEMPLATES__ROS2_CONTROL__VISIBILITY_PUBLIC
+  hardware_interface::return_type perform_command_mode_switch(
+      const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
+
  private:
   // V10 default configuration
-  static constexpr size_t ARM_DOF = 7;
   static constexpr char HW_IF_KP[] = "kp";
   static constexpr char HW_IF_KD[] = "kd";
-  static constexpr bool ENABLE_GRIPPER = true;
 
   // Default motor configuration for V10
   const std::vector<openarm::damiao_motor::MotorType> DEFAULT_MOTOR_TYPES = {
@@ -111,11 +105,8 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   std::vector<double> kp_ = {70.0, 70.0, 70.0, 60.0, 10.0, 10.0, 10.0};
   std::vector<double> kd_ = {2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5};
 
-  const double GRIPPER_KP = 5.0;
-  const double GRIPPER_KD = 0.1;
-
-  double gripper_kp_ = GRIPPER_KP;
-  double gripper_kd_ = GRIPPER_KD;
+  double gripper_kp_ = 5.0;
+  double gripper_kd_ = 0.1;
 
   // Configuration
   std::string can_interface_;
@@ -125,50 +116,10 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   bool can_fd_;
   std::chrono::milliseconds feedback_timeout_{20};
   TimeoutAction feedback_timeout_action_ = TimeoutAction::Warn;
-  std::array<TimeoutHistory, ARM_DOF + 1> timeout_history_{};
-  std::optional<std::chrono::steady_clock::time_point> first_write_;
-  std::vector<const openarm::damiao_motor::MotorLinkStats*> links_;
-
-  // OpenArm instance
   std::unique_ptr<openarm::can::socket::OpenArm> openarm_;
+  std::optional<MotorBus> bus_;
 
-  // Generated joint names for this arm instance
-  std::vector<std::string> joint_names_;
-
-  // ROS2 control state and command vectors
-  std::vector<double> pos_commands_;
-  std::vector<double> vel_commands_;
-  std::vector<double> tau_commands_;
-  std::vector<double> kp_commands_;
-  std::vector<double> kd_commands_;
-  std::vector<double> pos_states_;
-  std::vector<double> vel_states_;
-  std::vector<double> tau_states_;
-
-  static constexpr std::array<double, ARM_DOF> ZERO_POSITION = {
-      0.0,  // joint1
-      0.0,  // joint2
-      0.0,  // joint3
-      0.0,  // joint4
-      0.0,  // joint5
-      0.0,  // joint6
-      0.0,  // joint7
-  };
-
-  // Re-enabling motors that report DISABLED during control. Frames are built
-  // once so the 1 kHz read path does not allocate.
-  std::array<openarm::damiao_motor::DMCANDevice*, ARM_DOF + 1> devices_{};
-  std::array<can_frame, ARM_DOF + 1> enable_frames_{};
-  std::array<canfd_frame, ARM_DOF + 1> enable_fd_frames_{};
-  std::array<ReenableHistory, ARM_DOF + 1> reenable_history_{};
-  rclcpp::Clock steady_clock_{RCL_STEADY_TIME};
-
-  // Helper methods
-  void return_to_zero();
-  void prepare_enable_frames();
-  void reenable_disabled_motors(std::chrono::steady_clock::time_point now);
   bool parse_config(const hardware_interface::HardwareInfo& info);
-  void generate_joint_names();
 };
 
 }  // namespace openarm_hardware

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22)
+project(openarm_hardware_consumer LANGUAGES C CXX)
+find_package(openarm_hardware REQUIRED)
+add_executable(consumer main.cpp)
+ament_target_dependencies(consumer openarm_hardware)

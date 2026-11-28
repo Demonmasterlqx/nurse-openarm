@@ -2,101 +2,87 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
-#include <openarm/damiao_motor/dm_motor_constants.hpp>
-#include <openarm/damiao_motor/dm_motor_device.hpp>
+#include <openarm/canbus/can_socket.hpp>
+#include <openarm/damiao_motor/dm_motor_control.hpp>
+#include <rclcpp/logger.hpp>
 
 namespace openarm_hardware {
 
-// Parallel-link position is in metres. The pinch gripper uses radians directly.
+using Motor = openarm::damiao_motor::Motor;
+using MITParam = openarm::damiao_motor::MITParam;
+using Clock = std::chrono::steady_clock;
+inline constexpr size_t ARM_DOF = 7;
 inline constexpr double PARALLEL_MOTOR_RAD_PER_M = -1.0472 / 0.044;
 
-struct GripperJointState {
-  double position, velocity, effort;
-};
-
-inline GripperJointState gripper_joint_state(const openarm::damiao_motor::Motor& motor,
-                                            double motor_per_joint) {
-  // Conjugate effort preserves power: joint effort * joint speed = motor torque * motor speed.
-  return {motor.get_position() / motor_per_joint, motor.get_velocity() / motor_per_joint,
-          motor.get_torque() * motor_per_joint};
-}
-
-// A motor answers an enable frame only in its next reply, so each motor gets
-// at most one enable frame per interval.
-inline constexpr std::chrono::milliseconds REENABLE_INTERVAL{100};
-
-struct ReenableHistory {
-  std::uint64_t responses = 0;
-  std::uint64_t count = 0;
-  std::chrono::steady_clock::time_point next_enable = std::chrono::steady_clock::time_point::min();
-};
-
-struct ReenableUpdate {
-  ReenableHistory history;
-  bool enable;
-};
-
-// Only a reply received since the last check counts: a motor that went silent
-// keeps reporting the status of its last frame.
-inline ReenableUpdate on_motor_status(ReenableHistory history, std::uint8_t status,
-                                      std::uint64_t responses,
-                                      std::chrono::steady_clock::time_point now) {
-  const bool fresh = responses != history.responses;
-  history.responses = responses;
-  if (!fresh || status != static_cast<std::uint8_t>(openarm::damiao_motor::MotorError::DISABLED) ||
-      now < history.next_enable) {
-    return {history, false};
-  }
-  history.next_enable = now + REENABLE_INTERVAL;
-  ++history.count;
-  return {history, true};
-}
-
-// Homing replies can be stale while the other arm homes. Give the first
-// cyclic command a full reply window, even when the link is already stale.
-inline bool first_reply_window_elapsed(
-    std::optional<std::chrono::steady_clock::time_point> first_write,
-    std::chrono::steady_clock::time_point now, std::chrono::milliseconds timeout) {
-  return first_write && now - *first_write > timeout;
+inline std::optional<double> gripper_transmission(std::string_view ee_type, bool hand) {
+  if (ee_type == "pinch_gripper") return 1.0;
+  if (ee_type == "parallel_link" || (!hand && ee_type.empty())) return PARALLEL_MOTOR_RAD_PER_M;
+  return std::nullopt;
 }
 
 enum class TimeoutAction { Warn, Stop };
-enum class TimeoutResult { Continue, Warn, Error };
-
 inline std::optional<TimeoutAction> parse_timeout_action(std::string_view value) {
   if (value == "warn") return TimeoutAction::Warn;
   if (value == "stop") return TimeoutAction::Stop;
   return std::nullopt;
 }
 
-struct TimeoutHistory {
-  std::optional<std::uint64_t> responses_at_timeout;
-  std::uint64_t count = 0;
-  std::chrono::steady_clock::time_point next_warning = std::chrono::steady_clock::time_point::min();
+struct JointState {
+  double position{}, velocity{}, effort{};
 };
 
-struct TimeoutUpdate {
-  TimeoutHistory history;
-  TimeoutResult result;
+struct MotorAxis {
+  MotorAxis(const Motor& device, std::string joint, double ratio, double kp, double kd);
+  void hold(double position);
+
+  const Motor& motor;
+  std::string name;
+  double motor_per_joint, kp, kd;
+  JointState measured;
+  MITParam command{};  // ROS joint coordinates, with motor-side gains.
+  std::uint64_t valid_samples{}, malformed_frames{}, timeouts{};
+  std::optional<Clock::time_point> last_sample;
+  uint8_t status{};
+  bool timed_out{};
+  Clock::time_point next_enable{};
 };
 
-inline TimeoutUpdate on_feedback_timeout(
-    TimeoutAction action, TimeoutHistory history, std::uint64_t responses,
-    std::chrono::steady_clock::time_point now) {
-  if (action == TimeoutAction::Stop) return {history, TimeoutResult::Error};
-  // A new reply separates two outages, even if the next read is already late.
-  if (history.responses_at_timeout != responses) {
-    history.responses_at_timeout = responses;
-    ++history.count;
-  }
-  if (now < history.next_warning) return {history, TimeoutResult::Continue};
-  history.next_warning = now + std::chrono::seconds(1);
-  return {history, TimeoutResult::Warn};
-}
+// One side of the robot. The caller owns the socket and the SDK motor objects.
+class MotorBus {
+ public:
+  MotorBus(int fd, bool can_fd, openarm::canbus::BusStatus& bus_status,
+           std::chrono::milliseconds timeout, TimeoutAction action);
+  std::vector<MotorAxis> axes;
+  bool activate();
+  bool deactivate();
+  bool read(Clock::time_point now);
+  void write();
+  void release(const std::vector<std::string>& interfaces);
+
+ private:
+  bool send(const MotorAxis& axis, const std::array<uint8_t, 8>& data);
+  bool discard_pending(Clock::time_point deadline);
+  bool receive(Clock::time_point now, bool monitor_status);
+  bool accept_frame(MotorAxis& axis, const canfd_frame& frame, Clock::time_point now,
+                    bool monitor_status);
+
+  int fd_;
+  bool can_fd_;
+  openarm::canbus::BusStatus& bus_status_;
+  std::chrono::milliseconds timeout_;
+  TimeoutAction action_;
+  rclcpp::Logger logger_;
+  bool active_{};
+  canfd_frame tx_frame_{};
+  std::vector<uint8_t> decode_buffer_;
+};
 
 }  // namespace openarm_hardware
