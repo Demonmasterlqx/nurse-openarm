@@ -66,6 +66,8 @@ ros2 run openarm_mit_bringup openarm_mode trajectory
 
 `openarm_mode` 向 `/controller_manager/switch_controller` 发送一次 `STRICT`、`activate_asap` 请求。进入 teleop 时停用两个手臂 JTC，使两侧 MIT 接收 `/{side}_mit_controller/reference`。切回时重新激活两个手臂 JTC。两侧夹爪始终接收 `gripper_cmd` 和 `/{side}_gripper_controller/reference`（`std_msgs/msg/Float64`），后到的有效输入生效。严格切换要求当前处于相反模式。WebXR 和脚本目标都使用 trajectory 模式，IK 接管和退出期间两侧 JTC 保持 active。[遥操作说明](../../vr_teleop/README.md)
 
+MIT 双臂和 MoveIt 入口都启动 `command_gateway`，即使设置了 `vr_ik:=false`。VR 接管双手前和 `care_motion_server` 执行动作前，都向 Gateway 申请双臂与夹爪的独占租约。护理动作持权时 VR 保持空闲，VR 持权时动作请求返回 `NOT_OWNER`。
+
 ### 拖动示教与恢复阻抗
 
 `ros2 run openarm_mit_bringup openarm_mode gravity` 和 `openarm_mode impedance` 分别调用左右 MIT 的 `~/set_control_mode` 服务，JTC 保持当前状态。可用 `ros2 topic echo /left_mit_controller/control_mode --qos-durability transient_local --once` 读取已生效的模式。

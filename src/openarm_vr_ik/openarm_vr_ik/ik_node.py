@@ -10,6 +10,7 @@ import rclpy
 from openarm_control import Kinematics, ik_params_from_args, setup_from_args
 from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from openarm_control_msgs.msg import EndEffectorTarget
+from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from std_msgs.msg import Bool, Float64
@@ -56,6 +57,13 @@ class IkNode(ArmNode):
                 Float64, f"/{side}_gripper_controller/reference", 1
             )
         self.create_subscription(Bool, "/vr/enable", self.set_enabled, LATCHED)
+        self.acquire = self.create_client(AcquireControl, "/openarm/control/acquire")
+        self.release = self.create_client(ReleaseControl, "/openarm/control/release")
+        self.owned = False
+        self.pending = None
+        self.releasing = None
+        self.next_acquire = 0.0
+        self.expires = 0.0
         self.create_timer(self.period, self.tick)
 
     def measurement(self, q):
@@ -81,6 +89,14 @@ class IkNode(ArmNode):
             for side in SIDES:
                 self.publish_point(side, self.previous[side], [0.0] * 7)
         self.previous = None
+        if self.owned or self.pending is not None:
+            if self.pending is not None:
+                self.acquire.remove_pending_request(self.pending)
+                self.pending = None
+            self.releasing = self.release.call_async(ReleaseControl.Request(owner="vr"))
+            self.release_deadline = time.monotonic() + 1.0
+            self.owned = False
+            self.next_acquire = 0.0
         self.received.clear()
         self.targets.clear()
 
@@ -94,13 +110,46 @@ class IkNode(ArmNode):
             f"VR control {'enabled' if self.enabled else 'disabled'}"
         )
 
+    def lease(self, now, wanted):
+        if self.releasing is not None:
+            if not self.releasing.done():
+                if now < self.release_deadline:
+                    return False
+                self.release.remove_pending_request(self.releasing)
+            self.releasing = None
+        if self.owned and now >= self.expires:
+            self.stop()
+            wanted = False
+        if wanted and self.pending is None and now >= self.next_acquire:
+            self.next_acquire = now + 0.3
+            if self.acquire.service_is_ready():
+                self.sent = now
+                self.pending = self.acquire.call_async(AcquireControl.Request(owner="vr", lease_s=1.0))
+        if self.pending is not None:
+            if self.pending.done():
+                granted = self.pending.result().granted
+                self.pending = None
+                if granted:
+                    self.owned = True
+                    self.expires = self.sent + 1.0
+                    if not wanted or now >= self.expires:
+                        self.stop()
+                elif self.owned:
+                    self.stop()
+            elif now >= self.sent + 1.0:
+                self.acquire.remove_pending_request(self.pending)
+                self.pending = None
+        return self.owned
+
     def tick(self):
-        if not self.enabled:
-            return
         now = time.monotonic()
         fresh = sum(now - stamp <= self.timeout for stamp in self.received.values())
+        ready = fresh == len(SIDES) and self.measured is not None
+        wanted = self.enabled and (ready if self.previous is None else bool(fresh))
+        if not self.lease(now, wanted) or not self.enabled:
+            return
         if self.previous is None:
-            if fresh != len(SIDES) or self.measured is None:
+            if not ready:
                 return
             self.kin.sync(self.measured.ravel())
             self.previous = {side: q[:7] for side, q in zip(SIDES, self.measured)}

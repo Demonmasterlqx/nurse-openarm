@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>openarm_command_gateway</name>
+  <version>0.1.0</version>
+  <description>Lease arbitration for OpenArm command sources.</description>
+  <maintainer email="minipc@linge-umi-nux-14.localdomain">linge</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <exec_depend>openarm_control_msgs</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

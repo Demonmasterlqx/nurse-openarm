@@ -129,3 +129,22 @@ def test_mirror_fk(model):
     left, right = model.fk(np.r_[q * MIRROR, q, OPEN, OPEN], names).values()
     reflect = np.diag([1, -1, 1, 1])
     np.testing.assert_allclose(left[0], reflect @ right[0] @ reflect, atol=1e-10)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_plan_and_controlled_stop(name, model, check):
+    from openarm_care_motions.executor import plan, stop_segment
+
+    path = plan(model, check, name, "right", 1.0, np.r_[MIRROR * REST, REST, OPEN, OPEN], {}).path
+    profile = ACTION_PROFILES[name]
+    for t in np.linspace(path.times[1], path.times[-1], 25):
+        stop = stop_segment(path, t, profile)
+        for start, original in zip(stop.sample(0), path.sample(t)):
+            np.testing.assert_allclose(start[:14], original[:14], atol=1e-10)
+        duration = stop.times[-1]
+        assert duration >= 0.3 and duration / 0.05 == pytest.approx(round(duration / 0.05))
+        _, v, a = stop.sample(duration)
+        np.testing.assert_allclose([v, a], 0, atol=1e-10)
+        q, _, acc = stop.sample(np.linspace(0, duration, 501))
+        assert abs(acc[:, :14]).max() <= LIMITS[profile].acceleration
+        assert np.allclose(q[:, 14:], path.spline(t)[14:])

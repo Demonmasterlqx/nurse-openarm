@@ -102,6 +102,11 @@ def control_nodes(version, robot_description, control_mode):
         names.extend(["-p", str(BRINGUP_CONFIG / "openarm_v1_tips.yaml")])
     return [
         Node(
+            package="openarm_command_gateway",
+            executable="command_gateway",
+            output="screen",
+        ),
+        Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",
             parameters=[robot_description],

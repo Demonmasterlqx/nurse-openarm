@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <array>
 #include <memory>
+#include <optional>
+#include <tuple>
 #include <vector>
 
 #include <fcl/geometry/bvh/BVH_model.h>
@@ -30,8 +32,9 @@ class CollisionMeshes {
     }
   }
 
-  py::object first_contact(const py::array_t<double>& transforms) {
+  std::optional<std::tuple<py::ssize_t, size_t, size_t>> first_contact(const py::array_t<double>& transforms) {
     const auto p = transforms.unchecked<4>();
+    py::gil_scoped_release release;  // Lease and cancel callbacks run during validation.
     for (py::ssize_t k = 0; k < p.shape(0); ++k) {
       for (size_t i = 0; i < objects_.size(); ++i) {
         fcl::Transform3d tf = fcl::Transform3d::Identity();
@@ -46,10 +49,10 @@ class CollisionMeshes {
         if (!a->getAABB().overlap(b->getAABB())) continue;
         fcl::CollisionResultd result;
         if (fcl::collide(a.get(), b.get(), fcl::CollisionRequestd(), result))
-          return py::make_tuple(k, i, j);
+          return std::make_tuple(k, i, j);
       }
     }
-    return py::none();
+    return std::nullopt;
   }
 
  private:

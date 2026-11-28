@@ -43,6 +43,10 @@ def ik(monkeypatch, request):
     kin = Mock()
     kin.solve.return_value = np.tile([10.0] * 7 + [0.044], 2)
     monkeypatch.setattr(ik_node, "Kinematics", Mock(return_value=kin))
+    client = Mock()
+    client.call_async.return_value.done.return_value = True
+    client.call_async.return_value.result.return_value.granted = True
+    monkeypatch.setattr(ArmNode, "create_client", Mock(return_value=client))
     node = ik_node.IkNode()
     joints = "".join(
         f'<joint name="{JOINTS[s][-1]}"><limit lower="0" upper="0.08"/></joint>'
@@ -205,3 +209,28 @@ def test_start_disabled_waits_for_enable(ik):
     for side in SIDES:
         node.arm[side].publish.assert_called_once()
         node.finger[side].publish.assert_called_once()
+
+
+def test_lease_grant_and_denied_renewal(ik):
+    node, sub, now = ik
+    feedback(sub, 0.1)
+    for side in SIDES:
+        send_target(sub, side)
+    request = node.acquire.call_async.return_value
+    request.done.return_value = False
+    node.tick()
+    node.kin.solve.assert_not_called()
+    request.done.return_value = True
+    request.result.return_value.granted = False
+    node.tick()
+    node.kin.solve.assert_not_called()
+    for granted in (True, False):
+        now.return_value += 0.31
+        for side in SIDES:
+            send_target(sub, side)
+        request.result.return_value.granted = granted
+        node.tick()
+    assert node.kin.solve.call_count == 1
+    assert node.previous is None and not node.owned
+    for side in SIDES:
+        assert list(last_point(node, side).velocities) == [0.0] * 7

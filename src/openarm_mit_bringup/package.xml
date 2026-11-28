@@ -29,6 +29,7 @@
   <exec_depend>moveit_ros_move_group</exec_depend>
   <exec_depend>moveit_simple_controller_manager</exec_depend>
   <exec_depend>openarm_bimanual_moveit_config</exec_depend>
+  <exec_depend>openarm_command_gateway</exec_depend>
   <exec_depend>openarm_control_msgs</exec_depend>
   <exec_depend>openarm_description</exec_depend>
   <exec_depend>openarm_hardware</exec_depend>
