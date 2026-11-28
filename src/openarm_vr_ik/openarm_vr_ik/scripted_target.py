@@ -32,10 +32,12 @@ class ScriptedTarget(ArmNode):
         self.kin = Kinematics(setup_from_args(self.model_args(ik=False)))
         self.period = 1 / self.parameter("tick_hz", DEFAULT_TICK_HZ)
         self.targets = {
-            side: self.create_publisher(EndEffectorTarget, f"/vr/{side}/target", LATEST)
+            side: self.create_publisher(
+                EndEffectorTarget, f"/vr/scripted/{side}/target", LATEST
+            )
             for side in SIDES
         }
-        self.enable_pub = self.create_publisher(Bool, "/vr/enable_request", 1)
+        self.enable_pub = self.create_publisher(Bool, "/vr/scripted/enable_request", 1)
         self.active = False
         self.measured = self.starts = None
         self.create_subscription(Bool, "/vr/active", self.engagement, LATCHED)

@@ -74,6 +74,7 @@ def test_frame_outputs(node):
         {
             "type": "frame",
             "sequence": 1,
+            "sample_us": 1000000,
             "pose_reference": dict(IDENTITY_POSE),
             "pose_right": dict(IDENTITY_POSE),
             "trigger_right": 0.5,
@@ -216,6 +217,7 @@ def test_session_start_resets_state(node, monkeypatch):
 def _hand_frame(sequence=1):
     return {
         "sequence": sequence,
+        "sample_us": 1000000,
         "pose_reference": dict(IDENTITY_POSE),
         "pose_right": dict(IDENTITY_POSE),
         "pose_left": dict(IDENTITY_POSE),

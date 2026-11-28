@@ -177,6 +177,7 @@ if (navigator.xr) {
     const response = {
       type: "frame",
       time: time,
+      sample_us: Math.floor((performance.timeOrigin + Math.min(time, performance.now())) * 1000),
     };
     // Read before the controller check below, so a consumer driving something
     // from head motion keeps tracking while the controllers are off or asleep.

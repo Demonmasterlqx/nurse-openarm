@@ -16,8 +16,9 @@ from openarm_vr_ik.qos import LATCHED, LATEST
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
 from scipy.spatial.transform import Rotation
-from std_msgs.msg import Bool, Float32, String
+from std_msgs.msg import Bool, Empty, Float32, String
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
 TF_FRAMES = {
@@ -76,7 +77,7 @@ class TfBridge(Node):
         super().__init__("openarm_vr_ros2_pub")
         self.targets = {
             f"target_{side}": self.create_publisher(
-                EndEffectorTarget, f"/vr/{side}/target", LATEST
+                EndEffectorTarget, f"/vr/webxr/{side}/target", LATEST
             )
             for side in SIDES
         }
@@ -90,8 +91,8 @@ class TfBridge(Node):
                 self.controls[f"{axis}_{side}"] = self.create_publisher(
                     Float32, f"/vr/{side}/{axis}", LATEST
                 )
-        self.enable_pub = self.create_publisher(Bool, "/vr/enable_request", 1)
-        self.create_subscription(Bool, "/vr/enable", self.on_enable, LATCHED)
+        self.enable_pub = self.create_publisher(Bool, "/vr/webxr/enable_request", 10)
+        self.toggle_pub = self.create_publisher(Empty, "/vr/webxr/toggle", 10)
         self.b_pressed = False
         self.status_pub = self.create_publisher(String, "/vr/status", LATCHED)
         self.target_times = dict.fromkeys(self.targets, -float("inf"))
@@ -105,10 +106,6 @@ class TfBridge(Node):
         )
         self.status = "waiting"
         self.status_pub.publish(String(data=self.status))
-        self.enabled = None
-
-    def on_enable(self, msg):
-        self.enabled = msg.data
 
     def set_status(self, status):
         if status != self.status:
@@ -119,8 +116,8 @@ class TfBridge(Node):
         pub = self.controls[name]
         pub.publish(pub.msg_type(data=data))
         if name == "button_b":
-            if data and not self.b_pressed and self.enabled is not None:
-                self.enable_pub.publish(Bool(data=not self.enabled))
+            if data and not self.b_pressed:
+                self.toggle_pub.publish(Empty())
             self.b_pressed = data
 
     def description(self, msg):
@@ -170,11 +167,15 @@ class TfBridge(Node):
                 else:
                     if name in self.targets:
                         pose = value.field("pose")[0].values.to_numpy()
-                        stamp = self.get_clock().now().to_msg()
+                        sample_ns = event["metadata"]["sample_ns"]
+                        stamp = Time(nanoseconds=sample_ns).to_msg()
                         self.targets[name].publish(
                             target_message(pose[:7], pose[7], stamp)
                         )
-                        self.target_times[name] = now
+                        age = (self.get_clock().now().nanoseconds - sample_ns) * 1e-9
+                        self.target_times[name] = (
+                            now - age if age >= 0 else -float("inf")
+                        )
                     pending[name] = value
             if ready or self.status != "waiting":
                 if now - min(self.target_times.values()) <= 0.1:

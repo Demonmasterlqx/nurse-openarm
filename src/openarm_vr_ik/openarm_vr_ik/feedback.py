@@ -9,7 +9,6 @@ import numpy as np
 from openarm_control import register_common_args, register_ik_args
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
-from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
@@ -18,6 +17,10 @@ from .qos import LATCHED, LATEST
 
 
 DEFAULT_TICK_HZ = 100.0
+
+
+def stamp_ns(stamp):
+    return stamp.sec * 1_000_000_000 + stamp.nanosec
 
 
 class ArmNode(Node):
@@ -71,21 +74,21 @@ class ArmNode(Node):
         )
 
     def joint_state(self, msg):
+        received = time.monotonic()
+        sample = stamp_ns(msg.header.stamp)
+        age = (self.get_clock().now().nanoseconds - sample) * 1e-9
         if not self.grippers:
             return
         values = dict(zip(msg.name, msg.position))
         if not all(name in values for side in SIDES for name in JOINTS[side]):
             return
         q = np.array([[values[n] for n in JOINTS[side]] for side in SIDES])
-        age = (
-            self.get_clock().now().nanoseconds
-            - Time.from_msg(msg.header.stamp).nanoseconds
-        ) * 1e-9
         if not 0 <= age <= self.feedback_timeout or not np.isfinite(q).all():
             self.measured_at = -float("inf")
             self.measurement(None)
             return
         for row, side in zip(q, SIDES):
             row[7] = self.grippers[side].to_ik(row[7])
-        self.measured_at = time.monotonic() - age
+        self.measured_stamp = sample
+        self.measured_at = received - age
         self.measurement(q)

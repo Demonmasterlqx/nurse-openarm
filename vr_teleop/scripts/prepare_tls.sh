@@ -12,6 +12,13 @@ if [[ -e tls ]]; then
     printf 'Missing or empty TLS file: %s\n' "${missing[@]}" >&2
     exit 1
   fi
+  openssl verify -purpose sslserver -trusted tls/root.crt tls/server.crt
+  cert_pub=$(openssl x509 -in tls/server.crt -noout -pubkey)
+  key_pub=$(openssl pkey -in tls/server.key -passin pass: -pubout)
+  if [[ $cert_pub != "$key_pub" ]]; then
+    echo 'server.key does not match server.crt. Restore the matching pair or renew with the original CA.' >&2
+    exit 1
+  fi
   echo 'Certificates already exist in config/tls. Keeping the existing files.'
   exit 0
 fi

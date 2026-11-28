@@ -16,13 +16,16 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
-from ament_index_python.packages import get_package_share_path
-from builtin_interfaces.msg import Duration
+from ament_index_python.packages import get_package_prefix, get_package_share_path
+from builtin_interfaces.msg import Duration, Time
 from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from controller_manager_msgs.msg import ControllerManagerActivity
-from openarm_control_msgs.msg import EndEffectorTarget
+from openarm_control_msgs.msg import ControlOwner, EndEffectorTarget
+from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from openarm_vr_ik.mapping import JOINTS, SIDES
 from openarm_vr_ik.scripted_target import PERIOD
+from openarm_vr_ik.qos import LATCHED, LATEST
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
@@ -69,16 +72,45 @@ def check_circle(samples, targets, start, arm_type):
         assert lower - 1e-6 <= min(fingers) <= max(fingers) <= upper + 1e-6
 
 
-def hold_times(refs):
-    held = {}
-    for side in SIDES:
-        (prior_stamp, previous), (stamp, point) = refs[side]
-        assert not point.velocities and point.positions == previous.positions, (
-            f"{side} hold {stamp:.6f}, prior {prior_stamp:.6f}, "
-            f"joint delta={np.asarray(point.positions) - previous.positions}, velocities={point.velocities}"
+def seconds(stamp):
+    return stamp.sec + stamp.nanosec * 1e-9
+
+
+def adopted_hold(
+    after, arms, fingers, jtc_states, gripper_states, writers=("ik", "gateway")
+):
+    """First controller samples that reached one writer's arm and gripper endpoints."""
+    adopted = []
+    for writer in writers:
+        if not arms[writer] or not fingers[writer]:
+            continue
+        t, q = arms[writer][-1]
+        tf, opening = fingers[writer][-1]
+        if min(t, tf) < after:
+            continue
+        if writer == "ik" and (len(arms[writer]) < 2 or q != arms[writer][-2][1]):
+            continue
+        arm = next(
+            (
+                ts
+                for ts, position, speed in jtc_states
+                if ts >= t
+                and speed <= 1e-6
+                and np.allclose(position, q, rtol=0, atol=1e-6)
+            ),
+            None,
         )
-        held[side] = stamp
-    return held
+        finger = next(
+            (
+                ts
+                for ts, goal, target in gripper_states
+                if ts >= tf and abs(goal - opening) < 1e-6 and abs(target - goal) < 1e-6
+            ),
+            None,
+        )
+        if arm is not None and finger is not None:
+            adopted.append(max(arm, finger))
+    return min(adopted, default=None)
 
 
 def check_tracking(transitions, references, cancellations, start, end):
@@ -89,9 +121,14 @@ def check_tracking(transitions, references, cancellations, start, end):
         t - start for t, active in transitions if start < t <= end and not active
     ]
     assert not dropouts, f"IK left tracking during circle at {np.round(dropouts, 3)} s"
-    assert not any(start <= t <= end for t in cancellations), "JTC cancel during circle"
+    assert not any(start <= t <= end for t in cancellations), (
+        "gateway hold or JTC cancel during circle"
+    )
     for side, stamps in references.items():
         gaps = np.diff([start, *(t for t in stamps if start < t < end), end])
+        print(
+            f"{side} IK reference gaps, p95={np.percentile(gaps, 95) * 1000:.2f} ms, max={gaps.max() * 1000:.2f} ms"
+        )
         assert gaps.max() <= 0.1, (
             f"{side} reference gap {gaps.max():.3f} s during circle"
         )
@@ -119,6 +156,17 @@ def check_action(node, samples):
     goal = FollowJointTrajectory.Goal(
         trajectory=JointTrajectory(joint_names=JOINTS[side][:7], points=[point])
     )
+    acquire = node.create_client(AcquireControl, "/openarm/control/acquire")
+    release = node.create_client(ReleaseControl, "/openarm/control/release")
+    lease_s = 5.0
+    expires = time.monotonic() + lease_s
+    grant = result(
+        node,
+        acquire.call_async(AcquireControl.Request(owner="moveit", lease_s=lease_s)),
+    )
+    assert grant.granted, grant
+    if time.monotonic() >= expires:
+        raise TimeoutError("moveit lease expired before goal submission")
     handle = result(node, client.send_goal_async(goal))
     assert handle.accepted
     action = result(node, handle.get_result_async())
@@ -130,6 +178,10 @@ def check_action(node, samples):
         "measured action goal",
         lambda: np.allclose(samples[-1][1][0][:7], target, atol=1e-5, rtol=0),
     )
+    assert result(
+        node,
+        release.call_async(ReleaseControl.Request(owner="moveit", token=grant.token)),
+    ).released
     print(
         f"FollowJointTrajectory SUCCEEDED, measured right joint4={samples[-1][1][0][3]:.6f} rad"
     )
@@ -137,12 +189,28 @@ def check_action(node, samples):
 
 def check(node, logfile, arm_type):
     wait_for_chain(node)
+    executable = (
+        Path(get_package_prefix("openarm_vr_ik")) / "lib/openarm_vr_ik/observe_commands"
+    )
+    observer = subprocess.Popen([executable])
+    try:
+        check_stream(node, logfile, arm_type)
+    finally:
+        observer.send_signal(signal.SIGINT)
+        observer.wait(timeout=5)
+
+
+def check_stream(node, logfile, arm_type):
     samples, activities, transitions = [], [], []
     reference_times = {side: [] for side in SIDES}
-    cancellations = []
+    gateway_events, owners = [], []
+    cancels = {s: [] for s in SIDES}
     enable = node.create_publisher(Bool, "/vr/enable_request", 1)
     targets = {side: [] for side in SIDES}
-    refs = {side: deque(maxlen=2) for side in SIDES}
+    arms = {s: {w: [] for w in ("ik", "gateway")} for s in SIDES}
+    fingers = {s: {w: [] for w in ("ik", "gateway")} for s in SIDES}
+    jtc_states = {s: deque(maxlen=1000) for s in SIDES}
+    gripper_states = {s: deque(maxlen=1000) for s in SIDES}
 
     def sample(msg):
         feedback = dict(zip(msg.name, msg.position))
@@ -156,14 +224,66 @@ def check(node, logfile, arm_type):
             (stamp.sec + stamp.nanosec * 1e-9, (p.x, p.y, p.z, r.w, r.x, r.y, r.z))
         )
 
-    def reference(side, msg, info):
-        stamp = info["received_timestamp"] * 1e-9
-        if not msg.points:  # The gateway also publishes JTC cancels on lease expiry.
-            cancellations.append(stamp)
-            return
+    def reference(side, writer, msg):
+        stamp = seconds(
+            msg.header.stamp
+        )  # DDS source time captured by observe_commands.
         (point,) = msg.points
-        reference_times[side].append(stamp)
-        refs[side].append((stamp, point))
+        arms[side][writer].append((stamp, point.positions))
+        if writer == "ik":
+            reference_times[side].append(stamp)
+        else:
+            gateway_events.append(stamp)
+
+    def opening(side, writer, msg):
+        fingers[side][writer].append((seconds(msg.header.stamp), msg.position[0]))
+
+    def cancel(side, msg):
+        cancels[side].append(seconds(msg))
+        gateway_events.append(seconds(msg))
+
+    def jtc(side, msg):
+        ref = msg.reference
+        if len(ref.positions) == 7 and len(ref.velocities) == 7:
+            jtc_states[side].append(
+                (
+                    seconds(msg.header.stamp),
+                    ref.positions,
+                    max(map(abs, ref.velocities)),
+                )
+            )
+
+    def gripper(side, msg):
+        fields = msg.interface_values[0]
+        state = dict(zip(fields.interface_names, fields.values))
+        gripper_states[side].append(
+            (seconds(msg.header.stamp), state["goal"], state["target"])
+        )
+
+    def held(side, after, writers=("ik", "gateway")):
+        return adopted_hold(
+            after,
+            arms[side],
+            fingers[side],
+            jtc_states[side],
+            gripper_states[side],
+            writers,
+        )
+
+    def wait_parked(after):
+        until(
+            node,
+            "both gateway holds, cancel-all and idle after parking",
+            lambda: all(
+                cancels[s]
+                and cancels[s][-1] >= after
+                and held(s, after, writers=("gateway",))
+                for s in SIDES
+            )
+            and any(ts >= after and parking for ts, _, parking in owners)
+            and owners[-1][0] >= after
+            and owners[-1][1:] == ("", False),
+        )
 
     def engagement(msg, info):
         transitions.append((info["source_timestamp"] * 1e-9, msg.data))
@@ -183,19 +303,34 @@ def check(node, logfile, arm_type):
         activities.append,
         QoSProfile(depth=20, durability=DurabilityPolicy.TRANSIENT_LOCAL),
     )
+    node.create_subscription(
+        ControlOwner,
+        "/openarm/control/owner",
+        lambda msg: owners.append((seconds(msg.header.stamp), msg.owner, msg.parking)),
+        LATCHED,
+    )
     for side in SIDES:
         node.create_subscription(
             EndEffectorTarget,
-            f"/vr/{side}/target",
+            f"/vr/scripted/{side}/target",
             partial(target, side),
             qos_profile_sensor_data,
         )
-        node.create_subscription(
-            JointTrajectory,
-            f"/{side}_joint_trajectory_controller/joint_trajectory",
-            partial(reference, side),
-            100,
-        )
+        base = f"/vr_command_observer/{side}"
+        for writer in ("ik", "gateway"):
+            node.create_subscription(
+                JointTrajectory,
+                f"{base}/{writer}",
+                partial(reference, side, writer),
+                100,
+            )
+            node.create_subscription(
+                JointState,
+                f"{base}/{writer}_finger",
+                partial(opening, side, writer),
+                100,
+            )
+        node.create_subscription(Time, f"{base}/cancel", partial(cancel, side), 10)
     executor = rclpy.get_global_executor()
     executor.add_node(node)
     until(
@@ -230,12 +365,33 @@ def check(node, logfile, arm_type):
                 lambda: transitions
                 and transitions[-1][1]
                 and all(targets.values())
-                and all(refs.values()),
+                and all(reference_times.values()),
                 timeout=90,
             )
             start = time.time() + 1.0
             while time.time() < start + 2 * PERIOD:
                 executor.spin_once(timeout_sec=0.05)
+            # These four 1 kHz state streams are needed for the stop measurements.
+            for side in SIDES:
+                node.create_subscription(
+                    JointTrajectoryControllerState,
+                    f"/{side}_joint_trajectory_controller/controller_state",
+                    partial(jtc, side),
+                    LATEST,
+                )
+                node.create_subscription(
+                    DynamicJointState,
+                    f"/{side}_gripper_controller/controller_state",
+                    partial(gripper, side),
+                    LATEST,
+                )
+            until(
+                node,
+                "live controller references before source loss",
+                lambda: all(jtc_states.values())
+                and all(gripper_states.values())
+                and transitions[-1][1],
+            )
             # This launch owns only the target. Signal it directly to time the disable.
             children = Path(f"/proc/{launch.pid}/task/{launch.pid}/children")
             (pid,) = map(int, children.read_text().split())
@@ -248,28 +404,40 @@ def check(node, logfile, arm_type):
                 check_tracking(
                     transitions,
                     reference_times,
-                    cancellations,
+                    gateway_events,
                     start,
                     start + 2 * PERIOD,
                 )
                 assert transitions and not transitions[-1][1], (
                     f"IK still active after source loss: {transitions[-6:]}"
                 )
-                paused = hold_times(refs)
+                assert all(
+                    owner == "vr" and not parking
+                    for ts, owner, parking in owners
+                    if start <= ts <= start + 2 * PERIOD
+                ), "VR lease changed during circle"
+                lost = min(targets[s][-1][0] for s in SIDES)
+                until(
+                    node,
+                    "controller references adopted lost-source holds",
+                    lambda: all(held(s, lost) for s in SIDES),
+                )
+                paused = {s: held(s, lost) for s in SIDES}
                 for side, stamp in paused.items():
                     last_target = targets[side][-1][0]
                     check_loss_delay(last_target, stamp)
                     print(
                         f"{side} lost-source timeout, last target to zero endpoint={(stamp - last_target) * 1000:.2f} ms"
                     )
+                wait_parked(lost)
             finally:
                 os.kill(pid, signal.SIGCONT)
             until(
                 node,
                 "tracking resumed on both arms",
                 lambda: all(
-                    refs[s][-1][0] > paused[s]
-                    and refs[s][-1][1].positions != refs[s][0][1].positions
+                    arms[s]["ik"][-1][0] > paused[s]
+                    and arms[s]["ik"][-1][1] != arms[s]["ik"][-2][1]
                     for s in SIDES
                 ),
             )
@@ -277,14 +445,21 @@ def check(node, logfile, arm_type):
             os.kill(pid, signal.SIGINT)
             until(node, "scripted process exit", lambda: launch.poll() is not None)
             assert launch.returncode == 0
-            last_refs = hold_times(refs)
-            for side, held in last_refs.items():
+            until(
+                node,
+                "controller references adopted SIGINT holds",
+                lambda: all(held(s, stopped) for s in SIDES),
+            )
+            for side in SIDES:
+                adopted = held(side, stopped)
                 print(
-                    f"{side} normal stop, SIGINT to zero endpoint={(held - stopped) * 1000:.2f} ms"
+                    f"{side} normal stop, SIGINT to zero endpoint={(adopted - stopped) * 1000:.2f} ms"
                 )
-                assert 0 <= held - stopped <= 0.1
+                assert 0 <= adopted - stopped <= 0.1
+            wait_parked(stopped)
+            counts = {s: len(reference_times[s]) for s in SIDES}
             check_action(node, samples)
-            assert all(refs[s][-1][0] == last_refs[s] for s in SIDES), (
+            assert all(len(reference_times[s]) == counts[s] for s in SIDES), (
                 "IK published in IDLE"
             )
             assert node.get_node_names().count("openarm_vr_ik") == 1

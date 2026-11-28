@@ -45,6 +45,7 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
     state = webxr._ConnectionState()
     webxr._process_frame(
         {
+            "sample_us": 2799000,
             "pose_reference": web_pose([0.31, 1.42, -0.12], [0.2, -0.3, 0.4]),
             "pose_left": web_pose([-0.22, 1.18, -0.37], [-0.4, 0.1, 0.6]),
             "pose_right": web_pose([0.17, 1.05, -0.21], [0.3, -0.5, -0.2]),
@@ -54,6 +55,12 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
         state,
     )
     webxr._publish_poses(state)
+    webxr._publish_poses(state)
+    assert [
+        call.args[2]["sample_ns"]
+        for call in node.send_output.call_args_list
+        if call.args[0] == "pose_right"
+    ] == [2799000000] * 2
     outputs = {call.args[0]: call.args[1] for call in node.send_output.call_args_list}
     bridge = Mock()
     pending = {name: outputs[name.replace("target_", "pose_")] for name in TF_FRAMES}
@@ -156,7 +163,9 @@ def bridge(monkeypatch):
     monkeypatch.setattr(TfBridge, "get_clock", Mock())
     monkeypatch.setattr(TfBridge, "destroy_node", Mock())
     node = TfBridge()
-    node.get_clock().now.return_value.to_msg.return_value = Time(sec=3)
+    node.get_clock().now.side_effect = lambda: SimpleNamespace(
+        nanoseconds=int((3 + now()) * 1e9)
+    )
     flow = Mock()
     monkeypatch.setattr(vr_ros2_pub.dora, "Node", lambda: flow)
     monkeypatch.setattr(vr_ros2_pub, "TfBridge", lambda: node)
@@ -169,8 +178,13 @@ def samples(publisher):
     return [call.args[0].data for call in publisher.publish.call_args_list]
 
 
-def input_event(name, value):
-    return {"type": "INPUT", "id": name, "value": value}
+def input_event(name, value, sample_ns=3_000_000_000):
+    return {
+        "type": "INPUT",
+        "id": name,
+        "value": value,
+        "metadata": {"sample_ns": sample_ns},
+    }
 
 
 def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
@@ -181,7 +195,7 @@ def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
 
     def events():
         for name in ("target_right", "target_right", "target_left", "controller_left"):
-            yield input_event(name, pose)
+            yield input_event(name, pose, 2_979_000_000)
         assert node.targets["target_right"].publish.call_count == 2
         assert node.targets["target_left"].publish.call_count == 1
         assert batches == []
@@ -193,14 +207,17 @@ def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
     vr_ros2_pub.main()
     assert batches == [{"controller_left", "target_left", "pose_world"}]
     msg = node.targets["target_right"].publish.call_args.args[0]
-    assert msg.header.stamp.sec == 3 and msg.header.frame_id == "vr_arm_origin"
+    assert (
+        msg.header.stamp == Time(sec=2, nanosec=979000000)
+        and msg.header.frame_id == "vr_arm_origin"
+    )
     p, q = msg.pose.position, msg.pose.orientation
     np.testing.assert_allclose(
         [p.x, p.y, p.z, q.w, q.x, q.y, q.z, msg.gripper], pose.field("pose")[0].as_py()
     )
 
 
-def test_controls_and_b_rising_edge_follow_external_enable(bridge):
+def test_each_b_rising_edge_sends_toggle_without_ack(bridge):
     axes = {"joystick_x": -0.5, "joystick_y": 0.25, "grip": 0.75}
 
     def events():
@@ -213,13 +230,10 @@ def test_controls_and_b_rising_edge_follow_external_enable(bridge):
                 )
         for pressed in (False, True, True, False):
             yield input_event("button_b", pa.array([pressed]))
-        assert samples(bridge.node.enable_pub) == []
-        bridge.subs["/vr/enable"](Bool(data=True))
-        for pressed in (True, False):
+        assert bridge.node.toggle_pub.publish.call_count == 1
+        for pressed in (True, False, True):
             yield input_event("button_b", pa.array([pressed]))
-        bridge.subs["/vr/enable"](Bool(data=False))
-        yield input_event("button_b", pa.array([True]))
-        assert samples(bridge.node.enable_pub) == [False, True]
+        assert bridge.node.toggle_pub.publish.call_count == 3
         yield {"type": "STOP"}
 
     bridge.flow.next.side_effect = events()
@@ -247,13 +261,13 @@ def test_status_tracks_both_hands_and_recovers_after_timeout(bridge):
         assert samples(bridge.node.status_pub) == ["waiting", "ready"]
         yield input_event("target_right", pose)
         bridge.now.return_value = 0.09
-        yield input_event("target_right", pose)
+        yield input_event("target_right", pose, 3090000000)
         bridge.now.return_value = 0.101
         yield {
             "type": "ERROR",
             "error": "Timeout event stream error: Receiver timed out",
         }
-        yield input_event("target_left", pose)
+        yield input_event("target_left", pose, 3101000000)
         yield {"type": "STOP"}
 
     bridge.flow.next.side_effect = events()
@@ -283,11 +297,11 @@ def test_ready_after_both_targets_goes_directly_to_tracking(bridge):
 @pytest.mark.parametrize(
     "ending", [{"type": "STOP"}, {"type": "INPUT_CLOSED"}, None, KeyboardInterrupt()]
 )
-def test_bridge_waits_for_latched_enable_and_requests_disable_on_exit(bridge, ending):
+def test_bridge_requests_source_scoped_disable_on_exit(bridge, ending):
     pub = bridge.node.status_pub
     assert pub.qos.depth == 1 and pub.qos.durability == DurabilityPolicy.TRANSIENT_LOCAL
     assert "/vr/enable" not in bridge.pubs
-    assert samples(bridge.pubs["/vr/enable_request"]) == []
+    assert samples(bridge.pubs["/vr/webxr/enable_request"]) == []
     bridge.flow.next.side_effect = [ending]
     vr_ros2_pub.main()
     assert samples(bridge.node.enable_pub) == [False]
@@ -304,3 +318,31 @@ def test_fatal_dora_error_ends_session_with_cause(bridge, monkeypatch):
         vr_ros2_pub.main()
     logger.error.assert_called_once_with("fatal event stream error: channel closed")
     assert samples(bridge.node.enable_pub) == [False]
+
+
+def test_smoothed_target_replay_cannot_refresh_tracking(bridge):
+    pose = build_pose_output(np.array([0, 0, 0, 1, 0, 0, 0, 0]))
+
+    def events():
+        yield input_event("status", pa.array(["ready"]))
+        for side in ("right", "left"):
+            yield input_event(f"target_{side}", pose)
+        bridge.now.return_value = 0.125
+        for side in ("right", "left"):
+            yield input_event(f"target_{side}", pose)  # Same real WebXR frame.
+        yield {"type": "STOP"}
+
+    bridge.node.publish_tf_batch = Mock()
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
+    assert samples(bridge.node.status_pub) == [
+        "waiting",
+        "ready",
+        "tracking",
+        "lost",
+        "ended",
+    ]
+    assert all(
+        call.args[0].header.stamp == Time(sec=3)
+        for call in bridge.node.targets["target_right"].publish.call_args_list
+    )

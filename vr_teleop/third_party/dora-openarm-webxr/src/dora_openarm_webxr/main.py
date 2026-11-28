@@ -502,6 +502,8 @@ def _process_frame(response, state):
             return
         state.last_sequence = sequence
     metadata = {"timestamp": time.time_ns()}
+    sample_us = response.get("sample_us")
+    stamped = type(sample_us) is int and 0 < sample_us <= metadata["timestamp"] // 1000
     state.targets.clear()
     state.received_at = time.perf_counter()
     # An absent button is a released one, so a controller that falls
@@ -542,11 +544,13 @@ def _process_frame(response, state):
             if (
                 reference
                 and trigger is not None
+                and stamped
                 and not state.pivot_calibration.collecting
             ):
                 state.targets[side] = (
                     _adjust_pose(hand, position, rotation),
                     _map_trigger_to_gripper(trigger, side),
+                    sample_us * 1000,
                 )
     for button in _BUTTONS:
         name = f"button_{button}"
@@ -603,17 +607,17 @@ def _publish_poses(state):
     now = time.perf_counter()
     if _POSE_TIMEOUT > 0.0 and now - state.received_at > _POSE_TIMEOUT:
         state.targets.clear()
-    metadata = {"timestamp": time.time_ns()}
+    published_ns = time.time_ns()
     for side, smoother in state.smoothers.items():
         if side not in state.targets:
             smoother.suspend(now)
             continue
-        target, finger_position = state.targets[side]
+        target, finger_position, sample_ns = state.targets[side]
         adjusted_pose = smoother.smooth(now, target)
         node.send_output(
             f"pose_{side}",
             build_pose_output([*adjusted_pose.tolist(), finger_position]),
-            metadata,
+            {"timestamp": published_ns, "sample_ns": sample_ns},
         )
 
 
