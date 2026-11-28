@@ -33,6 +33,6 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_
 ros2 launch openarm_skills skill_server.launch.py
 ```
 
-技能服务每次只执行一个请求，通过网关以 `moveit` 身份获取、续约和释放控制权。并发请求返回 `BUSY`，其他控制方持有租约时返回 `NOT_OWNER`。取消或失去租约时，服务请求 MoveGroup 停止当前组，并等待执行结果。`/openarm/skill_server/state` 发布当前技能、请求 ID、执行状态和控制方。
+技能服务每次只执行一个请求，通过网关以 `moveit` 身份获取、续约和释放控制权。并发请求返回 `BUSY`，其他控制方持有租约时返回 `NOT_OWNER`。网关停车期间若控制方为空，服务最多等待 6 秒，再申请一次。取消或失去租约时，服务取消当前 MoveGroup 目标。若在 5 秒内无法确认目标是否已接受或停止，服务返回 `TIMEOUT` 并停止续约，由网关在租约过期后停车。完成最后一组后收到取消仍返回 `SUCCESS`。`/openarm/skill_server/state` 发布当前技能、请求 ID、执行状态和控制方。
 
 租约依赖命令发起方主动参与，直接在 RViz 点击 **Plan & Execute** 会绕过租约。当前 v2.0 SRDF 缺少夹爪的 `open` 和 `closed` 状态，服务启动时会报告缺项。

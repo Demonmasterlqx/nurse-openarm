@@ -10,9 +10,8 @@ execute_callback, in order, aborting with the given code:
   1. another goal executing                                  -> BUSY
   2. skill_name not in SKILLS, side not in left/right/both,
      speed_scale outside (0, 1]                              -> INVALID_GOAL
-  3. ControlLease(node, "moveit").acquire() not granted      -> NOT_OWNER
-     (reuse ControlLease from openarm_mit_bringup's motion_clients.py;
-     do not write a second lease client)
+  3. Acquire the moveit lease. On an unowned parking window wait up to 6 s
+     and retry once. A competing owner or final refusal -> NOT_OWNER.
   4. for each group of the skill (side "both" = left then right, sequentially):
        publish feedback phase="planning";
        send MoveGroup.Goal with request.group_name, goal_constraints from the
@@ -27,7 +26,8 @@ execute_callback, in order, aborting with the given code:
   5. SUCCESS, progress 1.0.
 Cancel: cancel the active MoveGroup goal (MoveIt stops the JTC trajectory;
 the JTC holds), publish phase="stopping", result CANCELED after the MoveGroup
-result arrives. Release the lease in every exit path after step 3.
+result arrives. Allow 5 s to confirm acceptance or a stop. If unconfirmed,
+return TIMEOUT and stop renewing so the gateway parks on expiry.
 
 SKILLS maps names to (group suffix, named state):
   pose_home      -> ("arm", "home")
@@ -49,12 +49,15 @@ from threading import RLock
 from xml.etree import ElementTree
 
 import rclpy
+from action_msgs.msg import GoalStatus
+from action_msgs.srv import CancelGoal
 from moveit_msgs.action import MoveGroup
 from moveit_msgs.msg import Constraints, JointConstraint, MoveItErrorCodes
 from openarm_control_msgs.action import ExecuteSkill
 from openarm_control_msgs.msg import ControlOwner, MotionManagerState
-from openarm_mit_bringup.motion_clients import ControlLease, SIDES
+from openarm_mit_bringup.motion_clients import ControlLease, GoalTicket, SIDES, TERMINAL, cancel_by_id
 from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
+from rclpy.action.server import RCLError
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
@@ -131,6 +134,7 @@ class SkillServer(Node):
             raise TimeoutError("reading /move_group robot_description_semantic timed out")
         self.targets = named_states(response.result().values[0].string_value)
         self.move = ActionClient(self, MoveGroup, "/move_action")
+        self.move_cancel = self.create_client(CancelGoal, "/move_action/_action/cancel_goal")
         self.lease = ControlLease(self, "moveit")
         self.lock = RLock()
         self.active = None
@@ -173,50 +177,91 @@ class SkillServer(Node):
             return Result.CANCELED, "skill canceled"
         return None
 
-    def run_group(self, handle, goal):
-        stop = self.stop_reason(handle)
-        if stop:
-            self.feedback("stopping")
-            return stop
-        self.feedback("planning")
-        if not self.move.server_is_ready():
-            return Result.CONTROLLER_FAILED, "/move_action unavailable"
+    def acquire(self):
+        lease = self.lease
+        sent = time.monotonic()
+        reply = lease.acquire()
+        if reply.granted or reply.current_owner:
+            return reply
+        # The acquire response and the owner sample travel on different DDS channels.
+        deadline = time.monotonic() + 6.0
+        with lease.changed:
+            if lease.observed is None or not lease.observed.parking:
+                lease.changed.wait_for(lambda: lease.observed_at >= sent, timeout=1.0)
+            if lease.observed is None or lease.observed.owner or not lease.observed.parking:
+                return reply
+            lease.changed.wait_for(lambda: not lease.observed.parking,
+                                   timeout=deadline - time.monotonic())
+        return lease.acquire()
 
-        # Retain the lease while waiting for acceptance so a late goal can be stopped.
-        pending = self.move.send_goal_async(goal)
-        child = None
+    def run_group(self, handle, goal):
+        self.feedback("planning")
+        with self.lease.lock:
+            stop = self.stop_reason(handle)
+            if stop:
+                self.feedback("stopping")
+                return stop
+            if not self.move.server_is_ready():
+                return Result.CONTROLLER_FAILED, "/move_action unavailable"
+            ticket = GoalTicket(self.move, self.move_cancel, goal)
+
+        stop_by = None
+        result = None
         while rclpy.ok():
-            if not stop:
+            if result is None and ticket.request.done():
+                if ticket.request.exception() is not None:
+                    cancel_by_id(self.move_cancel, ticket.id)
+                    raise TimeoutError(f"MoveGroup acceptance unconfirmed: {ticket.request.exception()}")
+                result = ticket.result_future()
+                if result is None:
+                    return self.stop_reason(handle) or stop or (Result.CONTROLLER_FAILED, "MoveGroup rejected goal")
+                if stop is None:
+                    self.feedback("executing")
+            if result is not None and result.done():
+                if result.exception() is not None:
+                    cancel_by_id(self.move_cancel, ticket.id)
+                    raise TimeoutError(f"MoveGroup result unconfirmed: {result.exception()}")
+                reply = result.result()
+                if reply.status not in TERMINAL:
+                    ticket.cancel()
+                    raise TimeoutError(f"MoveGroup terminal result unconfirmed (status {reply.status})")
+                if not self.lease.owns_control():
+                    if stop is None:
+                        self.feedback("stopping")
+                    return Result.NOT_OWNER, "control lease lost"
+                code = reply.result.error_code.val
+                if stop and (reply.status == GoalStatus.STATUS_CANCELED or code == MoveItErrorCodes.PREEMPTED):
+                    return stop
+                return move_result(code)
+
+            now = time.monotonic()
+            if stop is None:
                 stop = self.stop_reason(handle)
+                if stop is None and not self.move.server_is_ready():
+                    stop = Result.CONTROLLER_FAILED, "/move_action disconnected"
                 if stop:
                     self.feedback("stopping")
-                    if child is not None:
-                        child.cancel_goal_async()
-            if pending.done():
-                if child is not None:
-                    return stop or move_result(pending.result().result.error_code.val)
-                child = pending.result()
-                if not child.accepted:
-                    return stop or (Result.CONTROLLER_FAILED, "MoveGroup rejected goal")
-                pending = child.get_result_async()
-                if stop:
-                    child.cancel_goal_async()
-                else:
-                    self.feedback("executing")
-                continue
-            if not self.move.server_is_ready():
-                return Result.CONTROLLER_FAILED, "/move_action disconnected before result"
-            time.sleep(0.05)
+                    ticket.cancel()
+                    stop_by = now + 5.0
+            deadline = ticket.accept_by if result is None else stop_by
+            if deadline is not None and now >= deadline:
+                if stop is None:
+                    self.feedback("stopping")
+                    ticket.cancel()
+                stage = "acceptance" if result is None else "terminal result"
+                raise TimeoutError(f"MoveGroup {stage} unconfirmed after 5 s")
+            time.sleep(0.02 if deadline is None else min(0.02, deadline - now))
         raise ExternalShutdownException()
 
     def run(self, handle):
         req = handle.request
         if not valid_goal(req):
             return Result.INVALID_GOAL, "invalid skill, side or speed scale"
-        reply = self.lease.acquire()
+        reply = self.acquire()
         if not reply.granted:
-            return Result.NOT_OWNER, f"control held by {reply.current_owner}"
-        release_error = None
+            owner = reply.current_owner
+            return Result.NOT_OWNER, f"control held by {owner}" if owner else "control unavailable"
+        confirmed = False
         try:
             suffix, state = SKILLS[req.skill_name]
             for side in (SIDES if req.side == "both" else (req.side,)):
@@ -224,16 +269,25 @@ class SkillServer(Node):
                 goal = move_goal(group, self.targets[group, state], req.speed_scale)
                 code, message = self.run_group(handle, goal)
                 if code != Result.SUCCESS:
-                    return code, f"{group}: {message}"
+                    message = f"{group}: {message}"
+                    break
+            confirmed = True
+        except RCLError as exc:
+            raise TimeoutError(f"MoveGroup reply unconfirmed: {exc}") from exc
         finally:
-            try:
-                if not self.lease.release():
-                    release_error = Result.NOT_OWNER, "control lease already lost at release"
-            except TimeoutError as exc:
-                release_error = Result.TIMEOUT, f"lease release unconfirmed: {exc}"
-            if release_error:
-                self.get_logger().warning(release_error[1])
-        return release_error or (Result.SUCCESS, "skill completed")
+            if not confirmed:
+                self.lease.abandon()
+                self.get_logger().warning("MoveGroup goal unconfirmed; leaving lease to expire for gateway parking")
+        try:
+            released = self.lease.release()
+        except TimeoutError as exc:
+            self.get_logger().warning(f"Lease release unconfirmed: {exc}")
+            if code == Result.SUCCESS:
+                return Result.TIMEOUT, f"lease release unconfirmed: {exc}"
+        else:
+            if not released and code == Result.SUCCESS:
+                return Result.NOT_OWNER, "control lease already lost at release"
+        return code, "skill completed" if code == Result.SUCCESS else message
 
     def execute(self, handle):
         with self.lock:
@@ -251,9 +305,6 @@ class SkillServer(Node):
                 code, message = self.run(handle)
             except TimeoutError as exc:
                 code, message = Result.TIMEOUT, str(exc)
-            if code == Result.SUCCESS and handle.is_cancel_requested:
-                self.feedback("stopping")
-                code, message = Result.CANCELED, "skill canceled"
             if code == Result.SUCCESS:
                 self.feedback("executing", 1.0)
                 handle.succeed()
