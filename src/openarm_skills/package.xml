@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>openarm_skills</name>
+  <version>0.1.0</version>
+  <description>MoveIt named-state skills with cooperative control leases.</description>
+  <maintainer email="minipc@linge-umi-nux-14.localdomain">linge</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>ament_cmake_python</buildtool_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>moveit_msgs</exec_depend>
+  <exec_depend>openarm_control_msgs</exec_depend>
+  <exec_depend>openarm_mit_bringup</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>ament_index_python</test_depend>
+  <test_depend>openarm_bimanual_moveit_config</test_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

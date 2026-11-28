@@ -13,6 +13,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/EndEffectorTarget.msg"
   "srv/SetControlMode.srv"
   "action/ExecuteCareMotion.action"
+  "action/ExecuteSkill.action"
   "msg/ControlOwner.msg"
   "msg/MotionManagerState.msg"
   "srv/AcquireControl.srv"
