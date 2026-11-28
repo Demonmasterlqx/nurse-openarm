@@ -43,7 +43,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_gripper_control test/test_gripper_control.cpp)
   target_include_directories(test_gripper_control PRIVATE src)
   ament_add_gtest(test_controller test/test_controller.cpp)
-  target_link_libraries(test_controller controller_interface::controller_interface
+  target_link_libraries(test_controller ${CMAKE_DL_LIBS} controller_interface::controller_interface
     hardware_interface::hardware_interface pluginlib::pluginlib rclcpp_action::rclcpp_action
     rcpputils::rcpputils ${control_msgs_TARGETS} ${std_msgs_TARGETS})
   ament_add_gtest(test_load_controller test/test_load_controller.cpp)

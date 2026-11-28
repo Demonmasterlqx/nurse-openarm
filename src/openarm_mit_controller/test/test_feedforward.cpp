@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "arm_dynamics.hpp"
 #include "feedforward.hpp"
 
 namespace openarm_mit_controller {
@@ -25,5 +26,23 @@ TEST(Feedforward, ClampAfterSummingAllTerms) {
   EXPECT_DOUBLE_EQ(Feedforward(8.0, 1.0, 0.5, -1.0, 3.0), 3.0);
   EXPECT_DOUBLE_EQ(Feedforward(-8.0, 1.0, 0.5, -1.0, 3.0), -3.0);
   EXPECT_DOUBLE_EQ(Feedforward(8.0, 1.0, 0.5, -1.0, 0.0), 0.0);
+}
+TEST(Feedforward, OnlyEnabledDynamicsTermsAreComputed) {
+  KDL::Chain chain;
+  chain.addSegment(KDL::Segment(KDL::Joint(KDL::Joint::RotY), KDL::Frame::Identity(),
+                                KDL::RigidBodyInertia(1.0, KDL::Vector(1, 0, 0))));
+  ArmDynamics model(chain);
+  model.gravity(0) = model.coriolis(0) = model.mass(0, 0) = 42.0;
+  model.compute(false, false, false);
+  EXPECT_EQ(model.gravity(0), 42.0);
+  EXPECT_EQ(model.coriolis(0), 42.0);
+  EXPECT_EQ(model.mass(0, 0), 42.0);
+  model.compute(true, false, false);
+  EXPECT_DOUBLE_EQ(model.gravity(0), -9.81);
+  EXPECT_EQ(model.coriolis(0), 42.0);
+  EXPECT_EQ(model.mass(0, 0), 42.0);
+  model.compute(false, true, true);
+  EXPECT_DOUBLE_EQ(model.coriolis(0), 0.0);
+  EXPECT_DOUBLE_EQ(model.mass(0, 0), 1.0);
 }
 }  // namespace openarm_mit_controller

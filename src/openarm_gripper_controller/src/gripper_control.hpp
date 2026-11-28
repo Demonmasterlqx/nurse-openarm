@@ -41,4 +41,12 @@ inline double friction_effort(double target, double position, double breakaway,
          std::tanh((target - position) / error_scale);
 }
 
+inline double limit_friction_effort(double joint_effort, double position_error, double max_effort,
+                                    double stiffness, double motor_per_joint_unit) {
+  if (max_effort == 0.0) return joint_effort;
+  const double feedback = stiffness * motor_per_joint_unit * std::abs(position_error);
+  const double remaining = std::max(0.0, max_effort - feedback) * motor_per_joint_unit;
+  return std::clamp(joint_effort, -remaining, remaining);
+}
+
 }  // namespace openarm_gripper_controller::control

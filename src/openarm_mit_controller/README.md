@@ -46,7 +46,7 @@ $$
 | `impedance` | 当前输入参考 | `stiffness` / `damping` | 上式五项 |
 | `gravity`（拖动示教） | 实测位置 / 0 | 0 / `gravity_mode.damping` | 重力与速度摩擦，沿用各自的 scale |
 
-通过 `~/set_control_mode`（`openarm_control_msgs/srv/SetControlMode`）请求模式。未知名称返回 `success=false`。链式和非链式都在下一控制拍采用最新请求，参考值继续由原输入源维护。`~/control_mode`（`std_msgs/msg/String`，transient local）在命令写入后发布，可供晚加入的订阅者读回。切回 impedance 时会恢复 JTC 旧保持点或最后一个直接参考。[拖动后恢复阻抗的步骤](../openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
+通过 `~/set_control_mode`（`openarm_control_msgs/srv/SetControlMode`）请求模式。控制器仅在 active 时接受请求。未激活或模式名称无效时返回 `success=false` 和原因。链式和非链式都在下一控制拍采用最新请求，参考值继续由原输入源维护。`~/control_mode`（`std_msgs/msg/String`，transient local）在命令写入后发布，可供晚加入的订阅者读回。切回 impedance 时会恢复 JTC 旧保持点或最后一个直接参考。[拖动后恢复阻抗的步骤](../openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
 
 | 每轴接口 | 含义 |
 | --- | --- |
@@ -54,7 +54,7 @@ $$
 | `<joint>/{position,velocity}` 状态 | 来自硬件的测量反馈 |
 | `<joint>/{position,velocity,effort,kp,kd}` 命令 | 写入当前控制律选定的位置、速度、限幅前馈力矩及增益。电机固件执行关节阻抗反馈 |
 
-`~/controller_state` 使用 `control_msgs/msg/DynamicJointState`。每个 `joint_names[i]` 对应一组具名的 `interface_values[i]`，一次采样即可对齐三项 reference、两项 feedback，以及本周期成功写入的 `effort`、`kp`、`kd`。`mode` 为 0（impedance）或 1（gravity），三项 `reference/*` 表示本拍采用的目标。`effort` 是限幅后的前馈命令，`gravity` 是在反馈位置计算、未经缩放和限幅的 KDL 重力项，两者单位均为 N·m。状态通过 `RealtimePublisher` 发布，发布线程忙时可以跳过一个样本。
+`~/controller_state` 使用 `control_msgs/msg/DynamicJointState`。每个 `joint_names[i]` 对应一组具名的 `interface_values[i]`，一次采样即可对齐三项 reference、两项 feedback，以及本周期成功写入的 `effort`、`kp`、`kd`。`mode` 为 0（impedance）或 1（gravity），三项 `reference/*` 表示本拍采用的目标。`effort` 是限幅后的前馈命令，`gravity` 是在反馈位置计算、未经缩放和限幅的 KDL 重力项，`gravity_scale=0` 时该字段为 0。两者单位均为 N·m。状态通过 `RealtimePublisher` 发布，发布线程忙时可以跳过一个样本。
 
 ## 参数与调试
 
@@ -67,11 +67,11 @@ $$
 | `friction.fc`、`.k`、`.fv`、`.fo` | 库仑摩擦幅值、tanh 斜率、黏滞系数、常值偏置。默认取 teleop `config/follower.yaml` 的前七项。速度取测量值，静止时摩擦项为 `fo` |
 | `friction.breakaway`、`friction.static_error` | 七轴静摩擦幅值 $F_s$（N·m，非负）和误差尺度 $e_s$（rad，正值），均为只读参数。默认分别全 0、全 0.005 |
 | `friction_static_scale` | $s_s$，默认 1.0，可在线调节 |
-| `initial_control_mode` | 只读，每次激活采用，默认 `impedance` |
+| `initial_control_mode` | 只读，配置时采用，默认 `impedance`。停用、切换 JTC 链式连接和重新激活保留运行时控制律 |
 | `gravity_mode.damping` | 默认 `[0.275, 0.25, 0.2, 0.2, 0.07, 0.06, 0.05]` N·m·s/rad，取 v1 阻抗阻尼的十分之一，给手动拖动保留少量速度阻尼，待真机评估手感 |
 | `max_feedforward_effort` | 启动时配置的七个对称限幅，默认 `[10, 10, 4.5, 4.5, 1.5, 1.5, 1.5]` N·m。依次取 DM8009(P)、DM4340、DM4310 额定输出力矩（20、9、3 N·m）的 50%，为阻抗反馈留出余量。该限幅只作用于前馈分量 |
 
-双臂配置在 `openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml`。通用增益来自 `src/mit_controller_parameters.yaml`，v1 覆盖在 `openarm_v1_tips.yaml`，每个实例可单独配置。每个关节数组需要七个值。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
+双臂配置在 `openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml`。通用增益来自 `src/mit_controller_parameters.yaml`，v1 覆盖在 `openarm_v1_tips.yaml`，每个实例可单独配置。计算参数须为有限值，每个关节数组需要七项。原子更新中任一项无效，整组保留原值。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
 
 标定静摩擦时，先在支撑手臂、低速的条件下逐轴测出正反向刚起动的力矩。用略小于实测静摩擦力矩的 $F_s$，从 `friction_static_scale=0` 缓慢增加，观察保持误差和换向振荡。$e_s$ 越小，零点附近的力矩斜率越陡。若出现极限环，降低有效幅值或增大 $e_s$。v1 右臂 joint2 先取 0.8 N·m，其余轴取零。此项作用于 MIT 控制器激活后的阻抗控制，硬件激活阶段的回零仍用原有增益。
 
@@ -84,11 +84,11 @@ ros2 topic echo /left_mit_controller/controller_state --once
 
 ## 实时性与验证范围
 
-双臂启动包将管理器设为 1 kHz。每侧的 `Dynamics::Init()` 为重力、科氏力和质量矩阵计算预分配 KDL 工作区。配置阶段确定状态消息中的关节名、接口名和数组长度。控制线程取得 `RealtimePublisher` 的锁后，直接填写数值和时间戳，发布线程负责复制消息并发送。
+双臂启动包将管理器设为 1 kHz。每侧在配置时创建 KDL 工作区，cleanup 时释放动力学对象和状态发布器。实时线程按当拍的参数快照跳过 scale 为 0 的项。配置阶段确定状态消息中的关节名、接口名和数组长度。控制线程取得 `RealtimePublisher` 的锁后，直接填写数值和时间戳，发布线程负责复制消息并发送。
 
 `test_realtime_allocations` 检查激活回调、两种控制律的链式和非链式更新，以及服务切换和采用在线 `friction_static_scale` 的那一拍。控制线程通过 `try_update_params()` 在原有容量中复制定长参数。整条控制链的超时次数见[实时内核实测表](../../docs/RT_KERNEL.zh-CN.md)。
 
-动力学使用指定根到末端的刚体链。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
+动力学使用指定根到末端的刚体链。v1、v2 都按零开度固定两根手指，配置时将其质量、质心和转动惯量合并到 `tip_link`。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
 
 假硬件冒烟脚本自行启动和关闭节点，默认使用本地域 188。运行前加载工作区，在仓库根目录执行：
 

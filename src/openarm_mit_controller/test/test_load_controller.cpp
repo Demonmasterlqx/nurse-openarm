@@ -45,7 +45,7 @@ TEST(MitController, LoadPluginAndRejectMismatchedChain) {
             controller_interface::return_type::ERROR);
 }
 
-TEST(MitController, RejectInvalidBreakawayParametersAtStartup) {
+TEST(MitController, RejectInvalidReadOnlyEffortParametersAtStartup) {
   rclcpp::init(0, nullptr);
   RCPPUTILS_SCOPE_EXIT(rclcpp::shutdown());
   const std::vector<std::string> joints{"j1", "j2", "j3", "j4", "j5", "j6", "j7"};
@@ -56,6 +56,7 @@ TEST(MitController, RejectInvalidBreakawayParametersAtStartup) {
     EXPECT_THROW(openarm_mit_controller::ParamListener{node},
                  rclcpp::exceptions::InvalidParameterValueException) << name;
   };
+  rejects("max_feedforward_effort", std::vector<double>(7, std::numeric_limits<double>::infinity()));
   rejects("friction.breakaway", std::vector<double>(6, 0.0));
   rejects("friction.breakaway", {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -0.1});
   rejects("friction.breakaway", std::vector<double>(7, std::numeric_limits<double>::quiet_NaN()));

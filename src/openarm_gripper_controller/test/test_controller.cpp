@@ -3,7 +3,11 @@
 
 #include <gtest/gtest.h>
 
+#include <dlfcn.h>
+#include <pthread.h>
+
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <memory>
@@ -11,6 +15,7 @@
 #include <vector>
 
 #include "control_msgs/action/gripper_command.hpp"
+#include "control_msgs/msg/dynamic_joint_state.hpp"
 #include "controller_interface/controller_interface.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
 #include "pluginlib/class_loader.hpp"
@@ -21,6 +26,7 @@
 namespace {
 // The ROS middleware and RealtimePublisher have their own non-RT threads.
 thread_local size_t* allocation_count = nullptr;
+thread_local size_t* blocking_locks = nullptr;
 
 void CountAllocation() {
   if (allocation_count) ++*allocation_count;
@@ -52,6 +58,14 @@ extern "C" void* calloc(size_t n, size_t size) noexcept {
 extern "C" void* realloc(void* ptr, size_t size) noexcept {
   CountAllocation();
   return __libc_realloc(ptr, size);
+}
+
+// Count blocking acquisitions separately from the try-locks used by the RT interfaces.
+extern "C" int pthread_mutex_lock(pthread_mutex_t* mutex) noexcept {
+  static const auto lock = reinterpret_cast<decltype(&pthread_mutex_lock)>(
+      dlsym(RTLD_NEXT, "pthread_mutex_lock"));
+  if (blocking_locks) ++*blocking_locks;
+  return lock(mutex);
 }
 
 void* operator new(size_t size) {
@@ -108,6 +122,7 @@ class Gripper : public ::testing::Test {
       <joint name="finger" type="prismatic"><parent link="base"/><child link="tip"/>
       <limit lower="0" upper="1" effort="1" velocity="2"/></joint></robot>)";
     params.node_options.parameter_overrides({{"joint", "finger"},
+                                             {"friction_breakaway", 0.5},
                                              {"max_velocity", 2.0},
                                              {"max_position_error", 0.1},
                                              {"goal_tolerance", 0.001},
@@ -146,6 +161,7 @@ class Gripper : public ::testing::Test {
     options.feedback_callback = [this](ClientGoal::SharedPtr,
                                        Action::Feedback::ConstSharedPtr msg) {
       feedback = msg->position;
+      feedback_effort = msg->effort;
     };
     auto sent = client->async_send_goal(goal, options);
     if (executor.spin_until_future_complete(sent, 3s) !=
@@ -186,7 +202,7 @@ class Gripper : public ::testing::Test {
   rclcpp::executors::SingleThreadedExecutor executor;
   rclcpp_action::Client<Action>::SharedPtr client;
   rclcpp::Publisher<std_msgs::msg::Float64>::SharedPtr reference;
-  double feedback = -1.0;
+  double feedback = -1.0, feedback_effort = -1.0;
   rclcpp::Time time{0, 0, RCL_ROS_TIME};
   const rclcpp::Duration period = rclcpp::Duration::from_nanoseconds(1'000'000);
 };
@@ -214,12 +230,22 @@ TEST_F(Gripper, ReachedGoalAndFeedbackAllocateNothingInUpdate) {
   while (feedback < 0.0 && std::chrono::steady_clock::now() < deadline)
     executor.spin_once(10ms);
   EXPECT_DOUBLE_EQ(feedback, 0.25);
+  EXPECT_DOUBLE_EQ(feedback_effort, 0.0);
   ASSERT_TRUE(state->set_value(0.8));
-  CheckCycles(1);
+  size_t locks = 0;
+  blocking_locks = &locks;
+  return_type updated;
+  const auto allocations = AllocationsDuring([&] { updated = controller->update(time + period, period); });
+  blocking_locks = nullptr;
+  EXPECT_EQ(updated, return_type::OK);
+  EXPECT_EQ(locks, 0u);
+  EXPECT_EQ(allocations, 0u);
   auto result = Result(goal);
   EXPECT_EQ(result.code, rclcpp_action::ResultCode::SUCCEEDED);
   EXPECT_TRUE(result.result->reached_goal);
   EXPECT_FALSE(result.result->stalled);
+  EXPECT_DOUBLE_EQ(result.result->position, 0.8);
+  EXPECT_DOUBLE_EQ(result.result->effort, 0.0);
 }
 
 TEST_F(Gripper, QuantizedSlowMotionDoesNotStall) {
@@ -263,6 +289,108 @@ TEST_F(Gripper, NewActionPreemptsEvenBeforeUpdate) {
   EXPECT_EQ(Result(first).code, rclcpp_action::ResultCode::ABORTED);
   CheckCycles(1);
   EXPECT_TRUE(Result(second).result->reached_goal);
+}
+
+TEST_F(Gripper, PreemptedTargetsRestartAtMeasurement) {
+  Activate();
+  auto first = Send(0.8);
+  ASSERT_TRUE(first);
+  CheckCycles(200);
+  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.35);
+  auto hold = Send(0.25);
+  ASSERT_TRUE(hold);
+  CheckCycles(1);
+  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.25);
+  EXPECT_TRUE(Result(hold).result->reached_goal);
+  EXPECT_EQ(Result(first).code, rclcpp_action::ResultCode::ABORTED);
+
+  auto closing = Send(0.8);
+  ASSERT_TRUE(closing);
+  CheckCycles(200);
+  Publish(0.0);
+  CheckCycles(1);
+  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.248);
+  EXPECT_EQ(Result(closing).code, rclcpp_action::ResultCode::ABORTED);
+}
+
+TEST_F(Gripper, ReachedRequiresCommandAndMeasurementAtGoal) {
+  Activate();
+  auto goal = Send(0.8);
+  ASSERT_TRUE(goal);
+  CheckCycles(1);
+  ASSERT_TRUE(state->set_value(0.8));
+  CheckCycles(1);
+  EXPECT_LT(*commands[0]->get_optional(), 0.799);
+  auto pending = client->async_get_result(goal);
+  EXPECT_EQ(executor.spin_until_future_complete(pending, 30ms), rclcpp::FutureReturnCode::TIMEOUT);
+  CheckCycles(300);
+  EXPECT_TRUE(Result(goal).result->reached_goal);
+}
+
+TEST_F(Gripper, ActionCapsFeedbackAndFrictionInBothDirections) {
+  Activate();
+  for (double target : {0.8, 0.0}) {
+    ASSERT_TRUE(Send(target, 0.1));
+    for (int cycles : {1, 100}) {
+      CheckCycles(cycles);
+      const double feedback = (*commands[0]->get_optional() - 0.25) * *commands[1]->get_optional();
+      const double friction = *commands[3]->get_optional();
+      EXPECT_NEAR(feedback + friction, std::copysign(0.1, target - 0.25), 1e-12);
+    }
+  }
+}
+
+TEST_F(Gripper, StatePublishesJointFeedforwardCommand) {
+  using Telemetry = control_msgs::msg::DynamicJointState;
+  Telemetry::ConstSharedPtr sample;
+  auto subscription = node->create_subscription<Telemetry>("/gripper/controller_state", 1,
+      [&](Telemetry::ConstSharedPtr msg) { sample = std::move(msg); });
+  Activate();
+  ASSERT_TRUE(Send(0.8));
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (!sample && std::chrono::steady_clock::now() < deadline) {
+    CheckCycles(1);
+    executor.spin_once(10ms);
+  }
+  ASSERT_TRUE(sample);
+  const auto& fields = sample->interface_values.at(0);
+  EXPECT_EQ(fields.interface_names, (std::vector<std::string>{"goal", "target", "command",
+      "feedback/position", "kp", "kd", "allowed_error", "effort"}));
+  EXPECT_DOUBLE_EQ(fields.values.at(3), 0.25);
+  EXPECT_NEAR(fields.values.at(7), 0.5 * std::tanh((fields.values.at(1) - 0.25) / 0.0005), 1e-12);
+  EXPECT_GT(fields.values.at(7), 0.0);
+}
+
+TEST_F(Gripper, TerminalResultSurvivesPreemptionAndDeactivation) {
+  Activate();
+  auto reached = Send(0.25);
+  ASSERT_TRUE(reached);
+  CheckCycles(1);
+  auto moving = Send(0.8);
+  ASSERT_TRUE(moving);
+  ASSERT_EQ(controller->get_node()->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
+  EXPECT_EQ(Result(reached).code, rclcpp_action::ResultCode::SUCCEEDED);
+  EXPECT_EQ(Result(moving).code, rclcpp_action::ResultCode::ABORTED);
+}
+
+TEST_F(Gripper, CancelTakesPrecedenceOverTheNextGoal) {
+  Activate();
+  auto first = Send(0.8);
+  ASSERT_TRUE(first);
+  auto canceled = client->async_cancel_goal(first);
+  ASSERT_EQ(executor.spin_until_future_complete(canceled, 2s), rclcpp::FutureReturnCode::SUCCESS);
+  ASSERT_EQ(canceled.get()->goals_canceling.size(), 1u);
+  auto second = Send(0.25);
+  ASSERT_TRUE(second);
+  CheckCycles(1);
+  EXPECT_EQ(Result(first).code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_TRUE(Result(second).result->reached_goal);
+}
+
+TEST_F(Gripper, FrictionSettingsAreReadOnly) {
+  const auto node = controller->get_node();
+  EXPECT_FALSE(node->set_parameter({"friction_breakaway", 0.4}).successful);
+  EXPECT_FALSE(node->set_parameter({"friction_error_scale", 0.002}).successful);
 }
 
 TEST_F(Gripper, StreamAbortsActionAndActivationDiscardsOldReference) {

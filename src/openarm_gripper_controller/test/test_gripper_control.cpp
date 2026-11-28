@@ -38,3 +38,14 @@ TEST(GripperControl, FrictionEffortFollowsTargetLead) {
   EXPECT_DOUBLE_EQ(friction_effort(0.0105, 0.01, 0.5, 0.0005, 23.8),
                    0.5 * 23.8 * std::tanh(1.0));
 }
+
+TEST(GripperControl, FrictionUsesRemainingMotorTorque) {
+  const double ratio = 23.8, stiffness = 5.0, cap = 0.1;
+  for (double sign : {-1.0, 1.0}) {
+    const double error = sign * 0.0005;
+    const double feedforward = friction_effort(error, 0.0, 0.5, 0.0005, ratio);
+    const double limited = openarm_gripper_controller::control::limit_friction_effort(
+        feedforward, error, cap, stiffness, ratio);
+    EXPECT_NEAR(stiffness * ratio * error + limited / ratio, sign * cap, 1e-12);
+  }
+}

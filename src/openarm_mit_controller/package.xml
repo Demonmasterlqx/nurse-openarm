@@ -15,16 +15,15 @@
   <depend>generate_parameter_library</depend>
   <depend>hardware_interface</depend>
   <depend>kdl_parser</depend>
+  <depend>lifecycle_msgs</depend>
   <depend>liborocos-kdl-dev</depend>
   <depend>pluginlib</depend>
   <depend>rclcpp</depend>
   <depend>rcpputils</depend>
   <depend>realtime_tools</depend>
   <depend>trajectory_msgs</depend>
-  <depend>urdfdom</depend>
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>controller_manager</test_depend>
-  <test_depend>lifecycle_msgs</test_depend>
   <test_depend>openarm_description</test_depend>
   <test_depend>xacro</test_depend>
   <test_depend>ros2_control_test_assets</test_depend>

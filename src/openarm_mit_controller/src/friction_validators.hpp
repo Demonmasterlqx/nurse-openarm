@@ -11,6 +11,18 @@
 
 namespace openarm_mit_controller {
 
+inline tl::expected<void, std::string> finite_scalar(const rclcpp::Parameter& param) {
+  if (!std::isfinite(param.as_double())) return tl::unexpected("value must be finite");
+  return {};
+}
+
+inline tl::expected<void, std::string> finite_elements(const rclcpp::Parameter& param) {
+  for (double value : param.as_double_array()) {
+    if (!std::isfinite(value)) return tl::unexpected("values must be finite");
+  }
+  return {};
+}
+
 inline tl::expected<void, std::string> finite_nonnegative_elements(const rclcpp::Parameter& param) {
   for (double value : param.as_double_array()) {
     if (!std::isfinite(value) || value < 0.0)

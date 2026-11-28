@@ -5,7 +5,6 @@
 #include <array>
 #include <atomic>
 #include <cmath>
-#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -13,14 +12,16 @@
 #include <string>
 #include <vector>
 
+#include <kdl_parser/kdl_parser.hpp>
+
+#include "arm_dynamics.hpp"
 #include "control_msgs/msg/dynamic_joint_state.hpp"
-#include "controller/dynamics.hpp"
 #include "controller_interface/chainable_controller_interface.hpp"
 #include "feedforward.hpp"
+#include "lifecycle_msgs/msg/state.hpp"
 #include "openarm_control_msgs/srv/set_control_mode.hpp"
 #include "openarm_mit_controller/mit_controller_parameters.hpp"
 #include "pluginlib/class_list_macros.hpp"
-#include "rcpputils/filesystem_helper.hpp"
 #include "rcpputils/scope_exit.hpp"
 #include "realtime_tools/realtime_publisher.hpp"
 #include "realtime_tools/realtime_thread_safe_box.hpp"
@@ -37,7 +38,15 @@ using State = control_msgs::msg::DynamicJointState;
 using LifecycleState = rclcpp_lifecycle::State;
 using Handle = hardware_interface::CommandInterface;
 constexpr size_t kJoints = 7;
-using JointValues = std::array<double, kJoints>;
+
+KDL::RigidBodyInertia ClosedGripperInertia(const KDL::TreeElement& link) {
+  auto inertia = link.segment.getInertia();
+  for (const auto& child : link.children) {
+    const auto& finger = child->second;
+    inertia = inertia + finger.segment.pose(0.0) * ClosedGripperInertia(finger);
+  }
+  return inertia;
+}
 
 struct Reference {
   double position, velocity, acceleration;
@@ -94,8 +103,7 @@ class MitController
   std::shared_ptr<ParamListener> param_listener_;
   Params params_;
   InterfaceConfiguration commands_, states_;
-  std::unique_ptr<Dynamics> dynamics_;
-  JointValues position_, velocity_, gravity_, coriolis_, inertia_;
+  std::optional<ArmDynamics> dynamics_;
   std::atomic<Mode> requested_mode_{Mode::Impedance};
   std::optional<Mode> published_mode_;
   rclcpp::Service<SetMode>::SharedPtr mode_service_;
@@ -140,24 +148,16 @@ bool MitController::ConfigureDynamics() {
     }
   }
 
-  const auto dir = rcpputils::fs::create_temp_directory(get_node()->get_name());
-  RCPPUTILS_SCOPE_EXIT(rcpputils::fs::remove_all(dir));
-  const auto path = (dir / "robot.urdf").string();
-  std::ofstream file(path);
-  file << urdf;
-  file.close();
-  if (!file) {
-    RCLCPP_ERROR(logger, "Cannot write robot description to %s", path.c_str());
-    return false;
-  }
-  dynamics_ = std::make_unique<Dynamics>(
-      path, params_.root_link, std::vector<std::string>{params_.tip_link});
-  return dynamics_->Init();
+  chain.segments.back().setInertia(ClosedGripperInertia(tree.getSegment(params_.tip_link)->second));
+  dynamics_.emplace(chain);
+  return true;
 }
 
 CallbackReturn MitController::on_configure(const LifecycleState&) {
   params_ = param_listener_->get_params();
   if (!ConfigureDynamics()) return CallbackReturn::ERROR;
+  requested_mode_.store(params_.initial_control_mode == "gravity"
+                            ? Mode::Gravity : Mode::Impedance);
   commands_ = JointInterfaces(params_.joints,
                               {"position", "velocity", "effort", "kp", "kd"});
   states_ = JointInterfaces(params_.joints, {"position", "velocity"});
@@ -189,6 +189,10 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
   mode_service_ = get_node()->create_service<SetMode>(
       "~/set_control_mode", [this](SetMode::Request::ConstSharedPtr request,
                                   SetMode::Response::SharedPtr response) {
+        if (get_lifecycle_id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
+          response->message = "Controller is not active";
+          return;
+        }
         if (request->mode == "gravity") {
           requested_mode_.store(Mode::Gravity);
         } else if (request->mode == "impedance") {
@@ -262,8 +266,6 @@ CallbackReturn MitController::on_activate(const LifecycleState&) {
   }
   if (!SetReferences(hold)) return CallbackReturn::ERROR;
   input_->set(hold);
-  requested_mode_.store(params_.initial_control_mode == "gravity"
-                            ? Mode::Gravity : Mode::Impedance);
   published_mode_.reset();
   return CallbackReturn::SUCCESS;
 }
@@ -273,6 +275,8 @@ CallbackReturn MitController::on_cleanup(const LifecycleState&) {
   mode_publisher_.reset();
   subscription_.reset();
   input_.reset();
+  publisher_.reset();
+  dynamics_.reset();
   return CallbackReturn::SUCCESS;
 }
 
@@ -287,27 +291,30 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
                                                      const rclcpp::Duration&) {
   param_listener_->try_update_params(params_);
   const Mode mode = requested_mode_.load();
+  auto& model = *dynamics_;
   for (size_t i = 0; i < kJoints; ++i) {
     const auto position = state_interfaces_[2 * i].get_optional();
     const auto velocity = state_interfaces_[2 * i + 1].get_optional();
     if (!position || !velocity) return return_type::ERROR;
-    position_[i] = *position;
-    velocity_[i] = *velocity;
+    model.position(i) = *position;
+    model.velocity(i) = *velocity;
   }
-  dynamics_->GetGravity(position_.data(), gravity_.data());
-  if (mode == Mode::Impedance) {
-    dynamics_->GetCoriolis(position_.data(), velocity_.data(), coriolis_.data());
-    dynamics_->GetMassMatrixDiagonal(position_.data(), inertia_.data());
-  }
+  const bool use_gravity = params_.gravity_scale != 0.0;
+  const bool use_coriolis = mode == Mode::Impedance && params_.coriolis_scale != 0.0;
+  const bool use_inertia = mode == Mode::Impedance && params_.inertia_scale != 0.0;
+  model.compute(use_gravity, use_coriolis, use_inertia);
   const bool publish = publisher_->trylock();
   auto unlock_on_error = rcpputils::make_scope_exit([&] {
     if (publish) publisher_->unlock();
   });
   for (size_t i = 0; i < kJoints; ++i) {
-    Reference target{position_[i], 0.0, 0.0};
+    Reference target{model.position(i), 0.0, 0.0};
     const auto& f = params_.friction;
-    double friction = params_.friction_scale *
-        Friction(velocity_[i], f.fc[i], f.k[i], f.fv[i], f.fo[i]);
+    const double gravity = use_gravity ? model.gravity(i) : 0.0;
+    double friction = 0.0;
+    if (params_.friction_scale != 0.0)
+      friction = params_.friction_scale *
+                 Friction(model.velocity(i), f.fc[i], f.k[i], f.fv[i], f.fo[i]);
     double coriolis = 0.0, inertia = 0.0;
     double kp = 0.0, kd = params_.gravity_mode.damping[i];
     if (mode == Mode::Impedance) {
@@ -319,12 +326,13 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
       target = {*qd, *vd, *ad};
       kp = params_.stiffness[i];
       kd = params_.damping[i];
-      friction += params_.friction_static_scale *
-                  StaticFriction(*qd - position_[i], f.breakaway[i], f.static_error[i]);
-      coriolis = params_.coriolis_scale * coriolis_[i];
-      inertia = params_.inertia_scale * inertia_[i] * *ad;
+      if (params_.friction_static_scale != 0.0)
+        friction += params_.friction_static_scale *
+                    StaticFriction(*qd - model.position(i), f.breakaway[i], f.static_error[i]);
+      if (use_coriolis) coriolis = params_.coriolis_scale * model.coriolis(i);
+      if (use_inertia) inertia = params_.inertia_scale * model.mass(i, i) * *ad;
     }
-    const double effort = Feedforward(params_.gravity_scale * gravity_[i], coriolis,
+    const double effort = Feedforward(params_.gravity_scale * gravity, coriolis,
                                       friction, inertia, params_.max_feedforward_effort[i]);
     auto* command = &command_interfaces_[5 * i];
     if (!command[0].set_value(target.position) ||
@@ -337,13 +345,13 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
       values[0] = target.position;
       values[1] = target.velocity;
       values[2] = target.acceleration;
-      values[3] = position_[i];
-      values[4] = velocity_[i];
+      values[3] = model.position(i);
+      values[4] = model.velocity(i);
       values[5] = effort;
       values[6] = kp;
       values[7] = kd;
       values[8] = static_cast<double>(mode);
-      values[9] = gravity_[i];
+      values[9] = gravity;
     }
   }
   if (published_mode_ != mode && mode_publisher_->trylock()) {

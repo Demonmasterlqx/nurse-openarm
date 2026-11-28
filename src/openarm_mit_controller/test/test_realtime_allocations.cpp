@@ -7,12 +7,17 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <new>
 #include <string>
 #include <vector>
 
-#include "controller/dynamics.hpp"
+#include <kdl/treeidsolver_recursive_newton_euler.hpp>
+#include <kdl_parser/kdl_parser.hpp>
+
+#include "arm_dynamics.hpp"
+#include "control_msgs/msg/dynamic_joint_state.hpp"
 #include "controller_interface/chainable_controller_interface.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
 #include "openarm_control_msgs/srv/set_control_mode.hpp"
@@ -93,17 +98,37 @@ using SetMode = openarm_control_msgs::srv::SetControlMode;
 using namespace std::chrono_literals;
 
 TEST(RealtimeAllocations, Dynamics) {
-  Dynamics dynamics(TEST_URDF, "openarm_body_link0", {kTip});
-  ASSERT_TRUE(dynamics.Init());
-  std::array<double, 7> q{}, dq{}, gravity{}, coriolis{}, inertia{};
+  KDL::Tree tree;
+  KDL::Chain chain;
+  ASSERT_TRUE(kdl_parser::treeFromFile(TEST_URDF, tree));
+  ASSERT_TRUE(tree.getChain("openarm_body_link0", kTip, chain));
+  openarm_mit_controller::ArmDynamics dynamics(chain);
   const auto allocations = AllocationsDuring([&] {
-    for (int i = 0; i < kCycles; ++i) {
-      dynamics.GetGravity(q.data(), gravity.data());
-      dynamics.GetCoriolis(q.data(), dq.data(), coriolis.data());
-      dynamics.GetMassMatrixDiagonal(q.data(), inertia.data());
-    }
+    for (int i = 0; i < kCycles; ++i) dynamics.compute(true, true, true);
   });
   EXPECT_EQ(allocations, 0u);
+}
+
+std::vector<unsigned int> ArmIndices(const KDL::Tree& tree, const std::string& tip) {
+  KDL::Chain arm;
+  tree.getChain("openarm_body_link0", tip, arm);
+  std::vector<unsigned int> indices;
+  for (const auto& link : arm.segments) {
+    if (link.getJoint().getType() != KDL::Joint::Fixed)
+      indices.push_back(tree.getSegment(link.getName())->second.q_nr);
+  }
+  return indices;
+}
+
+double PotentialEnergy(const KDL::TreeElement& link, const KDL::Frame& frame, const KDL::JntArray& q) {
+  const auto& inertia = link.segment.getInertia();
+  double energy = 9.81 * inertia.getMass() * (frame * inertia.getCOG()).z();
+  for (const auto& child : link.children) {
+    const auto& next = child->second;
+    const double angle = next.segment.getJoint().getType() == KDL::Joint::Fixed ? 0.0 : q(next.q_nr);
+    energy += PotentialEnergy(next, frame * next.segment.pose(angle), q);
+  }
+  return energy;
 }
 
 class ControllerAllocations : public ::testing::Test {
@@ -113,9 +138,12 @@ class ControllerAllocations : public ::testing::Test {
 
   virtual std::string InitialMode() const { return "impedance"; }
 
+  virtual const char* Urdf() const { return TEST_URDF; }
+  virtual const char* Tip() const { return kTip; }
+
   void SetUp() override {
     controller = loader.createSharedInstance("openarm_mit_controller/MitController");
-    std::ifstream urdf(TEST_URDF);
+    std::ifstream urdf(Urdf());
     ASSERT_TRUE(urdf.is_open());
     controller_interface::ControllerInterfaceParams params;
     params.controller_name = "left_mit_controller";
@@ -127,7 +155,7 @@ class ControllerAllocations : public ::testing::Test {
       joints.push_back("openarm_left_joint" + std::to_string(i));
     }
     params.node_options.parameter_overrides({
-        {"joints", joints}, {"tip_link", kTip}, {"initial_control_mode", InitialMode()},
+        {"joints", joints}, {"tip_link", Tip()}, {"initial_control_mode", InitialMode()},
         {"friction.breakaway", std::vector<double>(7, 0.6)}, {"coriolis_scale", 0.7},
         {"inertia_scale", 0.8}, {"gravity_scale", 0.2}, {"friction_scale", 0.4}});
     ASSERT_EQ(controller->init(params), return_type::OK);
@@ -173,16 +201,31 @@ class ControllerAllocations : public ::testing::Test {
       auto response = future.get();
       EXPECT_EQ(response->success, accepted) << response->message;
       EXPECT_FALSE(response->message.empty());
+      if (!accepted && request->mode == "impedance")
+        EXPECT_NE(response->message.find("active"), std::string::npos);
     };
 
-    Dynamics dynamics(TEST_URDF, "openarm_body_link0", {kTip});
-    ASSERT_TRUE(dynamics.Init());
-    std::array<double, 7> q, v, gravity_torque, coriolis, inertia;
-    q.fill(0.05);
-    v.fill(0.125);
-    dynamics.GetGravity(q.data(), gravity_torque.data());
-    dynamics.GetCoriolis(q.data(), v.data(), coriolis.data());
-    dynamics.GetMassMatrixDiagonal(q.data(), inertia.data());
+    // Inverse dynamics on the full tree keeps the two finger branches separate.
+    KDL::Tree tree;
+    ASSERT_TRUE(kdl_parser::treeFromFile(Urdf(), tree));
+    KDL::TreeIdSolver_RNE full_tree(tree, KDL::Vector(0, 0, -9.81));
+    const auto n = tree.getNrOfJoints();
+    KDL::JntArray q(n), v(n), zero(n), unit(n), gravity_torque(n), moving(n), accelerated(n);
+    const auto indices = ArmIndices(tree, Tip());
+    for (const auto axis : indices) {
+      q(axis) = 0.05;
+      v(axis) = 0.125;
+    }
+    ASSERT_EQ(full_tree.CartToJnt(q, zero, zero, {}, gravity_torque), 0);
+    ASSERT_EQ(full_tree.CartToJnt(q, v, zero, {}, moving), 0);
+    std::array<double, 7> inertia;
+    for (size_t i = 0; i < indices.size(); ++i) {
+      const auto axis = indices[i];
+      unit(axis) = 1.0;
+      ASSERT_EQ(full_tree.CartToJnt(q, zero, unit, {}, accelerated), 0);
+      inertia[i] = accelerated(axis) - gravity_torque(axis);
+      unit(axis) = 0.0;
+    }
     const auto& ctl = controller->get_node();
     const auto values = [&](const char* name) { return ctl->get_parameter(name).as_double_array(); };
     const auto fc = values("friction.fc"), k = values("friction.k");
@@ -194,13 +237,14 @@ class ControllerAllocations : public ::testing::Test {
     auto check = [&](bool gravity, double static_scale) {
       CheckCycles(1);  // Includes the mode change and adoption of online gains.
       for (size_t i = 0; i < 7; ++i) {
-        double effort = 0.2 * gravity_torque[i] +
-            0.4 * openarm_mit_controller::Friction(v[i], fc[i], k[i], fv[i], fo[i]);
+        const auto axis = indices[i];
+        double effort = 0.2 * gravity_torque(axis) +
+            0.4 * openarm_mit_controller::Friction(v(axis), fc[i], k[i], fv[i], fo[i]);
         if (!gravity) {
-          effort += 0.7 * coriolis[i] + 0.8 * inertia[i] * derivative +
-                    static_scale * 0.6 * std::tanh((position_ref - q[i]) / 0.005);
+          effort += 0.7 * (moving(axis) - gravity_torque(axis)) + 0.8 * inertia[i] * derivative +
+                    static_scale * 0.6 * std::tanh((position_ref - q(axis)) / 0.005);
         }
-        EXPECT_EQ(commands[i * 5]->get_optional(), gravity ? q[i] : position_ref);
+        EXPECT_EQ(commands[i * 5]->get_optional(), gravity ? q(axis) : position_ref);
         EXPECT_EQ(commands[i * 5 + 1]->get_optional(), gravity ? 0.0 : derivative);
         EXPECT_NEAR(commands[i * 5 + 2]->get_optional().value(),
                     std::clamp(effort, -cap[i], cap[i]), 1e-10);
@@ -219,9 +263,48 @@ class ControllerAllocations : public ::testing::Test {
     request_mode("impedance", true);
     ASSERT_TRUE(ctl->set_parameter({"friction_static_scale", 0.5}).successful);
     check(false, 0.5);
-    EXPECT_EQ(controller->get_node()->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
+    request_mode("gravity", true);
+    CheckCycles(1);
+    ASSERT_EQ(ctl->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
+    request_mode("impedance", false);
+    ASSERT_TRUE(controller->set_chained_mode(!chained));
+    ASSERT_EQ(ctl->activate().id(), State::PRIMARY_STATE_ACTIVE);
+    CheckCycles(1);
+    EXPECT_EQ(commands[3]->get_optional(), 0.0);
+    EXPECT_EQ(commands[4]->get_optional(), drag[0]);
+    ASSERT_EQ(ctl->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
     controller->release_interfaces();
-    EXPECT_EQ(controller->get_node()->cleanup().id(), State::PRIMARY_STATE_UNCONFIGURED);
+    const char* topic = "/left_mit_controller/controller_state";
+    ASSERT_EQ(ctl->count_publishers(topic), 1u);
+    ASSERT_EQ(ctl->cleanup().id(), State::PRIMARY_STATE_UNCONFIGURED);
+    EXPECT_EQ(ctl->count_publishers(topic), 0u);
+  }
+
+  void CheckClosedGripperGravity() {
+    const auto node = controller->get_node();
+    ASSERT_TRUE(node->set_parameters_atomically({{"gravity_scale", 1.0}, {"friction_scale", 0.0},
+        {"friction_static_scale", 0.0}, {"coriolis_scale", 0.0}, {"inertia_scale", 0.0}}).successful);
+    const std::array<double, 7> pose{0.1, -0.2, 0.3, 0.5, 0.2, -0.2, 0.1};
+    for (size_t i = 0; i < pose.size(); ++i) ASSERT_TRUE(states[2 * i]->set_value(pose[i]));
+    ASSERT_EQ(node->activate().id(), State::PRIMARY_STATE_ACTIVE);
+    CheckCycles(1);
+
+    KDL::Tree tree;
+    ASSERT_TRUE(kdl_parser::treeFromFile(Urdf(), tree));
+    const auto indices = ArmIndices(tree, Tip());
+    KDL::JntArray angles(tree.getNrOfJoints());
+    for (size_t i = 0; i < pose.size(); ++i) angles(indices[i]) = pose[i];
+    const auto& root = tree.getSegment("openarm_body_link0")->second;
+    constexpr double step = 1e-5;
+    for (size_t i = 0; i < pose.size(); ++i) {
+      auto& angle = angles(indices[i]);
+      angle = pose[i] + step;
+      const double plus = PotentialEnergy(root, KDL::Frame::Identity(), angles);
+      angle = pose[i] - step;
+      const double minus = PotentialEnergy(root, KDL::Frame::Identity(), angles);
+      angle = pose[i];
+      EXPECT_NEAR(*commands[5 * i + 2]->get_optional(), (plus - minus) / (2 * step), 1e-7) << i;
+    }
   }
 
   void CheckCycles(int count) {
@@ -246,6 +329,71 @@ class ControllerAllocations : public ::testing::Test {
 
 TEST_F(ControllerAllocations, SubscriberUpdates) { CheckUpdates(false); }
 TEST_F(ControllerAllocations, ChainedUpdates) { CheckUpdates(true); }
+TEST_F(ControllerAllocations, V2GravityIncludesClosedFingers) { CheckClosedGripperGravity(); }
+class V1Controller : public ControllerAllocations {
+  const char* Urdf() const override { return TEST_V1_URDF; }
+  const char* Tip() const override { return "openarm_left_hand"; }
+};
+TEST_F(V1Controller, GravityIncludesClosedFingers) { CheckClosedGripperGravity(); }
+
+TEST_F(ControllerAllocations, RejectsNonfiniteParameterBatchAndRetainsCommands) {
+  const auto node = controller->get_node();
+  ASSERT_EQ(node->activate().id(), State::PRIMARY_STATE_ACTIVE);
+  CheckCycles(1);
+  const auto effort = commands[2]->get_optional();
+  const auto kp = commands[3]->get_optional();
+  const auto reject = [&](const rclcpp::Parameter& invalid) {
+    const char* companion = invalid.get_name() == "friction_scale" ? "gravity_scale" : "friction_scale";
+    const double previous = node->get_parameter(companion).as_double();
+    EXPECT_FALSE(node->set_parameters_atomically({{companion, 0.25}, invalid}).successful)
+        << invalid.get_name();
+    CheckCycles(1);
+    EXPECT_EQ(commands[2]->get_optional(), effort);
+    EXPECT_EQ(commands[3]->get_optional(), kp);
+    EXPECT_EQ(node->get_parameter(companion).as_double(), previous);
+  };
+  for (const auto* name : {"gravity_scale", "coriolis_scale", "inertia_scale", "friction_scale",
+                           "friction_static_scale"}) {
+    reject({name, std::numeric_limits<double>::quiet_NaN()});
+  }
+  for (const auto* name : {"stiffness", "damping", "gravity_mode.damping", "friction.fc",
+                           "friction.k", "friction.fv", "friction.fo"}) {
+    auto values = node->get_parameter(name).as_double_array();
+    values.back() = std::numeric_limits<double>::infinity();
+    reject({name, values});
+  }
+}
+
+TEST_F(ControllerAllocations, OnlineScalesApplyOnTheNextTick) {
+  const auto node = controller->get_node();
+  ASSERT_TRUE(controller->set_chained_mode(true));
+  ASSERT_EQ(node->activate().id(), State::PRIMARY_STATE_ACTIVE);
+  for (size_t i = 0; i < 7; ++i) ASSERT_TRUE(references[3 * i + 2]->set_value(1.0));
+  ASSERT_TRUE(node->set_parameters_atomically({{"gravity_scale", 0.0}, {"coriolis_scale", 0.0},
+      {"inertia_scale", 0.0}, {"friction_scale", 0.0}, {"friction_static_scale", 0.0}}).successful);
+  for (const auto* scale : {"gravity_scale", "coriolis_scale", "inertia_scale"}) {
+    ASSERT_TRUE(node->set_parameter({scale, 1.0}).successful);
+    CheckCycles(1);
+    EXPECT_NE(*commands[2]->get_optional(), 0.0) << scale;
+    ASSERT_TRUE(node->set_parameter({scale, 0.0}).successful);
+    CheckCycles(1);
+    for (size_t i = 0; i < 7; ++i) EXPECT_EQ(*commands[5 * i + 2]->get_optional(), 0.0);
+  }
+  using Telemetry = control_msgs::msg::DynamicJointState;
+  Telemetry::ConstSharedPtr sample;
+  auto subscription = node->create_subscription<Telemetry>("~/controller_state", 1,
+      [&](Telemetry::ConstSharedPtr msg) { sample = std::move(msg); });
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node->get_node_base_interface());
+  const auto deadline = std::chrono::steady_clock::now() + 2s;
+  while (!sample && std::chrono::steady_clock::now() < deadline) {
+    CheckCycles(1);
+    executor.spin_once(10ms);
+  }
+  ASSERT_TRUE(sample);
+  for (const auto& joint : sample->interface_values) EXPECT_EQ(joint.values.at(9), 0.0);
+}
+
 TEST_F(ControllerAllocations, ActivateCallback) {
   const auto& state = controller->get_node()->get_current_state();
   controller_interface::CallbackReturn result;

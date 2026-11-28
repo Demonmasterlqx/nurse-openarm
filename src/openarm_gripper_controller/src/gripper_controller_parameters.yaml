@@ -22,11 +22,13 @@ openarm_gripper_controller:
     validation: {gt_eq<>: [0.0]}
   friction_breakaway:
     type: double
+    read_only: true
     default_value: 0.0
     description: "Motor-side Coulomb friction to cancel, in N m."
     validation: {gt_eq<>: [0.0]}
   friction_error_scale:
     type: double
+    read_only: true
     default_value: 0.0005
     description: "Target lead in joint units at which compensation reaches 76%."
     validation: {gt<>: [0.0]}
