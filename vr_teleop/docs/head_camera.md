@@ -49,7 +49,7 @@ source vr_teleop/.venv/bin/activate
 (cd vr_teleop/nodes/head_camera/tests && JPEG_FILE=/绝对路径/frame.jpg dora run jpeg_roundtrip.yaml)
 ```
 
-`h264_roundtrip.yaml` 用同一张 JPEG，经过真实的 VAAPI 编码器和 WebXR 视频轨验证：61 个访问单元都能解码出 1280×720，并且 IDR 出现在第 0、30、60 帧，每个 IDR 前都带 SPS/PPS。运行前要先设好 SETUP 第 7.3 节里的三个 LIBVA 环境变量。
+`h264_roundtrip.yaml` 用同一张 JPEG，经过本机 VAAPI 编码器和 WebXR 视频轨。测试在完整 JPEG 之间注入空帧和截断帧，编码器记录并跳过这两帧。61 个有效访问单元均解码成输入尺寸，第 0、30、60 帧为 IDR，前面各有 SPS/PPS。运行前要先设好 SETUP 第 7.3 节里的三个 LIBVA 环境变量。
 
 ```bash
 (cd vr_teleop/nodes/head_camera/tests && JPEG_FILE=/绝对路径/frame.jpg dora run h264_roundtrip.yaml --stop-after 15s)

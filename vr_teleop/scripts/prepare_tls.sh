@@ -3,7 +3,15 @@
 # SPDX-License-Identifier: Apache-2.0
 set -eo pipefail
 cd "$(dirname "$0")/../config"
-if [[ -e tls/root.crt || -e tls/server.crt ]]; then
+if [[ -e tls ]]; then
+  missing=()
+  for file in root.crt server.crt server.key; do
+    [[ -f tls/$file && -s tls/$file ]] || missing+=("tls/$file")
+  done
+  if (( ${#missing[@]} )); then
+    printf 'Missing or empty TLS file: %s\n' "${missing[@]}" >&2
+    exit 1
+  fi
   echo 'Certificates already exist in config/tls. Keeping the existing files.'
   exit 0
 fi

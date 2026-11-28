@@ -12,9 +12,11 @@
 int main(int argc, char **argv) try {
   using namespace std::chrono;
   std::string path;
+  bool inject_bad_frame = false;
   VideoOptions options;
   CLI::App app{"Replay a JPEG at 30 fps"};
   app.add_option("jpeg", path)->envname("JPEG_FILE")->required();
+  app.add_flag("--inject-bad-frame", inject_bad_frame, "Send empty and truncated JPEGs between two complete frames");
   options.add_to(app);
   CLI11_PARSE(app, argc, argv);
   std::ifstream file(path, std::ios::binary);
@@ -29,6 +31,12 @@ int main(int argc, char **argv) try {
   while (stopped.wait_until(next) != std::future_status::ready) {
     const auto timestamp = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
     output.send(node, jpeg, timestamp);
+    if (inject_bad_frame) {
+      constexpr std::uint8_t truncated[] = {0xff, 0xd8};
+      output.send(node, {}, timestamp);
+      output.send(node, truncated, timestamp);
+      inject_bad_frame = false;
+    }
     next += nanoseconds(1'000'000'000 / 30);
   }
   stopped.get();

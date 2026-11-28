@@ -27,6 +27,7 @@ from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
+from std_msgs.msg import Bool
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from test_model_consistency import UrdfArm, load_urdf
@@ -71,13 +72,35 @@ def check_circle(samples, targets, start, arm_type):
 def hold_times(refs):
     held = {}
     for side in SIDES:
-        (_, previous), (stamp, point) = refs[side]
-        assert (
-            list(point.velocities) == [0.0] * 7
-            and point.positions == previous.positions
+        (prior_stamp, previous), (stamp, point) = refs[side]
+        assert not point.velocities and point.positions == previous.positions, (
+            f"{side} hold {stamp:.6f}, prior {prior_stamp:.6f}, "
+            f"joint delta={np.asarray(point.positions) - previous.positions}, velocities={point.velocities}"
         )
         held[side] = stamp
     return held
+
+
+def check_tracking(transitions, references, cancellations, start, end):
+    assert [active for t, active in transitions if t <= start][-1], (
+        "IK idle at start of circle"
+    )
+    dropouts = [
+        t - start for t, active in transitions if start < t <= end and not active
+    ]
+    assert not dropouts, f"IK left tracking during circle at {np.round(dropouts, 3)} s"
+    assert not any(start <= t <= end for t in cancellations), "JTC cancel during circle"
+    for side, stamps in references.items():
+        gaps = np.diff([start, *(t for t in stamps if start < t < end), end])
+        assert gaps.max() <= 0.1, (
+            f"{side} reference gap {gaps.max():.3f} s during circle"
+        )
+
+
+def check_loss_delay(last_target, hold):
+    # 100 ms target expiry plus up to 100 ms for host scheduling and DDS delivery.
+    delay = hold - last_target
+    assert 0 <= delay <= 0.2, f"lost source to hold {delay:.3f} s"
 
 
 def check_action(node, samples):
@@ -114,7 +137,10 @@ def check_action(node, samples):
 
 def check(node, logfile, arm_type):
     wait_for_chain(node)
-    samples, activities = [], []
+    samples, activities, transitions = [], [], []
+    reference_times = {side: [] for side in SIDES}
+    cancellations = []
+    enable = node.create_publisher(Bool, "/vr/enable_request", 1)
     targets = {side: [] for side in SIDES}
     refs = {side: deque(maxlen=2) for side in SIDES}
 
@@ -131,8 +157,23 @@ def check(node, logfile, arm_type):
         )
 
     def reference(side, msg, info):
-        refs[side].append((info["received_timestamp"] * 1e-9, msg.points[0]))
+        stamp = info["received_timestamp"] * 1e-9
+        if not msg.points:  # The gateway also publishes JTC cancels on lease expiry.
+            cancellations.append(stamp)
+            return
+        (point,) = msg.points
+        reference_times[side].append(stamp)
+        refs[side].append((stamp, point))
 
+    def engagement(msg, info):
+        transitions.append((info["source_timestamp"] * 1e-9, msg.data))
+
+    node.create_subscription(
+        Bool,
+        "/vr/active",
+        engagement,
+        QoSProfile(depth=20, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
     node.create_subscription(
         JointState, "/joint_states", sample, qos_profile_sensor_data
     )
@@ -164,6 +205,8 @@ def check(node, logfile, arm_type):
     activities.clear()
 
     until(node, "bringup IK", lambda: node.get_node_names().count("openarm_vr_ik") == 1)
+    until(node, "IK enable subscriber", lambda: enable.get_subscription_count() == 1)
+    enable.publish(Bool(data=True))
     with logfile.open("w") as log:
         launch = subprocess.Popen(
             [
@@ -184,7 +227,10 @@ def check(node, logfile, arm_type):
             until(
                 node,
                 "targets and JTC references on both arms",
-                lambda: all(targets.values()) and all(refs.values()),
+                lambda: transitions
+                and transitions[-1][1]
+                and all(targets.values())
+                and all(refs.values()),
                 timeout=90,
             )
             start = time.time() + 1.0
@@ -199,9 +245,20 @@ def check(node, logfile, arm_type):
                 deadline = time.monotonic() + 0.3
                 while time.monotonic() < deadline:
                     executor.spin_once(timeout_sec=0.05)
+                check_tracking(
+                    transitions,
+                    reference_times,
+                    cancellations,
+                    start,
+                    start + 2 * PERIOD,
+                )
+                assert transitions and not transitions[-1][1], (
+                    f"IK still active after source loss: {transitions[-6:]}"
+                )
                 paused = hold_times(refs)
-                last_target = max(values[-1][0] for values in targets.values())
                 for side, stamp in paused.items():
+                    last_target = targets[side][-1][0]
+                    check_loss_delay(last_target, stamp)
                     print(
                         f"{side} lost-source timeout, last target to zero endpoint={(stamp - last_target) * 1000:.2f} ms"
                     )
@@ -211,7 +268,8 @@ def check(node, logfile, arm_type):
                 node,
                 "tracking resumed on both arms",
                 lambda: all(
-                    refs[s][-1][0] > paused[s] and any(refs[s][-1][1].velocities)
+                    refs[s][-1][0] > paused[s]
+                    and refs[s][-1][1].positions != refs[s][0][1].positions
                     for s in SIDES
                 ),
             )

@@ -2,17 +2,22 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import argparse
+import time
 from xml.etree import ElementTree
 
 import numpy as np
 from openarm_control import register_common_args, register_ik_args
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
+from rclpy.time import Time
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
 from .mapping import JOINTS, SIDES, Gripper
 from .qos import LATCHED, LATEST
+
+
+DEFAULT_TICK_HZ = 100.0
 
 
 class ArmNode(Node):
@@ -26,15 +31,19 @@ class ArmNode(Node):
         register_common_args(parser)
         if ik:
             register_ik_args(parser)
+            parser.set_defaults(tick_hz=DEFAULT_TICK_HZ)
         args = parser.parse_args([])
         for name, default in vars(args).items():
             if default is not None:
                 setattr(args, name, self.parameter(name, default))
         return args
 
-    def subscribe_feedback(self, on_measurement):
-        open_angle = self.parameter("ik_open_angle", 0.044)
+    def configure_feedback(self):
         self.grippers = {}
+        self.measured_at = -float("inf")
+        self.feedback_timeout = self.parameter("feedback_timeout", 0.1)
+        if not np.isfinite(self.feedback_timeout) or self.feedback_timeout <= 0:
+            raise ValueError("feedback_timeout must be finite and positive")
 
         def description(msg):
             robot = ElementTree.fromstring(msg.data)
@@ -44,21 +53,9 @@ class ArmNode(Node):
                     (float(limit.attrib[k]) for k in ("lower", "upper")), key=abs
                 )
                 self.grippers[side] = Gripper(
-                    np.copysign(open_angle, endpoint), endpoint
+                    max(self.kin.setup.model.joint(JOINTS[side][-1]).range, key=abs),
+                    endpoint,
                 )
-
-        def feedback(msg):
-            if not self.grippers:
-                return
-            values = dict(zip(msg.name, msg.position))
-            if not all(name in values for side in SIDES for name in JOINTS[side]):
-                return
-            q = np.array([[values[n] for n in JOINTS[side]] for side in SIDES])
-            if not np.isfinite(q).all():
-                raise ValueError("non-finite /joint_states position")
-            for row, side in zip(q, SIDES):
-                row[7] = self.grippers[side].to_ik(row[7])
-            on_measurement(q)
 
         self.create_subscription(
             String,
@@ -66,4 +63,29 @@ class ArmNode(Node):
             description,
             LATCHED,
         )
-        return self.create_subscription(JointState, "/joint_states", feedback, LATEST)
+        return self.subscribe_joint_states()
+
+    def subscribe_joint_states(self):
+        return self.create_subscription(
+            JointState, "/joint_states", self.joint_state, LATEST
+        )
+
+    def joint_state(self, msg):
+        if not self.grippers:
+            return
+        values = dict(zip(msg.name, msg.position))
+        if not all(name in values for side in SIDES for name in JOINTS[side]):
+            return
+        q = np.array([[values[n] for n in JOINTS[side]] for side in SIDES])
+        age = (
+            self.get_clock().now().nanoseconds
+            - Time.from_msg(msg.header.stamp).nanoseconds
+        ) * 1e-9
+        if not 0 <= age <= self.feedback_timeout or not np.isfinite(q).all():
+            self.measured_at = -float("inf")
+            self.measurement(None)
+            return
+        for row, side in zip(q, SIDES):
+            row[7] = self.grippers[side].to_ik(row[7])
+        self.measured_at = time.monotonic() - age
+        self.measurement(q)

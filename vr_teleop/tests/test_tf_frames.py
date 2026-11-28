@@ -213,11 +213,13 @@ def test_controls_and_b_rising_edge_follow_external_enable(bridge):
                 )
         for pressed in (False, True, True, False):
             yield input_event("button_b", pa.array([pressed]))
-        assert samples(bridge.node.enable_pub) == [True, False]
+        assert samples(bridge.node.enable_pub) == []
         bridge.subs["/vr/enable"](Bool(data=True))
-        for pressed in (True, False, True):
+        for pressed in (True, False):
             yield input_event("button_b", pa.array([pressed]))
-        assert samples(bridge.node.enable_pub) == [True, False, False, True]
+        bridge.subs["/vr/enable"](Bool(data=False))
+        yield input_event("button_b", pa.array([True]))
+        assert samples(bridge.node.enable_pub) == [False, True]
         yield {"type": "STOP"}
 
     bridge.flow.next.side_effect = events()
@@ -247,7 +249,10 @@ def test_status_tracks_both_hands_and_recovers_after_timeout(bridge):
         bridge.now.return_value = 0.09
         yield input_event("target_right", pose)
         bridge.now.return_value = 0.101
-        yield {"type": "ERROR", "error": "timeout"}
+        yield {
+            "type": "ERROR",
+            "error": "Timeout event stream error: Receiver timed out",
+        }
         yield input_event("target_left", pose)
         yield {"type": "STOP"}
 
@@ -278,14 +283,24 @@ def test_ready_after_both_targets_goes_directly_to_tracking(bridge):
 @pytest.mark.parametrize(
     "ending", [{"type": "STOP"}, {"type": "INPUT_CLOSED"}, None, KeyboardInterrupt()]
 )
-def test_bridge_session_enables_at_start_and_disables_on_exit(bridge, ending):
-    for pub in (bridge.node.enable_pub, bridge.node.status_pub):
-        assert pub.qos.depth == 1
-        assert pub.qos.reliability == ReliabilityPolicy.RELIABLE
-        assert pub.qos.durability == DurabilityPolicy.TRANSIENT_LOCAL
-    assert samples(bridge.node.enable_pub) == [True]
-    assert samples(bridge.node.status_pub) == ["waiting"]
+def test_bridge_waits_for_latched_enable_and_requests_disable_on_exit(bridge, ending):
+    pub = bridge.node.status_pub
+    assert pub.qos.depth == 1 and pub.qos.durability == DurabilityPolicy.TRANSIENT_LOCAL
+    assert "/vr/enable" not in bridge.pubs
+    assert samples(bridge.pubs["/vr/enable_request"]) == []
     bridge.flow.next.side_effect = [ending]
     vr_ros2_pub.main()
-    assert samples(bridge.node.enable_pub) == [True, False]
-    assert samples(bridge.node.status_pub) == ["waiting", "ended"]
+    assert samples(bridge.node.enable_pub) == [False]
+    assert samples(pub) == ["waiting", "ended"]
+
+
+def test_fatal_dora_error_ends_session_with_cause(bridge, monkeypatch):
+    logger = Mock()
+    monkeypatch.setattr(bridge.node, "get_logger", lambda: logger)
+    bridge.flow.next.side_effect = [
+        {"type": "ERROR", "error": "fatal event stream error: channel closed"}
+    ]
+    with pytest.raises(RuntimeError, match="channel closed"):
+        vr_ros2_pub.main()
+    logger.error.assert_called_once_with("fatal event stream error: channel closed")
+    assert samples(bridge.node.enable_pub) == [False]

@@ -2,7 +2,7 @@
 
 # VR 双臂遥操作
 
-Meta Quest 通过 WebXR 发送头部和手柄位姿。dora 的 `vr-ros2-pub` 将手柄目标发到 `/vr/{right,left}/target`，发布手柄按键、摇杆、侧握值、跟踪状态和 TF。ROS 2 包 `openarm_vr_ik` 在 500 Hz 定时器上用 mink/MuJoCo 解双臂 IK。两侧 JTC 在遥操作期间保持 active，经链式接口驱动 MIT。头部相机可通过 WebRTC 回传画面。
+Meta Quest 通过 WebXR 发送头部和手柄位姿。dora 的 `vr-ros2-pub` 将手柄目标发到 `/vr/{right,left}/target`，发布手柄按键、摇杆、侧握值、跟踪状态和 TF。ROS 2 包 `openarm_vr_ik` 用 mink/MuJoCo 解双臂 IK，定时器默认 100 Hz。两侧 JTC 在遥操作期间保持 active，经链式接口驱动 MIT。头部相机可通过 WebRTC 回传画面。
 
 ```
 Quest → webxr → vr-ros2-pub → /vr/{right,left}/target → openarm_vr_ik ← /joint_states
@@ -12,7 +12,7 @@ Quest → webxr → vr-ros2-pub → /vr/{right,left}/target → openarm_vr_ik �
 
 ## 安装与启动
 
-按[安装文档](../docs/SETUP.zh-CN.md)构建工作区、准备虚拟环境与证书。下面的 v1 假硬件示例使用两个终端，均从仓库根目录运行。
+按[安装文档](../docs/SETUP.zh-CN.md)构建工作区、准备虚拟环境与证书。`scripts/prepare_tls.sh` 复用 `config/tls/` 时要求 `root.crt`、`server.crt`、`server.key` 三个文件均非空，缺失时按提示从原身份备份恢复。下面的 v1 假硬件示例使用两个终端，均从仓库根目录运行。
 
 ```bash
 # 终端 1，bringup 同时启动 IK
@@ -26,7 +26,7 @@ vr_teleop/scripts/run.sh v1 webxr
 
 在头显打开 `https://localhost:8443/`，点击 **Start**，用扳机控制夹爪。`v1 webxr_camera` 增加头部视频。v2 使用 `arm_type:=v2.0` 和 `run.sh v2 webxr`。真机的 CAN 检查和启动参数见[操作手册](../docs/OPERATION.zh-CN.md)。
 
-桥启动时发布 `/vr/enable=true`。双手目标都新鲜时，IK 从实测关节位置接管。右手 **B** 每按下一次切换使能，暂停期间仍能看视频和接收手柄输入。结束 dataflow 会发布 `false`。禁用或双手目标均超时后，IK 各发一次零速度终点并停止发布。单手超时时该侧保持最后目标。未连接头显时，常驻 IK 空闲。假硬件上可在终端 2 加载 `setup.bash`，执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`，用脚本目标代替头显输入。
+启动时暂停。右手 **B** 根据 IK 锁存的 `/vr/enable` 请求切换。双臂处于阻抗模式，反馈和目标新鲜且网关授予租约后，IK 从实测位置接管。单手失联时锁存该侧关节和夹爪。结束会话时桥请求暂停。暂停期间仍能看视频和接收手柄输入。使用假硬件脚本前先关闭 WebXR，启动和使能命令见 [IK 说明](../src/openarm_vr_ik/README.md#启动)。
 
 ## 代码与验证
 

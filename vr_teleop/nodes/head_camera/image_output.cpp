@@ -54,10 +54,11 @@ void ImageOutput::send(DoraNode &node, std::span<const std::uint8_t> jpeg, std::
   auto data = jpeg;
   bool keyframe = true;
   if (h264_) {
-    const auto &packet = h264_->encode(jpeg);
-    data = {packet.data, static_cast<std::size_t>(packet.size)};
-    keyframe = packet.flags & AV_PKT_FLAG_KEY;
-    metadata->set_int("frame_index", packet.pts);
+    const auto *packet = h264_->encode(jpeg);
+    if (!packet) return;
+    data = {packet->data, static_cast<std::size_t>(packet->size)};
+    keyframe = packet->flags & AV_PKT_FLAG_KEY;
+    metadata->set_int("frame_index", packet->pts);
   }
   metadata->set_int("timestamp", timestamp_ns);
   metadata->set_string("encoding", h264_ ? "h264" : "jpeg");

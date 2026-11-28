@@ -4,7 +4,7 @@
 nodes:
   - id: source
     path: ../build/fake-jpeg-source
-    args: --codec h264
+    args: --codec h264 --inject-bad-frame
     env:
       LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib
       LIBVA_DRIVER_NAME: iHD

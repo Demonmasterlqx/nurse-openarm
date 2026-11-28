@@ -90,7 +90,7 @@ class TfBridge(Node):
                 self.controls[f"{axis}_{side}"] = self.create_publisher(
                     Float32, f"/vr/{side}/{axis}", LATEST
                 )
-        self.enable_pub = self.create_publisher(Bool, "/vr/enable", LATCHED)
+        self.enable_pub = self.create_publisher(Bool, "/vr/enable_request", 1)
         self.create_subscription(Bool, "/vr/enable", self.on_enable, LATCHED)
         self.b_pressed = False
         self.status_pub = self.create_publisher(String, "/vr/status", LATCHED)
@@ -105,14 +105,10 @@ class TfBridge(Node):
         )
         self.status = "waiting"
         self.status_pub.publish(String(data=self.status))
-        self.publish_enable(True)
+        self.enabled = None
 
     def on_enable(self, msg):
         self.enabled = msg.data
-
-    def publish_enable(self, enabled):
-        self.enabled = enabled
-        self.enable_pub.publish(Bool(data=enabled))
 
     def set_status(self, status):
         if status != self.status:
@@ -123,8 +119,8 @@ class TfBridge(Node):
         pub = self.controls[name]
         pub.publish(pub.msg_type(data=data))
         if name == "button_b":
-            if data and not self.b_pressed:
-                self.publish_enable(not self.enabled)
+            if data and not self.b_pressed and self.enabled is not None:
+                self.enable_pub.publish(Bool(data=not self.enabled))
             self.b_pressed = data
 
     def description(self, msg):
@@ -158,6 +154,11 @@ class TfBridge(Node):
             event = flow.next(timeout=max(0.0, next_tf - time.monotonic()))
             if event is None or event["type"] in ("STOP", "INPUT_CLOSED"):
                 return
+            if event["type"] == "ERROR" and not event["error"].startswith(
+                "Timeout event stream error: Receiver timed out"
+            ):
+                self.get_logger().error(event["error"])
+                raise RuntimeError(event["error"])
             now = time.monotonic()
             ready = False
             if event["type"] == "INPUT":
@@ -204,7 +205,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        node.publish_enable(False)
+        node.enable_pub.publish(Bool(data=False))
         node.set_status("ended")
         node.destroy_node()
         rclpy.try_shutdown()

@@ -132,3 +132,26 @@ def test_model_consistency():
             maxima,
         )
         assert rotation_deg < 0.5, (arm_type, maxima)
+
+
+def test_direct_v2_gripper_uses_mjcf_endpoint(monkeypatch):
+    from std_msgs.msg import String
+    from openarm_vr_ik.feedback import ArmNode
+
+    subs = {}
+    node = ArmNode.__new__(ArmNode)
+    node.kin = kin_for(None)
+    monkeypatch.setattr(node, "parameter", lambda name, default: default)
+    monkeypatch.setattr(
+        node,
+        "create_subscription",
+        lambda typ, topic, cb, qos: subs.update({topic: cb}),
+    )
+    node.configure_feedback()
+    subs["/robot_description"](
+        String(data=ElementTree.tostring(load_urdf("v2.0"), encoding="unicode"))
+    )
+    for s, sign in zip(SIDES, (-1, 1)):
+        np.testing.assert_allclose(
+            node.grippers[s].to_ros(sign * np.pi / 8), sign * 0.7854 / 2, rtol=1e-5
+        )

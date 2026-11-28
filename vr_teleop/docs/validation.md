@@ -2,12 +2,13 @@
 
 # 假硬件验收与性能测试
 
-从仓库根目录运行。
+先按仓库安装文档准备包含命令网关和双臂 bringup 的工作区，再从仓库根目录运行。
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
 source setup.bash
-colcon build --base-paths src --packages-select openarm_control_msgs openarm_vr_ik openarm_mit_bringup --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+colcon build --packages-select openarm_vr_ik --cmake-args -DBUILD_TESTING=ON
+colcon test --packages-select openarm_vr_ik --return-code-on-test-failure
 source setup.bash
 source vr_teleop/.venv/bin/activate
 python -m pytest -q src/openarm_vr_ik/test vr_teleop/tests
@@ -17,7 +18,7 @@ pytest 检查接管与退出、首帧限幅、夹爪换算、WebXR 转发、TF �
 
 ## 脚本画圆
 
-终端 1 启动假硬件和常驻 IK。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，再执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
+在控制主机上分别验收两种型号。每次开始前用 `uptime` 确认 1 分钟负载低于 3，未达标时每两分钟复查一次。终端 1 启动假硬件和常驻 IK。默认启用启动回零，等终端 1 显示 `Startup homing complete` 后再运行终端 2，避免 VR 和回零同时申请控制权。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，请求使能后执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
 
 ```bash
 # 终端 1
@@ -31,13 +32,13 @@ mkdir -p processing/vr_ik_ros2
 python vr_teleop/tests/check_scripted.py processing/vr_ik_ros2/ik-v1.log --arm-type v1.0
 ```
 
-脚本以实测姿态为起点，在 `arm_origin` 的 XY 平面画半径 8 mm、周期 6 s 的圆，同时开合夹爪。检查程序比较 `/joint_states` 的 KDL FK 和同期目标，取预热 1 s 后的两个完整周期。每侧 XY 行程均须大于 10 mm，平移误差 P95 小于 5 mm，最大姿态误差小于 0.5°。夹爪在 URDF 限位内移动超过一半行程。
+脚本以实测姿态为起点，在 `arm_origin` 的 XY 平面画半径 8 mm、周期 6 s 的圆，同时开合夹爪。检查程序比较 `/joint_states` 的 KDL FK 和同期目标，取预热 1 s 后的两个完整周期，检查 IK 连续接管及每侧参考间隔不超过 100 ms。每侧 XY 行程均须大于 10 mm，平移误差 P95 小于 5 mm，最大姿态误差小于 0.5°。夹爪在 URDF 限位内移动超过一半行程。
 
-检查程序先暂停目标进程，记录双侧失联超时、零速度终点及保持位置。恢复跟踪后单独正常停止脚本，确认从 SIGINT 到两侧收到零速度终点均在 100 ms 内。随后发送一个右臂 `FollowJointTrajectory` 小目标，核对实测终点及 IK 空闲期间的静默，全程监测控制器状态变更。结束后关闭终端 1 的假硬件。v2 验收将两处 `v1.0` 改为 `v2.0` 并另存日志。
+检查程序先暂停目标进程，检查最后目标到保持点的延迟不超过 200 ms（100 ms 目标期限及 100 ms 调度和传输余量）。恢复跟踪后单独正常停止脚本，确认从 SIGINT 到两侧收到零速度终点均在 100 ms 内。随后发送一个右臂 `FollowJointTrajectory` 小目标，核对实测终点及 IK 空闲期间的静默，全程监测控制器状态变更。结束后关闭终端 1 的假硬件。v2 验收将两处 `v1.0` 改为 `v2.0` 并另存日志。
 
 ## 头显跟踪与性能
 
-先启动 bringup，常驻 IK 此时空闲。再用 `run.sh` 启动头显输入。比较 `v1 webxr` 与 `v1 webxr_camera` 时，使用相同假硬件和手柄运动。双臂开始跟踪后预热 2 s，分别采样 60 s，记录轨迹发布频率、同期 `ros2_control_node` 的 `Overrun detected!` 条数和 WebRTC 解码帧数。500 Hz 是定时器频率，实际输出取决于求解与调度耗时。
+先启动 bringup，常驻 IK 此时空闲。再用 `run.sh` 启动头显输入。比较 `v1 webxr` 与 `v1 webxr_camera` 时，使用相同假硬件和手柄运动。双臂开始跟踪后预热 2 s，分别采样 60 s，记录轨迹发布频率、同期 `ros2_control_node` 的 `Overrun detected!` 条数和 WebRTC 解码帧数。IK 的定时器频率由 `tick_hz` 设置，默认 100 Hz。实际输出取决于求解与调度耗时。
 
 ```bash
 ros2 topic hz /left_joint_trajectory_controller/joint_trajectory

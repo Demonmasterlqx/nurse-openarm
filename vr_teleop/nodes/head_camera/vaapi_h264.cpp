@@ -11,6 +11,7 @@ extern "C" {
 }
 
 #include <cstring>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -96,12 +97,30 @@ void VaapiH264::open_filters_and_encoder() {
   check(avcodec_open2(encoder_, encoder_->codec, nullptr), "open H264 encoder");
 }
 
-const AVPacket &VaapiH264::encode(std::span<const std::uint8_t> jpeg) {
+const AVPacket *VaapiH264::encode(std::span<const std::uint8_t> jpeg) {
+  // An empty input packet signals end of stream to FFmpeg.
+  if (jpeg.empty()) {
+    std::cerr << "Dropping empty MJPEG frame\n";
+    return nullptr;
+  }
   av_packet_unref(packet_);
   check(av_new_packet(packet_, jpeg.size()), "allocate padded JPEG packet");
   std::memcpy(packet_->data, jpeg.data(), jpeg.size());
-  check(avcodec_send_packet(decoder_, packet_), "submit JPEG");
-  check(avcodec_receive_frame(decoder_, frame_), "decode JPEG surface");
+  int status = avcodec_send_packet(decoder_, packet_);
+  if (status != AVERROR_INVALIDDATA) {
+    check(status, "submit JPEG");
+    status = avcodec_receive_frame(decoder_, frame_);
+  }
+  if (status == AVERROR_INVALIDDATA || status == AVERROR(EAGAIN)) {
+    std::cerr << "Dropping undecodable MJPEG frame\n";
+    return nullptr;
+  }
+  check(status, "decode JPEG surface");
+  if ((frame_->flags & AV_FRAME_FLAG_CORRUPT) || frame_->decode_error_flags) {
+    std::cerr << "Dropping corrupt MJPEG frame\n";
+    av_frame_unref(frame_);
+    return nullptr;
+  }
   if (!graph_) open_filters_and_encoder();
   frame_->pts = index_++;
   check(av_buffersrc_add_frame(source_, frame_), "submit JPEG surface");
@@ -110,5 +129,5 @@ const AVPacket &VaapiH264::encode(std::span<const std::uint8_t> jpeg) {
   check(avcodec_send_frame(encoder_, frame_), "submit NV12 surface");
   av_frame_unref(frame_);
   check(avcodec_receive_packet(encoder_, packet_), "receive H264 access unit");
-  return *packet_;
+  return packet_;
 }

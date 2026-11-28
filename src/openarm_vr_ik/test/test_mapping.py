@@ -23,12 +23,12 @@ def test_gripper(sign, prismatic):
     assert gripper.to_ik(2 * endpoint) == pytest.approx(gripper.ik_open)
 
 
-@pytest.mark.parametrize("dt", [0.002, 0.005, 10.0])
-def test_position_and_velocity_limits(dt):
+@pytest.mark.parametrize(
+    "dt,horizon,step", [(0.002, 0.01, 0.002), (0.005, 0.001, 0.001), (10.0, 0.1, 0.01)]
+)
+def test_position_steps_respect_elapsed_time_and_jtc_horizon(dt, horizon, step):
     previous = np.array([0.6, -0.1, 0.7])
     limits = np.array([2.0, 3.14, 6.3])
-    step = min(dt, 0.01)
     target = previous + [5.0, -12.0, step]
-    q, v = limit_reference(previous, target, dt, limits)
+    q = limit_reference(previous, target, dt, limits, horizon)
     np.testing.assert_allclose(q, previous + step * np.array([2, -3.14, 1]))
-    np.testing.assert_allclose(v, (q - previous) / dt)

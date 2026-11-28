@@ -17,7 +17,7 @@ class VaapiH264 {
   VaapiH264(const VaapiH264 &) = delete;
   VaapiH264 &operator=(const VaapiH264 &) = delete;
   ~VaapiH264();
-  const AVPacket &encode(std::span<const std::uint8_t> jpeg);
+  const AVPacket *encode(std::span<const std::uint8_t> jpeg);
 
  private:
   VaapiH264() = default;

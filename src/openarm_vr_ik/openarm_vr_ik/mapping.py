@@ -30,11 +30,11 @@ class Gripper:
         return self.ik_open * np.clip(position / self.ros_open, 0, 1)
 
 
-def limit_reference(previous, target, elapsed, limits):
+def limit_reference(previous, target, elapsed, limits, horizon):
     """Limit the position step too, including across a pause in IK output."""
-    step = limits * min(elapsed, 0.01)
+    step = limits * min(elapsed, horizon, 0.01)
     delta = np.clip(target - previous, -step, step)
-    return previous + delta, delta / elapsed
+    return previous + delta
 
 
 def target_message(pose, gripper, stamp):
