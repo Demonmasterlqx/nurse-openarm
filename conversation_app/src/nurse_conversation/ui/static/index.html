@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nurse Conversation</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">Nurse Conversation</div>
+    <div class="chips">
+      <span class="chip" id="chip-link"><i class="dot"></i><span>UI</span></span>
+      <span class="chip" id="chip-backend"><i class="dot"></i><span>Backend</span></span>
+      <span class="chip" id="chip-robot"><i class="dot"></i><span>Robot</span></span>
+      <span class="chip" id="chip-speech"><i class="dot"></i><span>—</span></span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel conversation">
+      <h2>对话</h2>
+      <ol id="transcript" class="transcript" aria-live="polite"></ol>
+      <form id="composer" class="composer">
+        <input id="text" type="text" autocomplete="off" placeholder="输入文字作为一轮用户输入，scripted 后端可用 /wave、/salute side=left">
+        <button type="submit">发送</button>
+      </form>
+    </section>
+
+    <aside class="side">
+      <section class="panel">
+        <h2>机器人</h2>
+        <dl class="kv">
+          <dt>状态</dt><dd id="robot-state">—</dd>
+          <dt>控制权</dt><dd id="robot-owner">—</dd>
+          <dt>当前动作</dt><dd id="robot-motion">—</dd>
+        </dl>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>动作任务</h2>
+          <button id="cancel" class="danger" disabled>取消动作</button>
+        </div>
+        <div id="current" class="current empty">无进行中的动作</div>
+        <ol id="tasks" class="tasks"></ol>
+      </section>
+
+      <section class="panel">
+        <h2>Profile</h2>
+        <dl class="kv">
+          <dt>名称</dt><dd id="profile-name">—</dd>
+          <dt>速度系数</dt><dd id="profile-speed">—</dd>
+          <dt>后端</dt><dd id="backend-name">—</dd>
+        </dl>
+        <ul id="tools" class="tools"></ul>
+      </section>
+
+      <section class="panel events">
+        <div class="panel-head">
+          <h2>事件</h2>
+          <label class="toggle"><input id="show-progress" type="checkbox"> 显示流式事件</label>
+        </div>
+        <ol id="events" class="event-log"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

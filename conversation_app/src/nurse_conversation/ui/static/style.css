@@ -1,0 +1,151 @@
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --border: #e2e5ea;
+  --text: #1d2128;
+  --muted: #6b7280;
+  --accent: #2563eb;
+  --user: #e8f0fe;
+  --assistant: #f1f3f5;
+  --system: #fff7e6;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --bad: #dc2626;
+  --idle: #9ca3af;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111418;
+    --panel: #1a1e24;
+    --border: #2b313a;
+    --text: #e6e8eb;
+    --muted: #9aa3ae;
+    --accent: #60a5fa;
+    --user: #1e2a44;
+    --assistant: #23282f;
+    --system: #3a2f17;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.brand { font-weight: 600; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 10px; border: 1px solid var(--border); border-radius: 999px;
+  font-size: 12px; color: var(--muted);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); display: inline-block; }
+.chip.ok .dot { background: var(--ok); }
+.chip.warn .dot { background: var(--warn); }
+.chip.bad .dot { background: var(--bad); }
+.chip.live .dot { background: var(--accent); animation: pulse 1s infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+
+.layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 12px;
+  padding: 12px 16px 16px;
+}
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; overflow: auto; }
+  .conversation { min-height: 60vh; }
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+}
+.panel-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; }
+
+.side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: auto; }
+
+.conversation { display: flex; flex-direction: column; min-height: 0; }
+.transcript { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.msg { max-width: 80%; padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+.msg .meta { display: block; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.msg.user { align-self: flex-end; background: var(--user); }
+.msg.assistant { align-self: flex-start; background: var(--assistant); }
+.msg.system, .msg.tool { align-self: center; background: var(--system); font-size: 12px; max-width: 90%; }
+.msg.tool { font-family: var(--mono); }
+.msg.partial { opacity: .7; }
+.msg.interrupted::after { content: " ⏹"; color: var(--muted); }
+
+.composer { display: flex; gap: 8px; margin-top: 10px; }
+.composer input {
+  flex: 1; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font: inherit;
+}
+button {
+  padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent);
+  background: var(--accent); color: #fff; font: inherit; cursor: pointer;
+}
+button:disabled { opacity: .4; cursor: default; }
+button.danger { background: var(--bad); border-color: var(--bad); padding: 4px 10px; font-size: 12px; }
+
+.kv { display: grid; grid-template-columns: 72px 1fr; gap: 4px 8px; margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; font-family: var(--mono); font-size: 13px; }
+
+.current { padding: 8px; border-radius: 6px; background: var(--bg); margin-bottom: 8px; }
+.current.empty { color: var(--muted); font-size: 13px; }
+.current .title { display: flex; justify-content: space-between; font-weight: 600; }
+.progress { height: 6px; border-radius: 3px; background: var(--border); margin-top: 6px; overflow: hidden; }
+.progress > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+.current.stopping .progress > i { background: var(--warn); }
+
+.tasks { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow-y: auto; font-size: 13px; }
+.tasks li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px dashed var(--border); }
+.tasks li:last-child { border-bottom: 0; }
+.tasks .why { color: var(--muted); font-size: 12px; }
+.badge { font-size: 11px; padding: 0 6px; border-radius: 4px; border: 1px solid currentColor; white-space: nowrap; }
+.badge.succeeded { color: var(--ok); }
+.badge.failed, .badge.rejected { color: var(--bad); }
+.badge.canceled { color: var(--warn); }
+.badge.running, .badge.starting { color: var(--accent); }
+
+.tools { list-style: none; padding: 0; margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.tools li { font-family: var(--mono); font-size: 12px; padding: 1px 8px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); }
+
+.events { flex: 1; min-height: 160px; display: flex; flex-direction: column; }
+.toggle { font-size: 12px; color: var(--muted); display: flex; gap: 4px; align-items: center; }
+.event-log { list-style: none; margin: 0; padding: 0; overflow-y: auto; overflow-x: hidden; flex: 1; font-family: var(--mono); font-size: 12px; }
+.event-log li { padding: 2px 0; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px; }
+.event-log li > span { overflow-wrap: anywhere; }
+.event-log time { color: var(--muted); }
+.event-log .k { font-weight: 600; }
+.event-log .bad .k { color: var(--bad); }
+.event-log .warn .k { color: var(--warn); }
