@@ -14,6 +14,7 @@
   <depend>eigen</depend>
   <depend>generate_parameter_library</depend>
   <depend>hardware_interface</depend>
+  <depend>urdfdom</depend>
   <depend>kdl_parser</depend>
   <depend>lifecycle_msgs</depend>
   <depend>liborocos-kdl-dev</depend>

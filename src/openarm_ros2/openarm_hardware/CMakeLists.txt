@@ -21,6 +21,7 @@ endif()
 
 # find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(Boost REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
@@ -42,6 +43,7 @@ target_include_directories(
 )
 
 target_link_libraries(${PROJECT_NAME}
+  Boost::headers
   OpenArmCAN::openarm_can
 )
 
@@ -73,6 +75,7 @@ ament_export_libraries(
   ${PROJECT_NAME}
 )
 ament_export_dependencies(
+  Boost
   hardware_interface
   OpenArmCAN
   pluginlib

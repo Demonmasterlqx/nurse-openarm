@@ -14,10 +14,13 @@
 
 #include "openarm_hardware/openarm_simple_hardware.hpp"
 
+#include <sys/socket.h>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <openarm/damiao_motor/dm_motor_device.hpp>
 #include <vector>
 
@@ -86,16 +89,21 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
     feedback_timeout_action_ = *action;
   }
 
-  // Parse control gains
-  for (size_t i = 1; i <= ARM_DOF; ++i) {
-    it = info.hardware_parameters.find("kp" + std::to_string(i));
-    if (it != info.hardware_parameters.end()) {
-      kp_[i - 1] = std::stod(it->second);
-    }
-    it = info.hardware_parameters.find("kd" + std::to_string(i));
-    if (it != info.hardware_parameters.end()) {
-      kd_[i - 1] = std::stod(it->second);
-    }
+  auto gain = [&](const std::string& name, double max, double& value) {
+    auto found = info.hardware_parameters.find(name);
+    if (found == info.hardware_parameters.end()) return true;
+    const auto& text = found->second;
+    const char* end = text.data() + text.size();
+    auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && std::isfinite(value) && value >= 0 && value <= max)
+      return true;
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "%s must be finite in [0,%g], got '%s'",
+                 name.c_str(), max, text.c_str());
+    return false;
+  };
+  for (size_t i = 0; i < ARM_DOF; ++i) {
+    if (!gain("kp" + std::to_string(i + 1), 500, kp_[i]) ||
+        !gain("kd" + std::to_string(i + 1), 5, kd_[i])) return false;
   }
   // Parse ee_type (default: parallel_link for v10)
   it = info.hardware_parameters.find("ee_type");
@@ -107,16 +115,7 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
     return false;
   }
   gripper_motor_per_joint_ = *ratio;
-  if (hand_) {
-    it = info.hardware_parameters.find("kp_hand");
-    if (it != info.hardware_parameters.end()) {
-      gripper_kp_ = std::stod(it->second);
-    }
-    it = info.hardware_parameters.find("kd_hand");
-    if (it != info.hardware_parameters.end()) {
-      gripper_kd_ = std::stod(it->second);
-    }
-  }
+  if (hand_ && (!gain("kp_hand", 500, gripper_kp_) || !gain("kd_hand", 5, gripper_kd_))) return false;
 
   RCLCPP_INFO(rclcpp::get_logger("OpenArmHW"),
               "Configuration: CAN=%s, arm_prefix=%s, hand=%s, can_fd=%s",
@@ -157,7 +156,19 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
 
   auto& collection = openarm_->get_master_can_device_collection();
   auto& socket = collection.get_can_socket();
-  bus_.emplace(socket.get_socket_fd(), can_fd_, socket.get_bus_status(),
+  can_err_mask_t error_mask;
+  socklen_t mask_size = sizeof(error_mask);
+  const int fd = socket.get_socket_fd();
+  if (getsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &error_mask, &mask_size) < 0) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "Cannot read CAN error filter: %s", strerror(errno));
+    return CallbackReturn::ERROR;
+  }
+  error_mask |= CAN_ERR_BUSOFF | CAN_ERR_RESTARTED;
+  if (setsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &error_mask, sizeof(error_mask)) < 0) {
+    RCLCPP_ERROR(rclcpp::get_logger("OpenArmHW"), "Cannot enable bus-off feedback: %s", strerror(errno));
+    return CallbackReturn::ERROR;
+  }
+  bus_.emplace(fd, can_fd_, socket.get_bus_status(),
                feedback_timeout_, feedback_timeout_action_);
   auto& axes = bus_->axes;
   axes.reserve(ARM_DOF + hand_);
@@ -174,12 +185,12 @@ hardware_interface::CallbackReturn OpenArmHW::on_init(
     axes.emplace_back(motor(DEFAULT_GRIPPER_RECV_CAN_ID), prefix + "finger_joint1",
                       gripper_motor_per_joint_, gripper_kp_, gripper_kd_);
   }
+  bus_->start_worker();
   return CallbackReturn::SUCCESS;
 }
 
 hardware_interface::CallbackReturn OpenArmHW::on_configure(const rclcpp_lifecycle::State&) {
-  openarm_->refresh_all();
-  return CallbackReturn::SUCCESS;
+  return bus_->read() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
 }
 
 std::vector<hardware_interface::StateInterface> OpenArmHW::export_state_interfaces() {
@@ -205,32 +216,35 @@ std::vector<hardware_interface::CommandInterface> OpenArmHW::export_command_inte
 }
 
 hardware_interface::CallbackReturn OpenArmHW::on_activate(const rclcpp_lifecycle::State&) {
-  return bus_->activate() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
+  return bus_->activate() ? CallbackReturn::SUCCESS : CallbackReturn::FAILURE;
 }
 
 hardware_interface::CallbackReturn OpenArmHW::on_deactivate(const rclcpp_lifecycle::State&) {
-  return bus_->deactivate() ? CallbackReturn::SUCCESS : CallbackReturn::ERROR;
+  bus_->deactivate();
+  return CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn OpenArmHW::on_error(const rclcpp_lifecycle::State&) {
+  bus_->deactivate();
+  return CallbackReturn::SUCCESS;
+}
+
+hardware_interface::CallbackReturn OpenArmHW::on_shutdown(const rclcpp_lifecycle::State&) {
+  bus_->deactivate();
+  return CallbackReturn::SUCCESS;
 }
 
 hardware_interface::return_type OpenArmHW::read(const rclcpp::Time&, const rclcpp::Duration&) {
-  return bus_->read(Clock::now()) ? hardware_interface::return_type::OK
-                                  : hardware_interface::return_type::ERROR;
+  return bus_->read() ? hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
 }
 
 hardware_interface::return_type OpenArmHW::write(const rclcpp::Time&, const rclcpp::Duration&) {
-  bus_->write();
-  return hardware_interface::return_type::OK;
-}
-
-hardware_interface::return_type OpenArmHW::prepare_command_mode_switch(
-    const std::vector<std::string>&, const std::vector<std::string>&) {
-  // All exported interfaces can be claimed independently. Commit holds only on perform.
-  return hardware_interface::return_type::OK;
+  return bus_->write() ? hardware_interface::return_type::OK : hardware_interface::return_type::ERROR;
 }
 
 hardware_interface::return_type OpenArmHW::perform_command_mode_switch(
-    const std::vector<std::string>&, const std::vector<std::string>& stop) {
-  bus_->release(stop);
+    const std::vector<std::string>& start, const std::vector<std::string>& stop) {
+  bus_->release(start, stop);
   return hardware_interface::return_type::OK;
 }
 

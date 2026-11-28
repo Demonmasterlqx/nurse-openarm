@@ -69,8 +69,8 @@ class OpenArmHW : public hardware_interface::SystemInterface {
       const rclcpp::Time& time, const rclcpp::Duration& period) override;
 
   TEMPLATES__ROS2_CONTROL__VISIBILITY_PUBLIC
-  hardware_interface::return_type prepare_command_mode_switch(
-      const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
+  hardware_interface::CallbackReturn on_error(const rclcpp_lifecycle::State&) override;
+  hardware_interface::CallbackReturn on_shutdown(const rclcpp_lifecycle::State&) override;
   TEMPLATES__ROS2_CONTROL__VISIBILITY_PUBLIC
   hardware_interface::return_type perform_command_mode_switch(
       const std::vector<std::string>& start, const std::vector<std::string>& stop) override;

@@ -15,13 +15,12 @@ inline double clamp_target(double target, double lower, double upper) {
 inline double rate_limit(double current, double target, double max_velocity,
                          double dt) {
   const double step = max_velocity * dt;
-  return current + std::clamp(target - current, -step, step);
+  return std::clamp(target, current - step, current + step);
 }
 
 inline double position_command(double position, double target,
                                double allowed_error) {
-  return position +
-         std::clamp(target - position, -allowed_error, allowed_error);
+  return std::clamp(target, position - allowed_error, position + allowed_error);
 }
 
 inline double allowed_error(double max_effort, double stiffness,

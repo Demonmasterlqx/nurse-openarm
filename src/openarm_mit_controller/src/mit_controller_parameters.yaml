@@ -23,6 +23,18 @@ openarm_mit_controller:
     default_value: [2.75, 2.5, 2.0, 2.0, 0.7, 0.6, 0.5]
     read_only: false
     validation: {fixed_size<>: [7], finite_nonnegative_elements: null}
+  impedance_handoff_tolerance:
+    type: double
+    default_value: 0.01
+    read_only: true
+    description: "Maximum per-joint JTC position error (rad) when leaving gravity mode."
+    validation: {finite_scalar: null, gt_eq<>: [0.0]}
+  direct_reference_timeout:
+    type: double
+    default_value: 0.1
+    read_only: true
+    description: "Seconds after the last direct point before holding measured position."
+    validation: {finite_scalar: null, gt<>: [0.0]}
   initial_control_mode:
     type: string
     read_only: true

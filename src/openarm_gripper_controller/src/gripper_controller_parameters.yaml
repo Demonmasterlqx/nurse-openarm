@@ -9,46 +9,46 @@ openarm_gripper_controller:
     type: double
     read_only: true
     default_value: 5.0
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   motor_per_joint_unit:
     type: double
     read_only: true
     default_value: 1.0
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   damping:
     type: double
     read_only: true
     default_value: 0.1
-    validation: {gt_eq<>: [0.0]}
+    validation: {finite_scalar: null, gt_eq<>: [0.0]}
   friction_breakaway:
     type: double
     read_only: true
     default_value: 0.0
     description: "Motor-side Coulomb friction to cancel, in N m."
-    validation: {gt_eq<>: [0.0]}
+    validation: {finite_scalar: null, gt_eq<>: [0.0]}
   friction_error_scale:
     type: double
     read_only: true
     default_value: 0.0005
     description: "Target lead in joint units at which compensation reaches 76%."
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   max_velocity:
     type: double
     read_only: true
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   max_position_error:
     type: double
     read_only: true
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   goal_tolerance:
     type: double
     read_only: true
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   stall_velocity_threshold:
     type: double
     read_only: true
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}
   stall_timeout:
     type: double
     read_only: true
-    validation: {gt<>: [0.0]}
+    validation: {finite_scalar: null, gt<>: [0.0]}

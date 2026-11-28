@@ -11,6 +11,7 @@
 
 #include "controller_manager/controller_manager.hpp"
 #include "rcpputils/scope_exit.hpp"
+#include "openarm_gripper_controller/gripper_controller_parameters.hpp"
 #include "ros2_control_test_assets/descriptions.hpp"
 
 class GripperInterfaces : public ::testing::TestWithParam<bool> {};
@@ -62,3 +63,14 @@ TEST_P(GripperInterfaces, ActivationRequiresEffortCommand) {
 }
 
 INSTANTIATE_TEST_SUITE_P(MockHardware, GripperInterfaces, ::testing::Bool());
+
+TEST(GripperParameters, RejectsInfiniteCalibrationAtStartup) {
+  rclcpp::init(0, nullptr);
+  RCPPUTILS_SCOPE_EXIT(rclcpp::shutdown());
+  rclcpp::NodeOptions options;
+  options.parameter_overrides({{"joint", "finger"}, {"friction_breakaway", std::numeric_limits<double>::infinity()},
+      {"max_velocity", 1.0}, {"max_position_error", 0.1}, {"goal_tolerance", 0.001},
+      {"stall_velocity_threshold", 0.01}, {"stall_timeout", 0.2}});
+  auto node = std::make_shared<rclcpp::Node>("gripper_parameters", options);
+  EXPECT_THROW(openarm_gripper_controller::ParamListener{node}, rclcpp::exceptions::InvalidParameterValueException);
+}

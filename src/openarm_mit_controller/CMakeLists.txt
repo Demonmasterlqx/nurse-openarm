@@ -13,6 +13,7 @@ find_package(Eigen3 REQUIRED)
 find_package(generate_parameter_library REQUIRED)
 find_package(hardware_interface REQUIRED)
 find_package(kdl_parser REQUIRED)
+find_package(urdfdom REQUIRED)
 find_package(lifecycle_msgs REQUIRED)
 find_package(openarm_control_msgs REQUIRED)
 find_package(orocos_kdl REQUIRED)
@@ -28,7 +29,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/friction_vali
 generate_parameter_library(mit_controller_parameters src/mit_controller_parameters.yaml
   src/friction_validators.hpp)
 add_library(${PROJECT_NAME} SHARED src/mit_controller.cpp)
-target_link_libraries(${PROJECT_NAME} PRIVATE mit_controller_parameters
+target_link_libraries(${PROJECT_NAME} PRIVATE mit_controller_parameters urdfdom::urdfdom_model
   kdl_parser::kdl_parser ${orocos_kdl_LIBRARIES} Eigen3::Eigen ${lifecycle_msgs_TARGETS}
   controller_interface::controller_interface hardware_interface::hardware_interface
   pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils realtime_tools::realtime_tools
@@ -59,6 +60,10 @@ if(BUILD_TESTING)
         -o "${test_${version}_urdf}"
       BYPRODUCTS "${test_${version}_urdf}" VERBATIM)
   endforeach()
+  add_executable(measure_controller_manager test/measure_controller_manager.cpp)
+  target_compile_definitions(measure_controller_manager PRIVATE TEST_URDF="${test_v2_urdf}")
+  target_link_libraries(measure_controller_manager controller_manager::controller_manager rcpputils::rcpputils)
+  add_dependencies(measure_controller_manager test_v2_urdf)
   ament_add_gtest(test_realtime_allocations test/test_realtime_allocations.cpp)
   target_include_directories(test_realtime_allocations PRIVATE src)
   target_compile_definitions(test_realtime_allocations PRIVATE TEST_URDF="${test_v2_urdf}"
@@ -66,7 +71,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_realtime_allocations kdl_parser::kdl_parser ${orocos_kdl_LIBRARIES} Eigen3::Eigen
     controller_interface::controller_interface hardware_interface::hardware_interface
     pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils ${lifecycle_msgs_TARGETS}
-    ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS})
+    ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS} ${trajectory_msgs_TARGETS})
   add_dependencies(test_realtime_allocations test_v1_urdf test_v2_urdf ${PROJECT_NAME})
 endif()
 

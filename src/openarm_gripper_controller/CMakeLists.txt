@@ -18,7 +18,8 @@ find_package(realtime_tools REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(urdfdom REQUIRED)
 
-generate_parameter_library(gripper_controller_parameters src/gripper_controller_parameters.yaml)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/finite_scalar.hpp)
+generate_parameter_library(gripper_controller_parameters src/gripper_controller_parameters.yaml src/finite_scalar.hpp)
 add_library(${PROJECT_NAME} SHARED src/gripper_controller.cpp)
 target_link_libraries(${PROJECT_NAME} PRIVATE
   gripper_controller_parameters
@@ -47,7 +48,7 @@ if(BUILD_TESTING)
     hardware_interface::hardware_interface pluginlib::pluginlib rclcpp_action::rclcpp_action
     rcpputils::rcpputils ${control_msgs_TARGETS} ${std_msgs_TARGETS})
   ament_add_gtest(test_load_controller test/test_load_controller.cpp)
-  target_link_libraries(test_load_controller controller_manager::controller_manager
+  target_link_libraries(test_load_controller gripper_controller_parameters controller_manager::controller_manager
     ros2_control_test_assets::ros2_control_test_assets)
 endif()
 

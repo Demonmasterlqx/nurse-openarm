@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <poll.h>
+#include <linux/can/error.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -9,7 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <future>
+#include <thread>
 
 #include <gtest/gtest.h>
 #include <openarm/damiao_motor/dm_motor_device.hpp>
@@ -44,17 +45,6 @@ namespace openarm_hardware {
 namespace {
 using namespace std::chrono_literals;
 using namespace openarm::damiao_motor;
-
-TEST(MotorFeedback, MissingFreshAndExpiredReplies) {
-  MotorLinkStats link;
-  EXPECT_TRUE(link.is_stale(20ms));
-  link.responses = 1;
-  link.last_response = Clock::now();
-  EXPECT_FALSE(link.is_stale(20ms));
-  link.last_response -= 25ms;
-  EXPECT_TRUE(link.is_stale(20ms));
-  EXPECT_GE(link.since_last_response(), 25ms);
-}
 
 TEST(MotorFeedback, AcceptsOnlyWarnAndStop) {
   EXPECT_EQ(parse_timeout_action("warn"), TimeoutAction::Warn);
@@ -96,6 +86,7 @@ class MotorFeedbackBus : public testing::Test {
  protected:
   void SetUp() override { ASSERT_EQ(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, fd), 0); }
   void TearDown() override {
+    bus.reset();
     close(fd[0]);
     close(fd[1]);
   }
@@ -158,11 +149,6 @@ class MotorFeedbackBus : public testing::Test {
   void expectMit(size_t i, const MITParam& cmd) {
     expectPacket(CanPacketEncoder::create_mit_control_command(motors[i], cmd));
   }
-  std::future<bool> startActivation() {
-    auto result = std::async(std::launch::async, [this] { return bus->activate(); });
-    for (const auto& m : motors) expectPacket(CanPacketEncoder::create_enable_command(m));
-    return result;
-  }
   void expectHold(size_t i, uint16_t angle_code) {
     const auto& axis = bus->axes[i];
     const double measured = (angle_code / 65535.0 * 25.0 - 12.5) / axis.motor_per_joint;
@@ -171,10 +157,18 @@ class MotorFeedbackBus : public testing::Test {
     expectMit(i, {axis.kp, axis.kd, measured * axis.motor_per_joint, 0.0, 0.0});
   }
   void enterActive() {
-    auto activation = startActivation();
     replyAll();
-    ASSERT_TRUE(activation.get());
-    now = Clock::now();
+    ASSERT_TRUE(bus->activate());
+    for (const auto& m : motors) expectPacket(CanPacketEncoder::create_enable_command(m));
+  }
+  void fillTx() {
+    canfd_frame frame{};
+    while (::send(fd[0], &frame, sizeof(frame), MSG_DONTWAIT) > 0) {}
+    ASSERT_EQ(errno, EAGAIN);
+  }
+  void drainTx() {
+    canfd_frame frame{};
+    while (recv(fd[1], &frame, sizeof(frame), MSG_DONTWAIT) > 0) {}
   }
 
   int fd[2]{-1, -1};
@@ -182,138 +176,130 @@ class MotorFeedbackBus : public testing::Test {
   std::vector<Motor> motors;
   openarm::canbus::BusStatus stats;
   std::optional<MotorBus> bus;
-  Clock::time_point now{};
 };
 
-TEST_F(MotorFeedbackBus, ActivationSeedsStateAndFirstHoldFromEveryAxis) {
+TEST_F(MotorFeedbackBus, InactiveRefreshAndImmediateActivationUseAllFreshSamples) {
   configure(TimeoutAction::Stop, 8);
-  inject(feedback(7, 0));
-  ASSERT_TRUE(bus->read(now));
-  bus->write();
-  expectSilent();
-  for (auto& axis : bus->axes) axis.command = {1, 0.5, 0.2, 0.3, 2.0};
-  // A backlog larger than one cycle's receive budget must be gone before enable.
-  for (int i = 0; i < 70; ++i) inject(feedback(7, 1, 0x2222));
-  auto activation = startActivation();
-  for (size_t i = 0; i < 7; ++i) inject(feedback(i));
-  auto short_frame = feedback(7);
+  ASSERT_TRUE(bus->read());
+  for (const auto& m : motors) expectPacket(CanPacketEncoder::create_refresh_command(m));
+  for (size_t i = 0; i < 8; ++i) inject(feedback(i, 0));
+  ASSERT_TRUE(bus->activate());
+  for (const auto& m : motors) expectPacket(CanPacketEncoder::create_enable_command(m));
+  replyAll();
+  ASSERT_TRUE(bus->read());
+  ASSERT_TRUE(bus->write());
+  for (size_t i = 0; i < 8; ++i) expectHold(i, startAngleCode(i));
+}
+
+TEST_F(MotorFeedbackBus, ActivationRejectsStaleAndMalformedSamplesAndNamesMissingAxes) {
+  configure(TimeoutAction::Stop, 3);
+  inject(feedback(1));
+  std::this_thread::sleep_for(25ms);  // This frame has been sitting in the kernel queue.
+  inject(feedback(0));
+  auto short_frame = feedback(2);
   short_frame.len = 4;
   inject(short_frame);
-  EXPECT_EQ(activation.wait_for(5ms), std::future_status::timeout);
-  expectSilent();
-  inject(feedback(7));
-  ASSERT_TRUE(activation.get());
-  expectSilent();
-  for (int cycle = 0; cycle < 2; ++cycle) {
-    bus->write();
-    for (size_t i = 0; i < 8; ++i) expectHold(i, startAngleCode(i));
-  }
-  EXPECT_EQ(bus->axes[7].malformed_frames, 1u);
-}
-
-TEST_F(MotorFeedbackBus, ReleaseAndReactivationHoldLatestMeasurement) {
-  configure(TimeoutAction::Stop, 8);
-  enterActive();
-  const MITParam moving{11, 1.2, 0.02, 0.3, -2.0};
-  for (size_t i = 0; i < 8; ++i) {
-    bus->axes[i].command = moving;
-    inject(feedback(i, 1, 0x6000));
-  }
-  ASSERT_TRUE(bus->read(now));
-  bus->release({"other_joint/effort", "joint3/velocity", "joint8/kp"});
-  bus->write();
-  for (size_t i = 0; i < 8; ++i) {
-    if (i == 2 || i == 7) expectHold(i, 0x6000);
-    else expectMit(i, moving);
-  }
-  ASSERT_TRUE(bus->deactivate());
-  expectDisable();
-  inject(feedback(2, 0));
-  ASSERT_TRUE(bus->read(now + 200ms));
-  bus->write();
-  expectSilent();
-
-  auto activation = startActivation();
-  for (size_t i = 0; i < 8; ++i) inject(feedback(i, 1, 0x9300 + i));
-  ASSERT_TRUE(activation.get());
-  bus->write();
-  for (size_t i = 0; i < 8; ++i) expectHold(i, 0x9300 + i);
-}
-
-TEST_F(MotorFeedbackBus, ActivationDeadlineDisablesSideAndNamesAllMissingAxes) {
-  configure(TimeoutAction::Warn, 3);
-  const auto previous = captureMessages();
+  auto unknown = feedback(0);
+  unknown.can_id = 0x53;
+  inject(unknown);
+  auto previous = captureMessages();
   RCPPUTILS_SCOPE_EXIT(rcutils_logging_set_output_handler(previous));
-  inject(feedback(1));  // An old reply for an axis that will stay silent.
-  const auto start = Clock::now();
-  auto activation = startActivation();
-  inject(feedback(0));
-  EXPECT_EQ(activation.wait_for(180ms), std::future_status::timeout);
-  inject(feedback(0));  // Traffic late in the window must not restart the timeout.
-  auto malformed = feedback(2);
-  malformed.len = 4;
-  inject(malformed);
-  EXPECT_FALSE(activation.get());
-  const auto elapsed = Clock::now() - start;
-  EXPECT_GE(elapsed, 275ms);
-  EXPECT_LT(elapsed, 450ms);  // Includes thread scheduling on the test host.
+  auto start = Clock::now();
+  EXPECT_FALSE(bus->activate());
+  EXPECT_LT(Clock::now() - start, 50ms);
+  EXPECT_TRUE(messages.empty());
+  bus->log_diagnostics();
+  ASSERT_GE(messages.size(), 2u);
+  EXPECT_NE(messages.front().find("joint2, joint3"), std::string::npos);
+  EXPECT_NE(messages.front().find("unmatched 1, last ID 0x53"), std::string::npos);
   expectDisable();
-  EXPECT_EQ(messages, (std::vector<std::string>{"Activation failed, missing feedback from joint2, joint3"}));
-  inject(feedback(1, 0));
-  ASSERT_TRUE(bus->read(Clock::now()));
-  bus->write();
+  bus->log_diagnostics();
+  EXPECT_NE(messages.back().find("last CAN ID 0x53"), std::string::npos);
+}
+
+TEST_F(MotorFeedbackBus, StaleQueueCannotRefreshRunningWatchdog) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  replyAll();
+  std::this_thread::sleep_for(25ms);
+  EXPECT_FALSE(bus->read());
+  EXPECT_EQ(bus->axes[0].valid_samples, 1u);
+  expectDisable();
+}
+
+TEST_F(MotorFeedbackBus, EnabledConfirmationHasABoundedDeadlineDespiteFreshDisabledReports) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  // Pass the startup deadline, then provide a fresh DISABLED response.
+  std::this_thread::sleep_for(310ms);
+  inject(feedback(0, 0));
+  EXPECT_FALSE(bus->read());
+  drainTx();
+  EXPECT_TRUE(bus->disabling());
+  EXPECT_TRUE(bus->write());
   expectSilent();
 }
 
-TEST_F(MotorFeedbackBus, StopOnFaultDuringActivation) {
-  configure(TimeoutAction::Stop);
-  auto activation = startActivation();
-  inject(feedback(0));
-  inject(feedback(1, 0xa));
-  EXPECT_FALSE(activation.get());
+TEST_F(MotorFeedbackBus, EnabledReplyAfterDeadlineCannotRetroactivelyConfirmActivation) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  std::this_thread::sleep_for(310ms);
+  replyAll();
+  EXPECT_FALSE(bus->read());
   expectDisable();
 }
 
-TEST_F(MotorFeedbackBus, MalformedFramesCannotRefreshOrReenable) {
-  configure(TimeoutAction::Stop, 2, false);
-  enterActive();
-  now += 100ms;
-  inject(feedback(0, 0));
-  inject(feedback(1));
-  ASSERT_TRUE(bus->read(now));
-  expectPacket(CanPacketEncoder::create_enable_command(motors[0]));
-  const auto previous = bus->axes[0].valid_samples;
-  auto short_frame = feedback(0, 0);
-  short_frame.len = 4;
-  inject(short_frame);
-  auto remote = feedback(0, 0);
-  remote.can_id |= CAN_RTR_FLAG;
-  inject(remote);
-  auto wrong_axis = feedback(0, 0);
-  wrong_axis.data[0] = 2;
-  inject(wrong_axis);
-  inject(feedback(1));
-  EXPECT_FALSE(bus->read(now + 101ms));
-  EXPECT_EQ(bus->axes[0].valid_samples, previous);
-  EXPECT_EQ(bus->axes[0].last_sample, now);
-  EXPECT_EQ(bus->axes[0].malformed_frames, 3u);
-  expectDisable();  // No enable before either disable.
-}
-
-TEST_F(MotorFeedbackBus, ReenableNeedsFreshDisabledFrameAfterCooldown) {
+TEST_F(MotorFeedbackBus, ReenableRequiresFreshDisabledStateAndCooldown) {
   configure(TimeoutAction::Warn, 1);
   enterActive();
-  now += 100ms;
+  replyAll();
+  ASSERT_TRUE(bus->read());
+  std::this_thread::sleep_for(105ms);
   inject(feedback(0, 0));
-  ASSERT_TRUE(bus->read(now));
+  ASSERT_TRUE(bus->read());
   expectPacket(CanPacketEncoder::create_enable_command(motors[0]));
   inject(feedback(0, 0));
-  ASSERT_TRUE(bus->read(now + 99ms));
-  ASSERT_TRUE(bus->read(now + 100ms));
+  ASSERT_TRUE(bus->read());
   expectSilent();
-  inject(feedback(0, 0));
-  ASSERT_TRUE(bus->read(now + 101ms));
-  expectPacket(CanPacketEncoder::create_enable_command(motors[0]));
+  std::this_thread::sleep_for(105ms);
+  ASSERT_TRUE(bus->read());
+  expectSilent();
+}
+
+TEST_F(MotorFeedbackBus, ReleaseResetsOnlyUnclaimedInterfacesDuringGravityHandoff) {
+  configure(TimeoutAction::Stop, 2);
+  enterActive();
+  const MITParam gravity{0, 0.275, 0.2, 0, 1.5};
+  for (auto& axis : bus->axes) axis.command = gravity;
+  const std::vector<std::string> reclaimed{"joint1/position", "joint1/velocity", "joint1/kp",
+                                           "joint1/kd", "joint1/effort"};
+  auto stopped = reclaimed;
+  stopped.insert(stopped.end(), {"joint2/position", "mit/joint1/position"});
+  bus->release(reclaimed, stopped);
+  ASSERT_TRUE(bus->write());
+  expectMit(0, gravity);
+  expectMit(1, {0, 0.275, bus->axes[1].measured.position, 0, 1.5});
+  bus->release({}, reclaimed);
+  ASSERT_TRUE(bus->write());
+  expectHold(0, startAngleCode(0));
+  expectMit(1, {0, 0.275, bus->axes[1].measured.position, 0, 1.5});
+}
+
+TEST_F(MotorFeedbackBus, StopOnFaultDuringActivationEvenWithEnabledReplyQueued) {
+  configure(TimeoutAction::Stop, 1);
+  inject(feedback(0, 0xa));
+  replyAll();
+  EXPECT_FALSE(bus->activate());
+  expectDisable();
+}
+
+TEST_F(MotorFeedbackBus, FreshFaultedAxisCannotBeEnabledUnderWarn) {
+  configure(TimeoutAction::Warn, 1);
+  inject(feedback(0, 0xa));
+  ASSERT_TRUE(bus->read());
+  expectPacket(CanPacketEncoder::create_refresh_command(motors[0]));
+  EXPECT_FALSE(bus->activate());
+  expectDisable();
 }
 
 TEST_F(MotorFeedbackBus, StopOnFaultEvenWhenEnabledReplyIsAlreadyQueued) {
@@ -321,34 +307,188 @@ TEST_F(MotorFeedbackBus, StopOnFaultEvenWhenEnabledReplyIsAlreadyQueued) {
   enterActive();
   inject(feedback(1, 0xa));
   inject(feedback(1, 1));
-  EXPECT_FALSE(bus->read(now));
+  EXPECT_FALSE(bus->read());
   expectDisable();
-  inject(feedback(0, 0));
-  ASSERT_TRUE(bus->read(now + 100ms));
-  bus->write();
+}
+
+TEST_F(MotorFeedbackBus, MalformedRepliesCannotRefreshState) {
+  configure(TimeoutAction::Stop, 1, false);
+  enterActive();
+  auto frame = feedback(0, 0);
+  frame.len = 4;
+  inject(frame);
+  frame = feedback(0, 0);
+  frame.can_id |= CAN_RTR_FLAG;
+  inject(frame);
+  frame = feedback(0, 0);
+  frame.data[0] = 2;
+  inject(frame);
+  ASSERT_TRUE(bus->read());
+  EXPECT_EQ(bus->axes[0].valid_samples, 1u);
+  EXPECT_EQ(bus->axes[0].malformed_frames, 3u);
   expectSilent();
 }
 
-TEST_F(MotorFeedbackBus, WarnLogsFaultTimeoutAndRecoveryOnce) {
+TEST_F(MotorFeedbackBus, WarnSubmitsOnlyTransitionsWithoutLoggingOrAllocatingInRead) {
   configure(TimeoutAction::Warn, 1);
   enterActive();
-  const auto previous = captureMessages();
+  auto previous = captureMessages();
   RCPPUTILS_SCOPE_EXIT(rcutils_logging_set_output_handler(previous));
+  size_t allocations = 0;
   for (int i = 0; i < 5; ++i) {
     inject(feedback(0, 0xa));
-    ASSERT_TRUE(bus->read(now));
+    allocation_count = &allocations;
+    const auto ok = bus->read();
+    allocation_count = nullptr;
+    ASSERT_TRUE(ok);
   }
-  ASSERT_TRUE(bus->read(now + 21ms));
-  ASSERT_TRUE(bus->read(now + 2s));
-  for (int i = 0; i < 2; ++i) {
-    inject(feedback(0, 1));
-    ASSERT_TRUE(bus->read(now + 2s));
-  }
-  ASSERT_TRUE(bus->read(now + 2021ms));
-  EXPECT_EQ(messages, (std::vector<std::string>{"joint1 motor status 0xA",
-      "joint1 feedback timeout (21.0 ms, outage 1)", "joint1 feedback recovered", "joint1 enabled",
-      "joint1 feedback timeout (21.0 ms, outage 2)"}));
+  EXPECT_EQ(allocations, 0u);
+  std::this_thread::sleep_for(25ms);
+  EXPECT_TRUE(bus->read());
+  EXPECT_TRUE(bus->read());
+  replyAll();
+  EXPECT_TRUE(bus->read());
+  EXPECT_TRUE(messages.empty());
+  bus->log_diagnostics();
+  EXPECT_EQ(messages.size(), 4u);  // Fault, timeout, enabled and recovery.
+}
+
+TEST_F(MotorFeedbackBus, BusOffAndRxSystemErrorStopImmediately) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  can_frame frame{};
+  frame.can_id = CAN_ERR_FLAG | CAN_ERR_BUSOFF;
+  frame.len = CAN_ERR_DLC;
+  ASSERT_EQ(send(fd[1], &frame, CAN_MTU, 0), CAN_MTU);
+  EXPECT_FALSE(bus->read());
+  EXPECT_EQ(stats.bus_off.count, 1u);
+  expectDisable();
+}
+
+TEST_F(MotorFeedbackBus, BusOffDuringDisableReachesManagerEvenWhenAllAxesConfirm) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  bus->deactivate();
+  expectDisable();
+  can_frame busoff{};
+  busoff.can_id = CAN_ERR_FLAG | CAN_ERR_BUSOFF;
+  busoff.len = CAN_ERR_DLC;
+  ASSERT_EQ(send(fd[1], &busoff, CAN_MTU, 0), CAN_MTU);
+  inject(feedback(0, 0));
+  bus->service_disable();
+  bus->service_disable();
+  ASSERT_FALSE(bus->disabling());
+  ASSERT_TRUE(bus->axes[0].disabled_confirmed);
+  EXPECT_FALSE(bus->read());
+}
+
+TEST_F(MotorFeedbackBus, EmptyReceiveIsHealthyButBadDescriptorIsFault) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  EXPECT_TRUE(bus->read());
+  close(fd[0]); fd[0] = -1;
+  EXPECT_FALSE(bus->read());
+  EXPECT_TRUE(bus->disabling());
+}
+
+TEST_F(MotorFeedbackBus, BackpressureRecoversOrRevokesAndRetriesAcrossErrorCallback) {
+  configure(TimeoutAction::Stop, 2);
+  enterActive();
+  fillTx();
+  EXPECT_TRUE(bus->write());
+  drainTx();
+  EXPECT_TRUE(bus->write());
+  drainTx();
+  fillTx();
+  ASSERT_TRUE(bus->write());
+  std::this_thread::sleep_for(22ms);
+  EXPECT_FALSE(bus->write());
+  bus->deactivate();  // on_error follows the failed write.
+  ASSERT_TRUE(bus->disabling());
+  for (auto& axis : bus->axes) { EXPECT_EQ(axis.disable_attempts, 1u); EXPECT_EQ(axis.disable_errno, EAGAIN); }
+  drainTx();
+  inject(feedback(0, 0)); // Predates the first successful disable.
+  std::this_thread::sleep_for(12ms);
+  bus->service_disable();
+  expectDisable();
+  inject(feedback(1, 0));
+  std::this_thread::sleep_for(12ms);
+  bus->service_disable();
+  expectPacket(CanPacketEncoder::create_disable_command(motors[0]));
   expectSilent();
+  inject(feedback(0, 0));
+  bus->service_disable();
+  EXPECT_FALSE(bus->disabling());
+  for (auto& axis : bus->axes) EXPECT_TRUE(axis.disabled_confirmed);
+}
+
+TEST_F(MotorFeedbackBus, WorkerCompletesDisableWhenManagerStopsCallingReadAndWrite) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  bus->start_worker();
+  fillTx();
+  bus->axes[0].command.kd = std::numeric_limits<double>::infinity();
+  ASSERT_FALSE(bus->write());
+  bus->deactivate();  // on_error, with no more manager cycles after it.
+  drainTx();
+  expectPacket(CanPacketEncoder::create_disable_command(motors[0]));
+  inject(feedback(0, 0));
+  const auto deadline = Clock::now() + 500ms;
+  while (bus->disabling() && Clock::now() < deadline) std::this_thread::sleep_for(1ms);
+  ASSERT_FALSE(bus->disabling());
+  EXPECT_TRUE(bus->axes[0].disabled_confirmed);
+  EXPECT_GE(bus->axes[0].disable_attempts, 2u);
+  EXPECT_GE(bus->axes[0].disable_failures, 1u);
+  inject(feedback(0, 0, 0x6589));
+  ASSERT_TRUE(bus->activate());
+  expectPacket(CanPacketEncoder::create_enable_command(motors[0]));
+  ASSERT_TRUE(bus->write());
+  expectHold(0, 0x6589);
+}
+
+TEST_F(MotorFeedbackBus, UnconfirmedDisableStopsRetryingAtDeadlineAndBlocksReactivation) {
+  configure(TimeoutAction::Stop, 1);
+  enterActive();
+  bus->deactivate();
+  expectDisable();
+  std::this_thread::sleep_for(310ms);
+  bus->service_disable();
+  EXPECT_FALSE(bus->disabling());
+  expectSilent();
+  EXPECT_FALSE(bus->read());  // Propagate the worker fault even in INACTIVE.
+  bus->deactivate();  // The error transition must not restart the expired retry window.
+  expectSilent();
+  replyAll();
+  EXPECT_FALSE(bus->activate());
+  expectDisable();
+}
+
+class NonfiniteCommand : public MotorFeedbackBus, public testing::WithParamInterface<double MITParam::*> {};
+
+TEST_P(NonfiniteCommand, NoSaturatedFrameEvenInWarnMode) {
+  configure(TimeoutAction::Warn, 1);
+  enterActive();
+  bus->axes[0].command.*GetParam() = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_FALSE(bus->write());
+  expectDisable();  // First and only frame: no saturated MIT command.
+}
+
+INSTANTIATE_TEST_SUITE_P(MitFields, NonfiniteCommand,
+    testing::Values(&MITParam::q, &MITParam::dq, &MITParam::tau, &MITParam::kp, &MITParam::kd));
+
+TEST(MotorFeedback, MalformedAndOutOfRangeGainsFailBeforeOpeningSocket) {
+  for (auto entry : {std::pair{"kp1", "10x"}, {"kp_hand", "inf"}, {"kd3", "nan"},
+                     {"kp2", "501"}, {"kd_hand", "5.1"}, {"kd1", "-1"}}) {
+    hardware_interface::HardwareInfo info;
+    info.type = "system";
+    info.hardware_parameters[entry.first] = entry.second;
+    auto previous = captureMessages();
+    RCPPUTILS_SCOPE_EXIT(rcutils_logging_set_output_handler(previous));
+    OpenArmHW hardware;
+    EXPECT_EQ(hardware.on_init(info), hardware_interface::CallbackReturn::ERROR);
+    ASSERT_FALSE(messages.empty());
+    EXPECT_NE(messages.back().find(entry.first), std::string::npos);
+  }
 }
 
 class GripperFeedback : public MotorFeedbackBus, public testing::WithParamInterface<double> {};
@@ -375,24 +515,14 @@ TEST_P(GripperFeedback, JointCoordinatesAndWireEncodingMatchSdk) {
 INSTANTIATE_TEST_SUITE_P(ParallelAndPinch, GripperFeedback,
                          testing::Values(PARALLEL_MOTOR_RAD_PER_M, 1.0));
 
-TEST_F(MotorFeedbackBus, DisableAttemptsEveryAxisWhenSocketRejectsFrames) {
-  configure(TimeoutAction::Stop);
-  enterActive();
-  close(fd[1]);
-  fd[1] = -1;
-  EXPECT_FALSE(bus->deactivate());
-  EXPECT_EQ(stats.write_other.count, motors.size());
-}
-
 TEST_F(MotorFeedbackBus, NoHeapAllocationInSteadyStateReadWrite) {
   configure(TimeoutAction::Stop, 8);
   enterActive();
   size_t allocations = 0;
   for (int i = 0; i < 1000; ++i) {
     replyAll();
-    now += 1ms;
     allocation_count = &allocations;
-    const bool ok = bus->read(now);
+    const bool ok = bus->read();
     bus->write();
     allocation_count = nullptr;
     ASSERT_TRUE(ok);

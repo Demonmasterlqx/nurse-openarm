@@ -3,7 +3,8 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include <kdl_parser/kdl_parser.hpp>
+#include <urdf_parser/urdf_parser.h>
 
 #include "arm_dynamics.hpp"
 #include "control_msgs/msg/dynamic_joint_state.hpp"
@@ -55,7 +57,12 @@ using References = std::array<Reference, kJoints>;
 enum class Mode { Impedance = 0, Gravity = 1 };
 using SetMode = openarm_control_msgs::srv::SetControlMode;
 using ModeMsg = std_msgs::msg::String;
-using ReferenceBox = realtime_tools::RealtimeThreadSafeBox<References>;
+using Clock = std::chrono::steady_clock;
+struct DirectReference {
+  References values{};
+  Clock::time_point received{};
+};
+using ReferenceBox = realtime_tools::RealtimeThreadSafeBox<DirectReference>;
 
 InterfaceConfiguration JointInterfaces(
     const std::vector<std::string>& joints,
@@ -83,6 +90,7 @@ class MitController
   CallbackReturn on_init() override;
   CallbackReturn on_configure(const LifecycleState&) override;
   CallbackReturn on_activate(const LifecycleState&) override;
+  CallbackReturn on_deactivate(const LifecycleState&) override;
   CallbackReturn on_cleanup(const LifecycleState&) override;
   InterfaceConfiguration command_interface_configuration() const override {
     return commands_;
@@ -98,13 +106,20 @@ class MitController
   return_type update_and_write_commands(const rclcpp::Time&,
                                         const rclcpp::Duration&) override;
   bool SetReferences(const References& references);
+  bool SetMeasuredHold();
   bool ConfigureDynamics();
 
   std::shared_ptr<ParamListener> param_listener_;
   Params params_;
   InterfaceConfiguration commands_, states_;
   std::optional<ArmDynamics> dynamics_;
-  std::atomic<Mode> requested_mode_{Mode::Impedance};
+  Mode mode_{Mode::Impedance};
+  std::array<double, kJoints> lower_{}, upper_{};
+  Clock::time_point last_input_{};
+  bool direct_streaming_{};
+  std::mutex mode_mutex_;
+  enum class Request { Idle, Gravity, Impedance, Applied, Unsafe, Inactive };
+  Request request_{Request::Inactive};
   std::optional<Mode> published_mode_;
   rclcpp::Service<SetMode>::SharedPtr mode_service_;
   std::unique_ptr<realtime_tools::RealtimePublisher<ModeMsg>> mode_publisher_;
@@ -123,7 +138,8 @@ bool MitController::ConfigureDynamics() {
   KDL::Tree tree;
   KDL::Chain chain;
   const auto logger = get_node()->get_logger();
-  if (!kdl_parser::treeFromString(urdf, tree) ||
+  auto robot = urdf::parseURDF(urdf);
+  if (!robot || !kdl_parser::treeFromUrdfModel(*robot, tree) ||
       !tree.getChain(params_.root_link, params_.tip_link, chain)) {
     RCLCPP_ERROR(logger, "Cannot build KDL chain %s -> %s",
                  params_.root_link.c_str(), params_.tip_link.c_str());
@@ -140,12 +156,19 @@ bool MitController::ConfigureDynamics() {
   for (const auto& segment : chain.segments) {
     const auto& joint = segment.getJoint();
     if (joint.getType() == KDL::Joint::Fixed) continue;
-    const auto& configured_joint = params_.joints[index++];
+    const auto& configured_joint = params_.joints[index];
     if (joint.getName() != configured_joint) {
       RCLCPP_ERROR(logger, "KDL joint %s differs from configured joint %s",
                    joint.getName().c_str(), configured_joint.c_str());
       return false;
     }
+    const auto limits = robot->getJoint(configured_joint)->limits;
+    if (!limits) {
+      RCLCPP_ERROR(logger, "Missing position limits for %s", configured_joint.c_str());
+      return false;
+    }
+    lower_[index] = limits->lower;
+    upper_[index++] = limits->upper;
   }
 
   chain.segments.back().setInertia(ClosedGripperInertia(tree.getSegment(params_.tip_link)->second));
@@ -156,8 +179,7 @@ bool MitController::ConfigureDynamics() {
 CallbackReturn MitController::on_configure(const LifecycleState&) {
   params_ = param_listener_->get_params();
   if (!ConfigureDynamics()) return CallbackReturn::ERROR;
-  requested_mode_.store(params_.initial_control_mode == "gravity"
-                            ? Mode::Gravity : Mode::Impedance);
+  mode_ = params_.initial_control_mode == "gravity" ? Mode::Gravity : Mode::Impedance;
   commands_ = JointInterfaces(params_.joints,
                               {"position", "velocity", "effort", "kp", "kd"});
   states_ = JointInterfaces(params_.joints, {"position", "velocity"});
@@ -183,26 +205,34 @@ CallbackReturn MitController::on_configure(const LifecycleState&) {
           if (!point.accelerations.empty())
             references[i].acceleration = point.accelerations[i];
         }
-        input->set(references);
+        input->set({references, Clock::now()});
       });
 
   mode_service_ = get_node()->create_service<SetMode>(
       "~/set_control_mode", [this](SetMode::Request::ConstSharedPtr request,
                                   SetMode::Response::SharedPtr response) {
-        if (get_lifecycle_id() != lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE) {
-          response->message = "Controller is not active";
-          return;
-        }
-        if (request->mode == "gravity") {
-          requested_mode_.store(Mode::Gravity);
-        } else if (request->mode == "impedance") {
-          requested_mode_.store(Mode::Impedance);
-        } else {
+        if (request->mode != "gravity" && request->mode != "impedance") {
           response->message = "Expected impedance or gravity";
           return;
         }
-        response->success = true;
-        response->message = "Requested " + request->mode;
+        std::unique_lock lock(mode_mutex_);
+        if (request_ == Request::Inactive) {
+          response->message = "Controller is not active";
+          return;
+        }
+        const auto pending = request->mode == "gravity" ? Request::Gravity : Request::Impedance;
+        request_ = pending;
+        const auto deadline = Clock::now() + std::chrono::milliseconds(100);
+        while (request_ == pending && Clock::now() < deadline) {
+          lock.unlock();
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          lock.lock();
+        }
+        response->success = request_ == Request::Applied;
+        if (response->success) response->message = "Accepted " + request->mode;
+        else if (request_ == Request::Unsafe) response->message = "Hold JTC at measured position first";
+        else response->message = "No active control tick applied the request";
+        if (request_ != Request::Inactive) request_ = Request::Idle;
       });
   mode_publisher_ = std::make_unique<realtime_tools::RealtimePublisher<ModeMsg>>(
       get_node()->create_publisher<ModeMsg>("~/control_mode", rclcpp::QoS(1).transient_local()));
@@ -257,16 +287,29 @@ bool MitController::SetReferences(const References& references) {
   return true;
 }
 
-CallbackReturn MitController::on_activate(const LifecycleState&) {
+bool MitController::SetMeasuredHold() {
   References hold{};
   for (size_t i = 0; i < kJoints; ++i) {
     const auto position = state_interfaces_[2 * i].get_optional();
-    if (!position) return CallbackReturn::ERROR;
+    if (!position) return false;
     hold[i].position = *position;
   }
-  if (!SetReferences(hold)) return CallbackReturn::ERROR;
-  input_->set(hold);
+  return SetReferences(hold);
+}
+
+CallbackReturn MitController::on_activate(const LifecycleState&) {
+  if (!SetMeasuredHold()) return CallbackReturn::ERROR;
+  last_input_ = Clock::now();
+  direct_streaming_ = false;
+  std::lock_guard lock(mode_mutex_);
+  request_ = Request::Idle;
   published_mode_.reset();
+  return CallbackReturn::SUCCESS;
+}
+
+CallbackReturn MitController::on_deactivate(const LifecycleState&) {
+  std::lock_guard lock(mode_mutex_);
+  request_ = Request::Inactive;
   return CallbackReturn::SUCCESS;
 }
 
@@ -283,14 +326,23 @@ CallbackReturn MitController::on_cleanup(const LifecycleState&) {
 return_type MitController::update_reference_from_subscribers(
     const rclcpp::Time&, const rclcpp::Duration&) {
   auto latest = input_->try_get();
-  if (latest && !SetReferences(*latest)) return return_type::ERROR;
+  const auto now = Clock::now();
+  const auto timeout = std::chrono::duration<double>(params_.direct_reference_timeout);
+  if (latest && latest->received > last_input_ && now - latest->received <= timeout) {
+    if (!SetReferences(latest->values)) return return_type::ERROR;
+    last_input_ = latest->received;
+    direct_streaming_ = true;
+  }
+  if (direct_streaming_ && now - last_input_ > timeout) {
+    if (!SetMeasuredHold()) return return_type::ERROR;
+    direct_streaming_ = false;
+  }
   return return_type::OK;
 }
 
 return_type MitController::update_and_write_commands(const rclcpp::Time& time,
                                                      const rclcpp::Duration&) {
   param_listener_->try_update_params(params_);
-  const Mode mode = requested_mode_.load();
   auto& model = *dynamics_;
   for (size_t i = 0; i < kJoints; ++i) {
     const auto position = state_interfaces_[2 * i].get_optional();
@@ -299,6 +351,32 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
     model.position(i) = *position;
     model.velocity(i) = *velocity;
   }
+  {
+    std::unique_lock lock(mode_mutex_, std::try_to_lock);
+    if (lock && (request_ == Request::Gravity || request_ == Request::Impedance)) {
+      const auto next = request_ == Request::Gravity ? Mode::Gravity : Mode::Impedance;
+      if (mode_ == Mode::Gravity && next == Mode::Impedance) {
+        if (is_in_chained_mode()) {
+          for (size_t i = 0; i < kJoints; ++i) {
+            const auto ref = ordered_exported_reference_interfaces_[3 * i]->get_optional();
+            if (!ref || !(std::abs(*ref - model.position(i)) <= params_.impedance_handoff_tolerance)) {
+              request_ = Request::Unsafe;
+              break;
+            }
+          }
+        } else {
+          if (!SetMeasuredHold()) return return_type::ERROR;
+          last_input_ = Clock::now();  // Ignore direct samples received before this handoff.
+          direct_streaming_ = false;
+        }
+      }
+      if (request_ != Request::Unsafe) {
+        mode_ = next;
+        request_ = Request::Applied;
+      }
+    }
+  }
+  const Mode mode = mode_;
   const bool use_gravity = params_.gravity_scale != 0.0;
   const bool use_coriolis = mode == Mode::Impedance && params_.coriolis_scale != 0.0;
   const bool use_inertia = mode == Mode::Impedance && params_.inertia_scale != 0.0;
@@ -308,7 +386,7 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
     if (publish) publisher_->unlock();
   });
   for (size_t i = 0; i < kJoints; ++i) {
-    Reference target{model.position(i), 0.0, 0.0};
+    Reference target{std::clamp(model.position(i), lower_[i], upper_[i]), 0.0, 0.0};
     const auto& f = params_.friction;
     const double gravity = use_gravity ? model.gravity(i) : 0.0;
     double friction = 0.0;
@@ -323,12 +401,12 @@ return_type MitController::update_and_write_commands(const rclcpp::Time& time,
       const auto vd = ref[1]->get_optional();
       const auto ad = ref[2]->get_optional();
       if (!qd || !vd || !ad) return return_type::ERROR;
-      target = {*qd, *vd, *ad};
+      target = {std::clamp(*qd, lower_[i], upper_[i]), *vd, *ad};
       kp = params_.stiffness[i];
       kd = params_.damping[i];
       if (params_.friction_static_scale != 0.0)
         friction += params_.friction_static_scale *
-                    StaticFriction(*qd - model.position(i), f.breakaway[i], f.static_error[i]);
+                    StaticFriction(target.position - model.position(i), f.breakaway[i], f.static_error[i]);
       if (use_coriolis) coriolis = params_.coriolis_scale * model.coriolis(i);
       if (use_inertia) inertia = params_.inertia_scale * model.mass(i, i) * *ad;
     }

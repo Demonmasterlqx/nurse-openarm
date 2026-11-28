@@ -3,11 +3,14 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <boost/lockfree/spsc_queue.hpp>
 #include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <openarm/canbus/can_socket.hpp>
@@ -52,7 +55,13 @@ struct MotorAxis {
   std::optional<Clock::time_point> last_sample;
   uint8_t status{};
   bool timed_out{};
-  Clock::time_point next_enable{};
+  openarm::damiao_motor::CANPacket refresh;
+  Clock::time_point next_enable{}, enable_deadline{};
+  std::optional<Clock::time_point> tx_failure;
+  std::chrono::system_clock::time_point enable_sent{}, disable_sent{};
+  unsigned disable_attempts{}, disable_failures{};
+  int disable_errno{};
+  bool disabled_confirmed{}, tx_fault{};
 };
 
 // One side of the robot. The caller owns the socket and the SDK motor objects.
@@ -60,19 +69,31 @@ class MotorBus {
  public:
   MotorBus(int fd, bool can_fd, openarm::canbus::BusStatus& bus_status,
            std::chrono::milliseconds timeout, TimeoutAction action);
+  ~MotorBus();
+  void start_worker();
   std::vector<MotorAxis> axes;
   bool activate();
-  bool deactivate();
-  bool read(Clock::time_point now);
-  void write();
-  void release(const std::vector<std::string>& interfaces);
+  void deactivate();
+  bool read();
+  bool write();
+  void release(const std::vector<std::string>& start, const std::vector<std::string>& stop);
+  // After revocation the non-RT worker exclusively owns socket I/O until the deadline/ack.
+  void service_disable();
+  bool disabling() const { return disabling_.load(); }
+  void log_diagnostics();
 
  private:
-  bool send(const MotorAxis& axis, const std::array<uint8_t, 8>& data);
-  bool discard_pending(Clock::time_point deadline);
-  bool receive(Clock::time_point now, bool monitor_status);
-  bool accept_frame(MotorAxis& axis, const canfd_frame& frame, Clock::time_point now,
-                    bool monitor_status);
+  enum class Event { Status, Timeout, Recovered, EnableTimeout, EnableSend, TxFailure, RxError, BusOff, Nonfinite };
+  struct Diagnostic { Event event; size_t axis; int detail; };
+  void report(Event event, size_t axis, int detail = 0);
+  int send(uint32_t id, const uint8_t* data, size_t length);
+  void begin_disable();
+  void send_disable(MotorAxis& axis);
+  bool track_send(MotorAxis& axis, int error, Clock::time_point now);
+  enum class Phase { Inactive, Activating, Active, Disabling };
+  bool receive(Phase phase);
+  bool accept_frame(MotorAxis& axis, const canfd_frame& frame,
+                    std::chrono::system_clock::time_point stamp, Phase phase);
 
   int fd_;
   bool can_fd_;
@@ -80,8 +101,17 @@ class MotorBus {
   std::chrono::milliseconds timeout_;
   TimeoutAction action_;
   rclcpp::Logger logger_;
-  bool active_{};
-  canfd_frame tx_frame_{};
+  bool active_{}, revoked_{}, bus_off_{}, disable_fault_{};
+  int rx_error_{};
+  Clock::time_point next_refresh_{}, disable_deadline_{}, next_disable_{};
+  std::atomic_bool disabling_{false}, exiting_{false};
+  std::thread worker_;
+  // -1: no failure, -2: revocation pending, otherwise a missing-axis bit mask.
+  std::atomic_int activation_failure_{-1};
+  boost::lockfree::spsc_queue<Diagnostic, boost::lockfree::capacity<128>> diagnostics_;
+  std::atomic_uint64_t dropped_{}, unmatched_{};
+  std::atomic_uint32_t last_unmatched_{};
+  uint64_t logged_unmatched_{};
   std::vector<uint8_t> decode_buffer_;
 };
 

@@ -18,6 +18,7 @@
 #include "control_msgs/msg/dynamic_joint_state.hpp"
 #include "controller_interface/controller_interface.hpp"
 #include "lifecycle_msgs/msg/state.hpp"
+#include "hardware_interface/resource_manager.hpp"
 #include "pluginlib/class_loader.hpp"
 #include "rclcpp_action/create_client.hpp"
 #include "rcpputils/scope_exit.hpp"
@@ -240,6 +241,7 @@ TEST_F(Gripper, ReachedGoalAndFeedbackAllocateNothingInUpdate) {
   EXPECT_EQ(updated, return_type::OK);
   EXPECT_EQ(locks, 0u);
   EXPECT_EQ(allocations, 0u);
+  CheckCycles(300);
   auto result = Result(goal);
   EXPECT_EQ(result.code, rclcpp_action::ResultCode::SUCCEEDED);
   EXPECT_TRUE(result.result->reached_goal);
@@ -300,7 +302,8 @@ TEST_F(Gripper, PreemptedTargetsRestartAtMeasurement) {
   auto hold = Send(0.25);
   ASSERT_TRUE(hold);
   CheckCycles(1);
-  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.25);
+  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.348);
+  CheckCycles(50);
   EXPECT_TRUE(Result(hold).result->reached_goal);
   EXPECT_EQ(Result(first).code, rclcpp_action::ResultCode::ABORTED);
 
@@ -309,8 +312,63 @@ TEST_F(Gripper, PreemptedTargetsRestartAtMeasurement) {
   CheckCycles(200);
   Publish(0.0);
   CheckCycles(1);
-  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.248);
+  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.348);
   EXPECT_EQ(Result(closing).code, rclcpp_action::ResultCode::ABORTED);
+}
+
+TEST_F(Gripper, JazzyLimiterPreservesSubmittedPositionAndEffortBudgetOnPreemption) {
+  auto xml = controller->get_robot_description();
+  xml.insert(xml.find("</robot>"), R"(<ros2_control name="mock" type="system">
+    <hardware><plugin>mock_components/GenericSystem</plugin></hardware>
+    <joint name="finger"><command_interface name="position"/><command_interface name="kp"/>
+    <command_interface name="kd"/><command_interface name="effort"/>
+    <state_interface name="position"><param name="initial_value">0.25</param></state_interface>
+    <state_interface name="kp"/><state_interface name="effort"/></joint></ros2_control>)");
+  hardware_interface::ResourceManagerParams params;
+  params.clock = node->get_clock();
+  params.update_rate = 1000;
+  params.robot_description = xml;
+  hardware_interface::ResourceManager resources(params, false);
+  resources.import_joint_limiters(xml);
+  ASSERT_TRUE(resources.load_and_initialize_components(params));
+  rclcpp_lifecycle::State active(State::PRIMARY_STATE_ACTIVE, "active");
+  ASSERT_EQ(resources.set_component_state("mock", active), hardware_interface::return_type::OK);
+  resources.read(node->now(), period);
+  controller->release_interfaces();
+  std::vector<hardware_interface::LoanedCommandInterface> cmd;
+  for (const auto* field : {"position", "kp", "kd", "effort"})
+    cmd.emplace_back(resources.claim_command_interface(std::string("finger/") + field));
+  std::vector<hardware_interface::LoanedStateInterface> feedback;
+  feedback.emplace_back(resources.claim_state_interface("finger/position"));
+  controller->assign_interfaces(std::move(cmd), std::move(feedback));
+  RCPPUTILS_SCOPE_EXIT(controller->release_interfaces());
+  Activate();
+  ASSERT_TRUE(Send(0.8));
+  for (int i = 0; i < 80; ++i) {
+    ASSERT_EQ(controller->update(time += period, period), return_type::OK);
+    EXPECT_FALSE(resources.enforce_command_limits(period));
+  }
+  auto hold = Send(0.25, 0.1);
+  ASSERT_TRUE(hold);
+  auto delayed = rclcpp::Duration::from_seconds(0.004);
+  ASSERT_EQ(controller->update(time += delayed, delayed), return_type::OK);
+  EXPECT_FALSE(resources.enforce_command_limits(delayed));
+  auto pending = client->async_get_result(hold);
+  EXPECT_EQ(executor.spin_until_future_complete(pending, 30ms), rclcpp::FutureReturnCode::TIMEOUT);
+  resources.write(node->now(), delayed);
+  resources.read(node->now(), delayed);
+  auto value = [&](const char* key) { return *resources.claim_state_interface(key).get_optional(); };
+  EXPECT_NEAR(value("finger/position"), 0.348, 1e-12);
+  const double torque = std::abs(value("finger/position") - 0.25) * value("finger/kp");
+  EXPECT_LE(torque + std::abs(value("finger/effort")), 0.1 + 1e-12);
+  for (int i = 0; i < 100; ++i) {
+    ASSERT_EQ(controller->update(time += period, period), return_type::OK);
+    EXPECT_FALSE(resources.enforce_command_limits(period));
+    resources.write(node->now(), period);
+    resources.read(node->now(), period);
+  }
+  ASSERT_EQ(executor.spin_until_future_complete(pending, 3s), rclcpp::FutureReturnCode::SUCCESS);
+  EXPECT_TRUE(pending.get().result->reached_goal);
 }
 
 TEST_F(Gripper, ReachedRequiresCommandAndMeasurementAtGoal) {
@@ -335,7 +393,8 @@ TEST_F(Gripper, ActionCapsFeedbackAndFrictionInBothDirections) {
       CheckCycles(cycles);
       const double feedback = (*commands[0]->get_optional() - 0.25) * *commands[1]->get_optional();
       const double friction = *commands[3]->get_optional();
-      EXPECT_NEAR(feedback + friction, std::copysign(0.1, target - 0.25), 1e-12);
+      EXPECT_LE(std::abs(feedback) + std::abs(friction), 0.1 + 1e-12);
+      if (cycles == 100) EXPECT_NEAR(feedback + friction, std::copysign(0.1, target - 0.25), 1e-12);
     }
   }
 }
@@ -384,7 +443,41 @@ TEST_F(Gripper, CancelTakesPrecedenceOverTheNextGoal) {
   ASSERT_TRUE(second);
   CheckCycles(1);
   EXPECT_EQ(Result(first).code, rclcpp_action::ResultCode::CANCELED);
+  CheckCycles(1);
   EXPECT_TRUE(Result(second).result->reached_goal);
+}
+
+TEST_F(Gripper, QueuedCancellationsShareOneSubmittedHold) {
+  Activate();
+  auto first = Send(0.9);
+  CheckCycles(30);
+  auto cancel = [&](const auto& goal) {
+    auto future = client->async_cancel_goal(goal);
+    ASSERT_EQ(executor.spin_until_future_complete(future, 2s), rclcpp::FutureReturnCode::SUCCESS);
+    ASSERT_EQ(future.get()->goals_canceling.size(), 1u);
+  };
+  cancel(first);
+  auto second = Send(0.1);
+  cancel(second);
+  auto next = Send(0.26);
+  CheckCycles(30);
+  EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.25);
+  EXPECT_EQ(Result(first).code, rclcpp_action::ResultCode::CANCELED);
+  EXPECT_EQ(Result(second).code, rclcpp_action::ResultCode::CANCELED);
+  ASSERT_TRUE(state->set_value(0.26));
+  CheckCycles(10);
+  EXPECT_TRUE(Result(next).result->reached_goal);
+}
+
+TEST_F(Gripper, DeactivationBeforeCancelHoldAbortsWithoutReportingCancellation) {
+  Activate();
+  auto goal = Send(0.9);
+  CheckCycles(50);
+  auto cancel = client->async_cancel_goal(goal);
+  ASSERT_EQ(executor.spin_until_future_complete(cancel, 2s), rclcpp::FutureReturnCode::SUCCESS);
+  ASSERT_EQ(cancel.get()->goals_canceling.size(), 1u);
+  ASSERT_EQ(controller->get_node()->deactivate().id(), State::PRIMARY_STATE_INACTIVE);
+  EXPECT_EQ(Result(goal).code, rclcpp_action::ResultCode::ABORTED);
 }
 
 TEST_F(Gripper, FrictionSettingsAreReadOnly) {
@@ -428,8 +521,14 @@ TEST_F(Gripper, CancelHoldsMeasuredPosition) {
   auto canceled = client->async_cancel_goal(goal);
   ASSERT_EQ(executor.spin_until_future_complete(canceled, 2s),
             rclcpp::FutureReturnCode::SUCCESS);
-  EXPECT_EQ(Result(goal).code, rclcpp_action::ResultCode::CANCELED);
-  CheckCycles(100);
+  auto result = client->async_get_result(goal);
+  EXPECT_EQ(executor.spin_until_future_complete(result, 30ms), rclcpp::FutureReturnCode::TIMEOUT);
+  CheckCycles(1);
+  EXPECT_GT(*commands[0]->get_optional(), 0.25);
+  EXPECT_EQ(executor.spin_until_future_complete(result, 30ms), rclcpp::FutureReturnCode::TIMEOUT);
+  CheckCycles(30);
+  ASSERT_EQ(executor.spin_until_future_complete(result, 3s), rclcpp::FutureReturnCode::SUCCESS);
+  EXPECT_EQ(result.get().code, rclcpp_action::ResultCode::CANCELED);
   EXPECT_DOUBLE_EQ(*commands[0]->get_optional(), 0.25);
 }
 }  // namespace
