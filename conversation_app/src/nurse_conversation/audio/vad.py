@@ -10,6 +10,8 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
+from ..pcm import samples_16khz
+
 
 class SileroVad:
     def __init__(self) -> None:
@@ -26,10 +28,7 @@ class SileroVad:
 
     def update(self, pcm: bytes) -> str | None:
         """Feed one 20 ms frame. Returns "start", "end" or None."""
-        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-        # At 16 kHz the sampling positions in each 24 kHz frame are 0, 1.5, 3, 4.5, ...
-        midpoints = (samples[1::3] + samples[2::3]) * 0.5
-        frame = np.column_stack((samples[::3], midpoints)).ravel()
+        frame = samples_16khz(pcm) / 32768
         self.pending = np.concatenate((self.pending, frame))
         if len(self.pending) < 512:
             return None

@@ -4,16 +4,27 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
-from ..ports import RobotStatePort
+from ..captures import CaptureLog
+from ..event_bus import EventBus
+from ..ports import AttachImage, CameraPort, MemoryPort, RobotStatePort
 
 if TYPE_CHECKING:
+    from ..assistance import AssistanceDesk
     from ..task_manager import TaskManager
 
 
 @dataclass
 class ToolContext:
+    """Services a tool may use. A tool never reaches an adapter any other way."""
+
     tasks: "TaskManager"
     state: RobotStatePort
+    bus: EventBus
+    camera: CameraPort | None  # None when CAMERA_DEVICE is unset
+    captures: CaptureLog
+    attach_image: AttachImage  # bound to the backend's attach_image
+    memory: MemoryPort
+    assistance: "AssistanceDesk | None"  # None when CAREGIVER_WEBHOOK_URL is unset
 
 
 class Tool(ABC):

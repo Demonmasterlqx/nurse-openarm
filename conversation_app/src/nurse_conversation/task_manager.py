@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from uuid import uuid4
 
@@ -45,8 +46,10 @@ class ActiveGoal:
 
 
 class TaskManager:
-    def __init__(self, motion: MotionPort, bus: EventBus, speed_scale: float, inject: Inject):
-        self.motion, self.bus, self.speed_scale, self.inject = motion, bus, speed_scale, inject
+    def __init__(
+        self, ports: Mapping[str, MotionPort], bus: EventBus, speed_scale: float, inject: Inject
+    ):
+        self.ports, self.bus, self.speed_scale, self.inject = ports, bus, speed_scale, inject
         self.handover_side = ""
         self.confirmation_utterance = None
         self.history: dict[str, MotionTask] = {}
@@ -70,6 +73,7 @@ class TaskManager:
             return side
 
     async def start_motion(self, motion: str, side: str) -> dict:
+        port = self.ports[motion]
         loop = asyncio.get_running_loop()
         task_id = uuid4().hex
         task = MotionTask(task_id, motion, side, time.time())
@@ -88,7 +92,7 @@ class TaskManager:
                 )
 
         try:
-            handle = await self.motion.submit(
+            handle = await port.submit(
                 MotionGoal(motion, side, self.speed_scale, task_id), feedback
             )
             active.handle.set_result(handle)

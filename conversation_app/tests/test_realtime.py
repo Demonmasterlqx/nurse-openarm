@@ -12,7 +12,7 @@ from nurse_conversation.backends.realtime import RealtimeBackend
 
 
 @asynccontextmanager
-async def session(model="test model"):
+async def session(model="test model", audio=True):
     peers = asyncio.Queue()
 
     async def accept(ws):
@@ -24,7 +24,7 @@ async def session(model="test model"):
         url = f"ws://127.0.0.1:{port}/session?tenant=local&model=url-model"
         backend = RealtimeBackend(url, "test-key", model)
         config = ports.SessionConfig(
-            "护理助手", [{"type": "function", "name": "wave"}], "alloy", ""
+            "护理助手", [{"type": "function", "name": "wave"}], "alloy", "", audio
         )
         connecting = asyncio.create_task(backend.connect(config))
         ws = await peers.get()
@@ -39,7 +39,7 @@ async def session(model="test model"):
                 "instructions": config.instructions,
                 "voice": "alloy",
                 "tools": config.tools,
-                "modalities": ["text", "audio"],
+                "modalities": ["text", "audio"] if audio else ["text"],
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
                 "turn_detection": {"type": "server_vad"},
@@ -254,7 +254,7 @@ async def test_close_during_session_setup_reports_reason():
         backend = RealtimeBackend(f"ws://127.0.0.1:{port}", "", "")
         try:
             with pytest.raises(ConnectionError, match="1011.*setup failure"):
-                await backend.connect(ports.SessionConfig("", [], "", ""))
+                await backend.connect(ports.SessionConfig("", [], "", "", True))
         finally:
             await backend.close()
 
@@ -266,9 +266,41 @@ async def test_waiting_turn_gets_reply_after_prior_creation_is_refused():
         first = await receive(ws)
         await backend.send_text("second")
         assert (await receive(ws))["item"]["role"] == "user"
-        await ws.send(json.dumps({
-            "type": "error", "error": {"event_id": first["event_id"], "message": "request refused"}
-        }))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "error",
+                    "error": {"event_id": first["event_id"], "message": "request refused"},
+                }
+            )
+        )
         assert await events.get() == ports.BackendError("request refused")
         second = await receive(ws)
         assert second["type"] == "response.create" and second["event_id"] != first["event_id"]
+
+
+async def test_text_session_and_image_after_tool_outputs():
+    async with session(audio=False) as (backend, ws, events):
+        for kind, key, final in [("delta", "delta", False), ("done", "text", True)]:
+            await ws.send(
+                json.dumps({"type": "response.text." + kind, "item_id": "a", key: "你好"})
+            )
+            assert await events.get() == ports.Transcript("assistant", "a", "你好", final)
+        await ws.send(
+            json.dumps(done("r", "completed", [call("camera", "cam"), call("wave", "arm")]))
+        )
+        assert await events.get() == ports.ResponseDone()
+        assert (await events.get()).name == "camera" and (await events.get()).name == "wave"
+        await backend.attach_image(b"abc", "look")
+        await backend.send_tool_result("cam", {"status": "captured"})
+        await backend.send_tool_result("arm", {"status": "accepted"})
+        assert [(await receive(ws))["item"]["call_id"] for _ in range(2)] == ["cam", "arm"]
+        assert (await receive(ws))["item"] == {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "look"},
+                {"type": "input_image", "image_url": "data:image/jpeg;base64,YWJj"},
+            ],
+        }
+        assert (await receive(ws))["type"] == "response.create"

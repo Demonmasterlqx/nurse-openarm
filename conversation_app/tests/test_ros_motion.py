@@ -12,9 +12,13 @@ from rclpy.action import ActionServer, GoalResponse, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from openarm_control_msgs.action import ExecuteCareMotion as Action
+from rclpy.context import Context
+
+from nurse_conversation.config import load_config
+from nurse_conversation.main import run
 
 from nurse_conversation.event_bus import EventBus
-from nurse_conversation.ports import MotionGoal, MotionUnconfirmed
+from nurse_conversation.ports import MotionGoal, MotionResult, MotionUnconfirmed
 from nurse_conversation.profile import load_profile
 from nurse_conversation.robot import motion_client
 from nurse_conversation.robot.ros import RosBridge
@@ -22,7 +26,9 @@ from nurse_conversation.task_manager import TaskManager
 
 
 class Stub:
-    def __init__(self, node, name):
+    def __init__(self, node, name, action_type):
+        self.action_type = action_type
+        self.early_error = None
         self.goal_received, self.allow_ack = Event(), Event()
         self.executing, self.allow_feedback = Event(), Event()
         self.cancel_received, self.finish = Event(), Event()
@@ -31,7 +37,7 @@ class Stub:
         self.cancel_response = CancelResponse.ACCEPT
         self.server = ActionServer(
             node,
-            Action,
+            action_type,
             name,
             self.execute,
             result_timeout=1,
@@ -54,31 +60,34 @@ class Stub:
     def execute(self, handle):
         self.handle = handle
         self.executing.set()
+        if self.early_error is not None:
+            handle.abort()
+            return self.action_type.Result(error_code=self.early_error, message="rejected")
         if self.allow_feedback.wait(5):
-            handle.publish_feedback(Action.Feedback(phase="entering", progress=0.1))
+            handle.publish_feedback(self.action_type.Feedback(phase="executing", progress=0.1))
         self.finish.wait(5)
         if handle.is_cancel_requested:
             handle.canceled()
-            return Action.Result(
-                success=False, error_code=Action.Result.CANCELED, message="stopped"
+            return self.action_type.Result(
+                error_code=self.action_type.Result.CANCELED, message="stopped"
             )
         handle.succeed()
-        return Action.Result(success=True, error_code=Action.Result.SUCCESS)
+        return self.action_type.Result(success=True)
 
 
 @pytest.fixture
-async def ros_action(monkeypatch):
+async def ros_action(request):
     name = f"/conversation_review_{uuid4().hex}/motion"
-    monkeypatch.setattr(motion_client, "ACTION", name)
+    action_type, _, field, errors = getattr(request, "param", motion_client.CARE_ACTION)
     bridge = RosBridge(asyncio.get_running_loop())
     node = rclpy.create_node("conversation_test_server")
     executor = MultiThreadedExecutor(num_threads=3)
     executor.add_node(node)
-    stub = Stub(node, name)
+    stub = Stub(node, name, action_type)
     thread = Thread(target=executor.spin)
     thread.start()
     try:
-        yield motion_client.MotionClient(bridge), stub
+        yield motion_client.MotionClient(bridge, action_type, name, field, errors), stub
     finally:
         stub.allow_ack.set()
         stub.allow_feedback.set()
@@ -102,7 +111,7 @@ async def until(predicate):
 @pytest.mark.parametrize("before_ack", [True, False])
 async def test_stop_before_first_feedback(ros_action, before_ack):
     client, stub = ros_action
-    tasks = TaskManager(client, EventBus(), 0.8, AsyncMock())
+    tasks = TaskManager({"salute": client}, EventBus(), 0.8, AsyncMock())
     if not before_ack:
         stub.allow_ack.set()
     start = asyncio.create_task(tasks.start_motion("salute", "left"))
@@ -126,7 +135,7 @@ async def test_stop_before_first_feedback(ros_action, before_ack):
 
 async def test_rejected_cancel_can_be_retried(ros_action):
     client, stub = ros_action
-    tasks = TaskManager(client, EventBus(), 0.8, AsyncMock())
+    tasks = TaskManager({"wave": client}, EventBus(), 0.8, AsyncMock())
     stub.allow_ack.set()
     stub.allow_feedback.set()
     await tasks.start_motion("wave", "")
@@ -147,7 +156,7 @@ async def test_rejected_cancel_can_be_retried(ros_action):
 async def test_no_resubmit_after_lost_confirmation(ros_action, monkeypatch, loss):
     client, stub = ros_action
     inject = AsyncMock()
-    tasks = TaskManager(client, EventBus(), 0.8, inject)
+    tasks = TaskManager({"wave": client}, EventBus(), 0.8, inject)
     if loss == "ack_timeout":
         monkeypatch.setattr(motion_client, "REQUEST_TIMEOUT", 0.2)
         result = await tasks.start_motion("wave", "")
@@ -167,7 +176,7 @@ async def test_no_resubmit_after_lost_confirmation(ros_action, monkeypatch, loss
 def test_unknown_ros_result_and_integer_profile(tmp_path):
     resp = Action.Impl.GetResultService.Response(status=GoalStatus.STATUS_UNKNOWN)
     with pytest.raises(MotionUnconfirmed, match="未确认"):
-        motion_client.RosMotionHandle.decode(resp)
+        motion_client.RosMotionHandle.decode(resp, motion_client.MOTION_ERRORS)
     profile = tmp_path / "example"
     profile.mkdir()
     (profile / "profile.md").write_text(
@@ -191,7 +200,7 @@ async def test_result_transport_exception_reaches_task_history(ros_action, monke
     monkeypatch.setattr(client, "request", request)
     stub.allow_ack.set()
     stub.allow_feedback.set()
-    tasks = TaskManager(client, EventBus(), 0.8, AsyncMock())
+    tasks = TaskManager({"wave": client}, EventBus(), 0.8, AsyncMock())
     await tasks.start_motion("wave", "")
     await until(lambda: tasks.status()["status"] == "unconfirmed")
     assert "interrupted result transport" in tasks.status()["message"]
@@ -199,9 +208,8 @@ async def test_result_transport_exception_reaches_task_history(ros_action, monke
     await tasks.close()
 
 
-async def test_discovery_loss_ends_wait_for_feedback(monkeypatch):
+async def test_discovery_loss_ends_wait_for_feedback():
     name = f"/conversation_review_{uuid4().hex}/motion"
-    monkeypatch.setattr(motion_client, "ACTION", name)
     bridge = RosBridge(asyncio.get_running_loop())
     node = rclpy.create_node("conversation_discovery_test")
     bridge.executor.add_node(node)
@@ -213,7 +221,8 @@ async def test_discovery_loss_ends_wait_for_feedback(monkeypatch):
         handle_accepted_callback=lambda handle: None,
     )
     try:
-        client = motion_client.MotionClient(bridge)
+        action_type, _, field, errors = motion_client.CARE_ACTION
+        client = motion_client.MotionClient(bridge, action_type, name, field, errors)
         handle = await client.submit(
             MotionGoal("wave", "", 0.8, "discovery"), lambda feedback: None
         )
@@ -244,3 +253,66 @@ async def test_cancel_after_terminal_result_and_after_goal_expiry(ros_action):
     with pytest.raises(MotionUnconfirmed, match="未确认"):
         await handle.cancel()  # ERROR_UNKNOWN_GOAL_ID after the server forgets it.
     assert stub.cancels == 0 and len(stub.goals) == 1
+
+
+@pytest.mark.parametrize(
+    "ros_action,target,field,reason",
+    [
+        (motion_client.CARE_ACTION, "salute", "motion_name", "safety_check_failed"),
+        (motion_client.SKILL_ACTION, "pose_home", "skill_name", "planning_failed"),
+    ],
+    indirect=["ros_action"],
+)
+@pytest.mark.parametrize("outcome", ["success", "reject", "cancel"])
+async def test_action_contract(ros_action, target, field, reason, outcome):
+    client, stub = ros_action
+    stub.allow_ack.set()
+    stub.allow_feedback.set()
+    if outcome == "reject":
+        stub.early_error = 4  # Same wire value, different service-specific result.
+    feedback = []
+    handle = await client.submit(MotionGoal(target, "left", 0.8, "test"), feedback.append)
+    (goal,) = stub.goals
+    assert (getattr(goal, field), goal.side, goal.speed_scale, goal.request_id) == (
+        target,
+        "left",
+        0.8,
+        "test",
+    )
+    if outcome == "reject":
+        assert await handle.started() == MotionResult(False, reason, "rejected")
+        return
+    assert await handle.started() is None and feedback[0].phase == "executing"
+    if outcome == "cancel":
+        await handle.cancel()
+        await until(lambda: stub.handle.is_cancel_requested)
+    stub.finish.set()
+    expected = (
+        MotionResult(False, "canceled", "stopped")
+        if outcome == "cancel"
+        else MotionResult(True, "ok", "")
+    )
+    assert await handle.result() == expected
+
+
+async def test_demo_requires_skill_server(tmp_path, monkeypatch):
+    # A private action name keeps this test independent of other ROS processes.
+    context = Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node("care_only_test", context=context)
+    care, _, field, errors = motion_client.CARE_ACTION
+    name = f"/conversation_review_{uuid4().hex}/care"
+    server = ActionServer(node, care, name, lambda handle: care.Result())
+    monkeypatch.setattr(motion_client, "CARE_ACTION", (care, name, field, errors))
+    skill, _, skill_field, skill_errors = motion_client.SKILL_ACTION
+    monkeypatch.setattr(
+        motion_client, "SKILL_ACTION", (skill, name + "/skill", skill_field, skill_errors)
+    )
+    monkeypatch.setenv("MEMORY_PATH", str(tmp_path / "facts.json"))
+    try:
+        with pytest.raises(RuntimeError, match=f"action server unavailable: {name}/skill"):
+            await run(load_config(["--profile", "demo", "--backend", "scripted", "--text"]))
+    finally:
+        server.destroy()
+        node.destroy_node()
+        context.shutdown()

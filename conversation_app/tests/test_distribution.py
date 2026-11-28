@@ -11,7 +11,7 @@ from nurse_conversation.config import load_config
 APP = Path(__file__).resolve().parents[1]
 
 
-def test_credentials_and_unimplemented_options(monkeypatch, tmp_path):
+def test_credentials_and_deployment_options(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("REALTIME_API_KEY", "test-only")
     monkeypatch.setenv("REALTIME_WS_URL", "ws://inference.example/session")
@@ -21,9 +21,8 @@ def test_credentials_and_unimplemented_options(monkeypatch, tmp_path):
     monkeypatch.setenv("UI_ALLOWED_ORIGINS", "https://a.example, https://b.example")
     config = load_config(["--backend", "realtime"])
     assert config.ui_origins == ("https://a.example", "https://b.example")
-    for name in ("ASR", "LLM", "TTS"):
-        monkeypatch.setenv(f"PIPELINE_{name}_URL", "http://inference.example")
-    with pytest.raises(ValueError, match="pipeline 尚未实现"):
+    monkeypatch.delenv("CHAT_BASE_URL", raising=False)
+    with pytest.raises(ValueError, match="CHAT_BASE_URL"):
         load_config(["--backend", "pipeline"])
     assert "CAMERA_ENABLED" not in (APP / ".env.example").read_text()
     assert (
@@ -47,7 +46,7 @@ def test_wheel_loads_both_profiles(tmp_path):
 from pathlib import Path
 from nurse_conversation.config import load_config
 from nurse_conversation.profile import load_profile
-for name in ('nurse', 'demo'):
+for name in ('nurse', 'demo', 'basic'):
     cfg = load_config(['--profile', name, '--backend', 'scripted'])
     assert cfg.profiles_dir.is_relative_to(Path.cwd())
     assert load_profile(cfg.profiles_dir, name).name == name

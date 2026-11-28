@@ -1,0 +1,179 @@
+import asyncio
+import json
+from contextlib import asynccontextmanager
+
+from aiohttp import web
+import pytest
+
+from nurse_conversation import ports
+from nurse_conversation.backends.chat import ChatBackend
+
+
+@asynccontextmanager
+async def connected(url):
+    backend = ChatBackend(url, "test-key", "llm", 0.5)
+    try:
+        async with asyncio.timeout(5):
+            await backend.connect(
+                ports.SessionConfig(
+                    "instructions", [{"type": "function", "name": "camera"}], "", "", False
+                )
+            )
+            yield backend, backend.events()
+    finally:
+        await backend.close()
+
+
+def tools(stream, arguments):
+    return (
+        stream(
+            {
+                "tool_calls": [
+                    dict(index=i, id=str(i), function={"name": "camera", "arguments": arg[:1]})
+                    for i, arg in enumerate(arguments)
+                ]
+            }
+        )
+        + stream(
+            {
+                "tool_calls": [
+                    dict(index=i, function={"arguments": arg[1:]})
+                    for i, arg in enumerate(arguments)
+                ]
+            },
+            "tool_calls",
+        )
+        + b"data: [DONE]\n\n"
+    )
+
+
+async def test_round_images_and_coalesced_turns(chat_service, stream):
+    url, requests, replies = chat_service
+    async with connected(url) as (backend, events):
+        await backend.inject("silent", False)
+        assert requests.empty()
+        await backend.send_text("look")
+        first = await requests.get()
+        assert first == {
+            "model": "llm",
+            "stream": True,
+            "temperature": 0.5,
+            "tools": [{"type": "function", "function": {"name": "camera"}}],
+            "messages": [
+                {"role": r, "content": c}
+                for r, c in [("system", "instructions"), ("system", "silent"), ("user", "look")]
+            ],
+        }
+        await replies.put(tools(stream, ['{"n":1}', "{}", "{bad"]))
+        assert await anext(events) == ports.ToolCall("0", "camera", {"n": 1})
+        assert await anext(events) == ports.ToolCall("1", "camera", {})
+        assert await anext(events) == ports.ResponseDone()
+        await backend.attach_image(b"abc", "note")
+        await backend.send_tool_result("1", {"n": 2})
+        await backend.send_text("and then?")
+        await backend.inject("reply please", True)
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(requests.get(), 0.05)
+        await backend.send_tool_result("0", {"n": 1})
+        messages = (await requests.get())["messages"][3:]
+        assert [m["role"] for m in messages] == [
+            "assistant",
+            "tool",
+            "tool",
+            "tool",
+            "user",
+            "user",
+            "system",
+        ]
+        assert {m["tool_call_id"]: json.loads(m["content"]) for m in messages[1:4]} == {
+            "0": {"n": 1},
+            "1": {"n": 2},
+            "2": {"error": "invalid JSON arguments"},
+        }
+        assert messages[4]["content"] == [
+            {"type": "text", "text": "note"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,YWJj"}},
+        ]
+        await replies.put(
+            stream({"content": "你"}) + stream({"content": "好"}, "stop") + b"data: [DONE]\n\n"
+        )
+        a, b, final = [await anext(events) for _ in range(3)]
+        assert (a.text, b.text, final.text) == ("你", "好", "你好") and final.final
+        assert a.item_id == b.item_id == final.item_id and not (a.final or b.final)
+        assert await anext(events) == ports.ResponseDone()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(requests.get(), 0.05)
+
+
+async def test_interrupt_discards_partial_reply(chat_service, stream):
+    url, requests, replies = chat_service
+    release = asyncio.Event()
+
+    async def stalled(request):
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await response.write(stream({"content": "半截"}))
+        await release.wait()
+        return response
+
+    async with connected(url) as (backend, events):
+        await replies.put(stalled)
+        await backend.send_text("first")
+        await requests.get()
+        assert (await anext(events)).text == "半截"
+        await backend.interrupt()
+        release.set()
+        assert await anext(events) == ports.ResponseDone()
+        await backend.inject("new turn", True)
+        assert [m["content"] for m in (await requests.get())["messages"]] == [
+            "instructions",
+            "first",
+            "new turn",
+        ]
+        await replies.put(stream({"content": "ok"}, "stop"))
+        assert (await anext(events)).text == "ok"
+
+
+@pytest.mark.parametrize(
+    "failure,fatal", [(500, False), (401, True), (b"data: invalid\n\n", False)]
+)
+async def test_response_errors(chat_service, stream, failure, fatal):
+    url, requests, replies = chat_service
+    async with connected(url) as (backend, events):
+        await replies.put(failure)
+        await backend.send_text("test")
+        error = await anext(events)
+        assert isinstance(error, ports.BackendError) and error.fatal == fatal
+        assert await anext(events) == ports.ResponseDone()
+        if not fatal:
+            await replies.put(stream({"content": "recovered"}, "stop"))
+            await backend.send_text("again")
+            assert (await anext(events)).text == "recovered"
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        {"choices": {}},
+        {"choices": [{}]},
+        {"choices": [{"delta": {"content": []}}]},
+        {"choices": [{"delta": {"tool_calls": {}}}]},
+        {"choices": [{"delta": {"tool_calls": [{"function": {}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "type": "custom"}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": "camera"}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": []}}]}}]},
+    ],
+)
+async def test_malformed_chunk_keeps_session(chat_service, stream, chunk):
+    url, _, replies = chat_service
+    async with connected(url) as (backend, events):
+        await replies.put(f"data: {json.dumps(chunk)}\n\n".encode())
+        await backend.send_text("first")
+        error = await anext(events)
+        assert isinstance(error, ports.BackendError) and not error.fatal
+        assert error.message.startswith("malformed chunk:")
+        assert await anext(events) == ports.ResponseDone()
+        await replies.put(stream({"content": "ok"}, "stop") + b'data: {"choices": []}\n\n')
+        await backend.send_text("again")
+        assert (await anext(events)).text == "ok"
+        assert (await anext(events)).final and await anext(events) == ports.ResponseDone()

@@ -3,13 +3,18 @@
 The core (handler, task manager, tools, profile, event bus) depends only on the
 protocols in this file. Each protocol has exactly one kind of coupling behind it:
 
-    ConversationBackend  -> network (Realtime WebSocket / ASR-LLM-TTS services)
+    ConversationBackend  -> network (Realtime WebSocket / chat completions /
+                            ASR-LLM-TTS services)
     AudioIO              -> sound card
     MotionPort           -> ROS 2 action /openarm/execute_care_motion
     RobotStatePort       -> ROS 2 topic  /openarm/motion_manager/state
+    CameraPort           -> V4L2 device through ffmpeg
+    MemoryPort           -> JSON file on disk
+    CaregiverPort        -> HTTP webhook
 
-Adapters live in backends/, audio/ and robot/. Nothing in the core imports an
-adapter module; main.py is the only place that wires them together.
+Adapters live in backends/, audio/, robot/, camera/, memory/ and caregiver/.
+Nothing in the core imports an adapter module; main.py is the only place that
+wires them together.
 
 Audio format everywhere inside the app: PCM16 little-endian, mono, 24 kHz,
 20 ms frames (960 bytes). Adapters resample at their own boundary.
@@ -30,10 +35,11 @@ INPUT_BUFFER_SECONDS = 0.5
 
 @dataclass(frozen=True)
 class SessionConfig:
-    instructions: str  # Profile prompt body
+    instructions: str  # Profile prompt body followed by remembered facts
     tools: list[dict]  # function schemas from ToolRegistry.schemas()
     voice: str
     greeting: str
+    audio: bool  # False in --text mode: backends must not produce AudioOut
 
 
 @dataclass(frozen=True)
@@ -100,10 +106,23 @@ class ConversationBackend(Protocol):
         records it so later turns can see it.
         """
 
+    async def attach_image(self, jpeg: bytes, note: str) -> None:
+        """Make a camera frame visible to the model for its next response.
+
+        Called from inside a tool before the tool returns. The backend places
+        the image after that tool's result in the conversation (chat APIs
+        forbid anything between an assistant tool call and its tool message),
+        so the continuation that follows the tool result can see it. `note`
+        travels with the image as text, e.g. what the user asked to look at.
+        """
+
     async def interrupt(self) -> None:
         """Cancel the response in progress and truncate unplayed assistant audio."""
 
     async def close(self) -> None: ...
+
+
+AttachImage = Callable[[bytes, str], Awaitable[None]]
 
 
 # --- audio ----------------------------------------------------------------------
@@ -141,11 +160,19 @@ MOTION_ERRORS = {
     7: "timeout",
 }
 
+# Mirrors ExecuteSkill.Result error codes (/openarm/execute_skill, MoveIt-planned).
+SKILL_ERRORS = {**MOTION_ERRORS, 4: "planning_failed"}
+
+# Goals are routed by name: care motions to /openarm/execute_care_motion,
+# skills to /openarm/execute_skill. Both servers share the MotionPort contract.
+CARE_MOTIONS = ("wave", "salute", "hug", "handover")
+SKILLS = ("pose_home", "pose_hands_up", "gripper_open", "gripper_close")
+
 
 @dataclass(frozen=True)
 class MotionGoal:
-    motion: str
-    side: str  # "left" | "right" | ""
+    motion: str  # a name from CARE_MOTIONS or SKILLS
+    side: str  # "left" | "right" | "" for care motions; "left" | "right" | "both" for skills
     speed_scale: float
     request_id: str
 
@@ -218,3 +245,49 @@ class RobotStatePort(Protocol):
 
 
 Inject = Callable[[str, bool], Awaitable[None]]
+
+
+# --- perception, memory, people -------------------------------------------------
+
+
+class CameraUnavailable(Exception):
+    """The camera device is missing or held by another process (e.g. VR teleop)."""
+
+
+class CameraPort(Protocol):
+    async def capture_jpeg(self) -> bytes:
+        """One color frame as JPEG. Raises CameraUnavailable."""
+
+
+@dataclass(frozen=True)
+class MemoryFact:
+    fact_id: str
+    text: str
+    created_at: float
+
+
+class MemoryPort(Protocol):
+    def facts(self) -> list[MemoryFact]:
+        """All facts, oldest first."""
+
+    def add(self, text: str) -> MemoryFact: ...
+
+    def remove(self, fact_id: str) -> bool:
+        """False when no fact has that id."""
+
+
+@dataclass(frozen=True)
+class CaregiverCall:
+    call_id: str
+    reason: str
+    urgency: str  # "normal" | "urgent"
+    created_at: float
+
+
+class CaregiverUnreachable(Exception):
+    """The notification service did not confirm delivery."""
+
+
+class CaregiverPort(Protocol):
+    async def notify(self, call: CaregiverCall) -> None:
+        """Deliver the call to the people on duty. Raises CaregiverUnreachable."""

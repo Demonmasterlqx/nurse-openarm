@@ -1,7 +1,7 @@
-"""Jazzy client for ExecuteCareMotion."""
+"""Jazzy action client shared by care motions and planned skills."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from action_msgs.msg import GoalStatus
 from action_msgs.srv import CancelGoal
@@ -9,10 +9,11 @@ from rclpy.action import ActionClient
 from rclpy.exceptions import InvalidHandle
 from rclpy.impl.implementation_singleton import rclpy_implementation
 
-from openarm_control_msgs.action import ExecuteCareMotion
+from openarm_control_msgs.action import ExecuteCareMotion, ExecuteSkill
 
 from ..ports import (
     MOTION_ERRORS,
+    SKILL_ERRORS,
     MotionFeedback,
     MotionGoal,
     MotionRefused,
@@ -22,18 +23,22 @@ from ..ports import (
 )
 from .ros import RosBridge
 
-ACTION = "/openarm/execute_care_motion"
+CARE_ACTION = (ExecuteCareMotion, "/openarm/execute_care_motion", "motion_name", MOTION_ERRORS)
+SKILL_ACTION = (ExecuteSkill, "/openarm/execute_skill", "skill_name", SKILL_ERRORS)
 REQUEST_TIMEOUT = 5.0
 FEEDBACK_TIMEOUT = 5.0
 SERVER_POLL = 0.25
 
 
 class MotionClient:
-    def __init__(self, ros: RosBridge) -> None:
-        self.ros = ros
-        self.action = ActionClient(ros.node, ExecuteCareMotion, ACTION)
+    def __init__(
+        self, ros: RosBridge, action_type, name: str, goal_field: str, errors: Mapping[int, str]
+    ) -> None:
+        self.ros, self.goal_type = ros, action_type.Goal
+        self.goal_field, self.errors = goal_field, errors
+        self.action = ActionClient(ros.node, action_type, name)
         if not self.action.wait_for_server(timeout_sec=REQUEST_TIMEOUT):
-            raise RuntimeError(f"action server unavailable: {ACTION}")
+            raise RuntimeError(f"action server unavailable: {name}")
 
     def request(self, send, *args, **kwargs):
         try:
@@ -74,8 +79,8 @@ class MotionClient:
                 first.set_result(None)
             on_feedback(MotionFeedback(msg.phase, msg.progress, msg.elapsed_time))
 
-        request = ExecuteCareMotion.Goal(
-            motion_name=goal.motion,
+        request = self.goal_type(
+            **{self.goal_field: goal.motion},
             side=goal.side,
             speed_scale=goal.speed_scale,
             request_id=goal.request_id,
@@ -101,11 +106,11 @@ class RosMotionHandle:
         self.outcome.add_done_callback(self.finished)
 
     @staticmethod
-    def decode(response):
+    def decode(response, errors):
         if response.status == GoalStatus.STATUS_UNKNOWN:
             raise MotionUnconfirmed("动作服务查无目标，执行及停稳状态未确认")
         r = response.result
-        return MotionResult(r.success, MOTION_ERRORS[r.error_code], r.message)
+        return MotionResult(r.success, errors[r.error_code], r.message)
 
     def finished(self, outcome):
         if not self.first.done():
@@ -122,7 +127,8 @@ class RosMotionHandle:
         return None
 
     async def result(self):
-        return self.decode(await self.client.wait(self.outcome, self.deadline))
+        response = await self.client.wait(self.outcome, self.deadline)
+        return self.decode(response, self.client.errors)
 
     async def cancel(self):
         response = await self.client.reply(self.client.request(self.handle.cancel_goal_async))

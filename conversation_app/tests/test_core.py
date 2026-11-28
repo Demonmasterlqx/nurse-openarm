@@ -1,11 +1,12 @@
 import asyncio
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
 from nurse_conversation import events, ports
+from nurse_conversation.captures import CaptureLog
 from nurse_conversation.conversation_handler import ConversationHandler
 from nurse_conversation.event_bus import EventBus
 from nurse_conversation.profile import load_profile
@@ -17,9 +18,13 @@ from nurse_conversation.ui.server import UiServer
 
 PROFILES = Path(__file__).resolve().parents[1] / "profiles"
 PROFILE = load_profile(PROFILES, "nurse")
-SESSION = ports.SessionConfig("instructions", [], "", "hello")
+SESSION = ports.SessionConfig("instructions", [], "", "hello", True)
 OK = ports.MotionResult(True, "ok", "")
 CANCELED = ports.MotionResult(False, "canceled", "stopped")
+
+
+def tool_context(tasks, state, bus):
+    return ToolContext(tasks, state, bus, None, CaptureLog(), AsyncMock(), Mock(facts=lambda: []), None)
 
 
 class FakeHandle:
@@ -156,7 +161,7 @@ async def test_early_result(error):
     queue = bus.subscribe()
     motion = FakeMotion(ports.MotionResult(False, error, "reason"))
     inject = AsyncMock()
-    tasks = TaskManager(motion, bus, 0.8, inject)
+    tasks = TaskManager({"wave": motion}, bus, 0.8, inject)
     assert await tasks.start_motion("wave", "") == dict(
         status="rejected", reason=error, message="reason"
     )
@@ -188,7 +193,7 @@ async def test_early_result(error):
 async def test_task_events(result, announce, event, respond):
     motion, bus = FakeMotion(), EventBus()
     queue, inject = bus.subscribe(), AsyncMock()
-    tasks = TaskManager(motion, bus, 0.8, inject)
+    tasks = TaskManager({"wave": motion}, bus, 0.8, inject)
     assert tasks.status() == {"status": "none"}
     started = await tasks.start_motion("wave", "")
     task_id = started["task_id"]
@@ -216,9 +221,9 @@ async def test_task_events(result, announce, event, respond):
 async def test_handler_interrupt_during_slow_tool(local):
     bus, motion, audio, backend = EventBus(), FakeMotion(), FakeAudio(), FakeBackend()
     queue = bus.subscribe()
-    tasks = TaskManager(motion, bus, 0.8, backend.inject)
+    tasks = TaskManager({"wave": motion}, bus, 0.8, backend.inject)
     await tasks.start_motion("wave", "")
-    ctx = ToolContext(tasks, FakeState())
+    ctx = tool_context(tasks, FakeState(), bus)
     handler = ConversationHandler(backend, audio, ToolRegistry(PROFILE.tools), ctx, bus, SESSION)
     runner = asyncio.create_task(handler.run())
     await handler.connected.wait()
@@ -251,17 +256,18 @@ async def test_handler_interrupt_during_slow_tool(local):
 
 async def test_ui(unused_tcp_port):
     motion, bus, state, backend = FakeMotion(), EventBus(), FakeState(), FakeBackend()
-    tasks = TaskManager(motion, bus, 1.0, backend.inject)
+    tasks = TaskManager({"wave": motion}, bus, 1.0, backend.inject)
     handler = ConversationHandler(
         backend,
         None,
         ToolRegistry(PROFILE.tools),
-        ToolContext(tasks, state),
+        tool_context(tasks, state, bus),
         bus,
         SESSION,
     )
     ui = UiServer(
-        "127.0.0.1", unused_tcp_port, bus, handler, tasks, state, PROFILE, "fake", True, ()
+        "127.0.0.1", unused_tcp_port, bus, handler, tasks, state, PROFILE, "fake", True, (),
+        handler.ctx.memory, handler.ctx.captures, None
     )
     async with asyncio.TaskGroup() as group:
         server = group.create_task(ui.run())
@@ -289,6 +295,7 @@ async def test_ui(unused_tcp_port):
         ):
             s = await ws.receive_json()
             assert set(s) == {
+                "memory", "caregiver_calls",
                 "type",
                 "profile",
                 "backend",
@@ -354,7 +361,7 @@ def test_config(tmp_path, monkeypatch):
 
 async def test_concurrent_cancel_keeps_first_initiator():
     motion, inject = FakeMotion(), AsyncMock()
-    tasks = TaskManager(motion, EventBus(), 1.0, inject)
+    tasks = TaskManager({"wave": motion}, EventBus(), 1.0, inject)
     await tasks.start_motion("wave", "")
     motion.handle.cancel = AsyncMock(wraps=motion.handle.cancel)
     tool = asyncio.create_task(tasks.cancel_current(False))
@@ -371,15 +378,23 @@ async def test_handover_warns_before_user_confirmation(channel):
     from nurse_conversation.backends.scripted import ScriptedBackend
 
     bus, motion, backend = EventBus(), FakeMotion(), ScriptedBackend()
-    tasks = TaskManager(motion, bus, 0.8, backend.inject)
+    tasks = TaskManager({"handover": motion}, bus, 0.8, backend.inject)
     demo = load_profile(PROFILES, "demo")
     handler = ConversationHandler(
-        backend, None, ToolRegistry(demo.tools), ToolContext(tasks, FakeState()), bus, SESSION
+        backend, None, ToolRegistry(demo.tools), tool_context(tasks, FakeState(), bus), bus, SESSION
     )
     queue = bus.subscribe()
     async with asyncio.timeout(2):
         runner = asyncio.create_task(handler.run())
         await handler.connected.wait()
+        if channel == "voice":
+            await backend.queue.put(ports.SpeechStarted("previous"))
+            await backend.queue.put(ports.Transcript("user", "previous", "确认", False))
+            while not (
+                isinstance(event := await queue.get(), events.TranscriptDelta)
+                and event.item_id == "previous"
+            ):
+                pass
         await handler.send_text("/handover side=left")
         while not isinstance(event := await queue.get(), events.ToolCallFinished):
             pass
@@ -416,7 +431,7 @@ async def test_rejected_task_matches_snapshot():
     bus = EventBus()
     queue = bus.subscribe()
     tasks = TaskManager(
-        FakeMotion(ports.MotionResult(False, "busy", "occupied")), bus, 0.8, AsyncMock()
+        {"salute": FakeMotion(ports.MotionResult(False, "busy", "occupied"))}, bus, 0.8, AsyncMock()
     )
     await tasks.start_motion("salute", "right")
     await queue.get()
@@ -434,7 +449,7 @@ async def test_rejected_task_matches_snapshot():
 async def test_failed_cancel_send_can_be_retried_and_result_loss_is_terminal():
     motion, bus = FakeMotion(), EventBus()
     queue = bus.subscribe()
-    tasks = TaskManager(motion, bus, 0.8, AsyncMock())
+    tasks = TaskManager({"wave": motion}, bus, 0.8, AsyncMock())
     await tasks.start_motion("wave", "")
     motion.handle.cancel = AsyncMock(side_effect=[ports.MotionRequestNotSent("发送失败"), None])
     assert (await tasks.cancel_current(True))["status"] == "unconfirmed"
@@ -457,7 +472,7 @@ async def test_stop_without_terminal_result_is_unconfirmed(monkeypatch):
     monkeypatch.setattr(manager, "STOP_TIMEOUT", 0.03)
     motion = FakeMotion()
     inject = AsyncMock()
-    tasks = TaskManager(motion, EventBus(), 0.8, inject)
+    tasks = TaskManager({"wave": motion}, EventBus(), 0.8, inject)
     await tasks.start_motion("wave", "")
     result = await tasks.cancel_current(True)
     assert result["status"] == "unconfirmed"
@@ -481,7 +496,7 @@ async def test_session_ready_starts_audio_and_recoverable_error_keeps_session():
     backend.connect = connect
     audio.start = Mock()
     handler = ConversationHandler(
-        backend, audio, ToolRegistry([]), ToolContext(None, FakeState()), bus, SESSION
+        backend, audio, ToolRegistry([]), tool_context(None, FakeState(), bus), bus, SESSION
     )
     queue = bus.subscribe()
     runner = asyncio.create_task(handler.run())
@@ -511,8 +526,9 @@ async def test_stalled_audio_send_expires_without_replay(monkeypatch):
     monkeypatch.setattr(ports, "INPUT_BUFFER_SECONDS", 0.03)
     backend = FakeBackend()
     backend.send_audio = AsyncMock(side_effect=stalled)
+    bus = EventBus()
     handler = ConversationHandler(
-        backend, Microphone(), ToolRegistry([]), ToolContext(None, FakeState()), EventBus(), SESSION
+        backend, Microphone(), ToolRegistry([]), tool_context(None, FakeState(), bus), bus, SESSION
     )
     with pytest.raises(ExceptionGroup):
         await asyncio.wait_for(handler.run(), 1)
@@ -522,7 +538,7 @@ async def test_stalled_audio_send_expires_without_replay(monkeypatch):
 
 async def test_unknown_cancel_ack_is_not_resent():
     motion = FakeMotion()
-    tasks = TaskManager(motion, EventBus(), 0.8, AsyncMock())
+    tasks = TaskManager({"wave": motion}, EventBus(), 0.8, AsyncMock())
     await tasks.start_motion("wave", "")
     motion.handle.cancel = AsyncMock(side_effect=ports.MotionUnconfirmed("取消应答未确认"))
     first = await tasks.cancel_current(True)
@@ -536,4 +552,19 @@ async def test_unknown_cancel_ack_is_not_resent():
 
 def test_task_manager_requires_result_reporter_at_construction():
     with pytest.raises(TypeError, match="inject"):
-        TaskManager(FakeMotion(), EventBus(), 0.8)
+        TaskManager({}, EventBus(), 0.8)
+
+
+async def test_task_manager_routes_by_goal_name():
+    care, skill = FakeMotion(), FakeMotion()
+    tasks = TaskManager({"wave": care, "pose_home": skill}, EventBus(), 0.8, AsyncMock())
+    with pytest.raises(KeyError, match="unknown"):
+        await tasks.start_motion("unknown", "left")
+    assert not tasks.snapshot()
+    for motion, side, port in [("wave", "", care), ("pose_home", "both", skill)]:
+        accepted = await tasks.start_motion(motion, side)
+        assert port.goal == ports.MotionGoal(motion, side, 0.8, accepted["task_id"])
+        port.handle.outcome.set_result(OK)
+    await asyncio.sleep(0)
+    assert [row["status"] for row in tasks.snapshot()] == ["succeeded", "succeeded"]
+    await tasks.close()

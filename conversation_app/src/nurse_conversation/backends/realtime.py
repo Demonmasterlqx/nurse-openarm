@@ -35,16 +35,18 @@ class RealtimeBackend:
         self.active = None  # server response ID during generation
         self.want_reply = False
         self.open_calls = set()
+        self.images = []
         self.audio_item = None
         self.audio_bytes = 0
         self.canceled = None
 
     async def connect(self, session: SessionConfig) -> None:
+        self.audio = session.audio
         self.socket = await connect(self.url, additional_headers=self.headers)
         settings = dict(
             instructions=session.instructions,
             tools=session.tools,
-            modalities=["text", "audio"],
+            modalities=["text", "audio"] if session.audio else ["text"],
             input_audio_format="pcm16",
             output_audio_format="pcm16",
             turn_detection={"type": "server_vad"},
@@ -103,17 +105,19 @@ class RealtimeBackend:
                     case "response.created":
                         self.creating = None
                         self.active = event["response"]["id"]
-                    case "response.audio.delta":
+                    case "response.audio.delta" if self.audio:
                         item = (event["response_id"], event["item_id"], event["content_index"])
                         if item != self.audio_item:
                             self.audio_item, self.audio_bytes = item, 0
                         pcm = base64.b64decode(event["delta"], validate=True)
                         self.audio_bytes += len(pcm)
                         yield AudioOut(pcm)
-                    case "response.audio_transcript.delta":
+                    case "response.audio_transcript.delta" | "response.text.delta":
                         yield Transcript("assistant", event["item_id"], event["delta"], False)
                     case "response.audio_transcript.done":
                         yield Transcript("assistant", event["item_id"], event["transcript"], True)
+                    case "response.text.done":
+                        yield Transcript("assistant", event["item_id"], event["text"], True)
                     case "conversation.item.input_audio_transcription.completed":
                         yield Transcript("user", event["item_id"], event["transcript"], True)
                     case "input_audio_buffer.speech_started":
@@ -166,9 +170,28 @@ class RealtimeBackend:
             "output": json.dumps(result, ensure_ascii=False),
         }
         await self._send({"type": "conversation.item.create", "item": item})
+        if len(self.open_calls) == 1 and self.images:
+            images, self.images = self.images, []
+            await self._send(*images)
         self.open_calls.remove(call_id)
         self.want_reply = True
         await self._flush_reply()
+
+    async def attach_image(self, jpeg: bytes, note: str) -> None:
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+        item = {
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": note},
+                {"type": "input_image", "image_url": url},
+            ],
+        }
+        event = {"type": "conversation.item.create", "item": item}
+        if self.open_calls:
+            self.images.append(event)
+        else:
+            await self._send(event)
 
     async def inject(self, text: str, respond: bool) -> None:
         await self._message("system", text, respond)

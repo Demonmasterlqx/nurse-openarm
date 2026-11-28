@@ -10,6 +10,7 @@ from aiohttp import WSServerHandshakeError, WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from nurse_conversation import events, ports
+from nurse_conversation.captures import CaptureLog
 from nurse_conversation.event_bus import EventBus
 from nurse_conversation.profile import load_profile
 from nurse_conversation.ui.server import UiServer
@@ -33,7 +34,7 @@ def ui(origins=()):
         load_profile(profiles, "nurse"),
         "scripted",
         True,
-        origins,
+        origins, SimpleNamespace(facts=lambda: []), CaptureLog(), None,
     )
 
 
@@ -155,3 +156,35 @@ def test_browser_keeps_live_task_through_fifty_rejections(browser):
     )
     browser('$("cancel").handlers.click()')
     assert json.loads(browser("ws.messages[0]")) == {"type": "cancel_motion", "task_id": "active"}
+
+
+@pytest.mark.parametrize("configured", [True, False])
+async def test_camera_memory_and_ack_protocol(configured):
+    server = ui()
+    fact = ports.MemoryFact("a123", "阿姨", 1.0)
+    server.memory = SimpleNamespace(facts=lambda: [fact])
+    jpeg = b"\xff\xd8image\xff\xd9"
+    capture_id = server.captures.put(jpeg)
+    calls = [dict(call_id="c", reason="摔倒", urgency="urgent", created_at=1.0, delivered=True)]
+    if configured:
+        server.assistance = SimpleNamespace(
+            open_calls=lambda: calls, acknowledge=AsyncMock(return_value={"status": "acknowledged"})
+        )
+    async with TestClient(TestServer(server.app)) as client:
+        image = await client.get(f"/camera/{capture_id}.jpg")
+        assert (
+            await image.read() == jpeg
+            and image.content_type == "image/jpeg"
+            and image.headers["Cache-Control"] == "no-store"
+        )
+        assert (await client.get("/camera/missing.jpg")).status == 404
+        async with client.ws_connect("/ws", origin=str(client.make_url("/").origin())) as ws:
+            snap = await ws.receive_json()
+            assert snap["memory"] == [dict(fact_id="a123", text="阿姨", created_at=1.0)]
+            assert snap["caregiver_calls"] == (calls if configured else [])
+            await ws.send_json({"type": "caregiver_ack", "call_id": "c"})
+            assert await ws.receive_json() == {
+                "type": "caregiver_ack_result",
+                "call_id": "c",
+                "result": {"status": "acknowledged" if configured else "unknown"},
+            }

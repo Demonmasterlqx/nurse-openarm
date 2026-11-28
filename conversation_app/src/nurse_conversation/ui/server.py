@@ -7,9 +7,11 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from .. import events
+from ..assistance import AssistanceDesk
+from ..captures import CaptureLog
 from ..conversation_handler import ConversationHandler
 from ..event_bus import EventBus
-from ..ports import RobotStatePort
+from ..ports import MemoryPort, RobotStatePort
 from ..profile import Profile
 from ..task_manager import TaskManager
 
@@ -30,7 +32,11 @@ class UiServer:
         backend_name: str,
         text_mode: bool,
         origins: tuple[str, ...],
+        memory: MemoryPort,
+        captures: CaptureLog,
+        assistance: AssistanceDesk | None,
     ) -> None:
+        self.memory, self.captures, self.assistance = memory, captures, assistance
         self.host, self.port = host, port
         self.handler, self.tasks, self.state = handler, tasks, state
         self.profile, self.text_mode = profile, text_mode
@@ -46,6 +52,15 @@ class UiServer:
         async def index(request):
             return web.FileResponse(static / "index.html")
 
+        async def camera(request):
+            jpeg = self.captures.get(request.match_info["capture_id"])
+            if jpeg is None:
+                raise web.HTTPNotFound()
+            return web.Response(
+                body=jpeg, content_type="image/jpeg", headers={"Cache-Control": "no-store"}
+            )
+
+        self.app.router.add_get("/camera/{capture_id}.jpg", camera)
         self.app.router.add_get("/", index)
         self.app.router.add_get("/ws", self.websocket)
         self.app.router.add_static("/static/", static)
@@ -65,6 +80,8 @@ class UiServer:
             robot=asdict(self.state.latest()),
             tasks=self.tasks.snapshot(),
             transcript=list(self.transcript),
+            memory=[asdict(fact) for fact in self.memory.facts()],
+            caregiver_calls=self.assistance.open_calls() if self.assistance else [],
         )
 
     async def websocket(self, request):
@@ -92,22 +109,38 @@ class UiServer:
                             if msg.type != WSMsgType.TEXT:
                                 raise ValueError("expected JSON text")
                             data = json.loads(msg.data)
-                            match data:
-                                case {"type": "text", "text": str(text)} if text.strip():
-                                    action = self.handler.send_text(text)
-                                case {"type": "cancel_motion", "task_id": str(task_id)} if task_id:
-                                    action = self.tasks.cancel_current(
-                                        announce=True, task_id=task_id
-                                    )
-                                case _:
-                                    raise ValueError("unknown or malformed client message")
                         except ValueError as exc:
                             await ws.send_json({"type": "error", "message": str(exc)})
-                        else:
-                            result = await action
-                            if data["type"] == "cancel_motion":
+                            continue
+                        match data:
+                            case {"type": "text", "text": str(text)} if text.strip():
+                                await self.handler.send_text(text)
+                            case {"type": "cancel_motion", "task_id": str(task_id)} if task_id:
+                                result = await self.tasks.cancel_current(
+                                    announce=True, task_id=task_id
+                                )
                                 await ws.send_json(
                                     {"type": "cancel_result", "task_id": task_id, "result": result}
+                                )
+                            case {"type": "caregiver_ack", "call_id": str(call_id)} if call_id:
+                                result = (
+                                    await self.assistance.acknowledge(call_id)
+                                    if self.assistance
+                                    else {"status": "unknown"}
+                                )
+                                await ws.send_json(
+                                    {
+                                        "type": "caregiver_ack_result",
+                                        "call_id": call_id,
+                                        "result": result,
+                                    }
+                                )
+                            case _:
+                                await ws.send_json(
+                                    {
+                                        "type": "error",
+                                        "message": "unknown or malformed client message",
+                                    }
                                 )
                 finally:
                     writer.cancel()

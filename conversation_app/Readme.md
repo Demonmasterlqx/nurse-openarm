@@ -2,7 +2,7 @@
 
 面向 nurse-openarm 双臂机器人的具身语音 Agent。用户用语音和机器人对话，LLM 通过 Function Calling 请求护理动作，动作交给机器人侧的 Motion Manager 执行。
 
-> 状态：V1 代码框架。接口、数据类型、Tool 和 Web UI 前端已写定；标 `NotImplementedError` 的函数按其 docstring 实现。
+> 状态：阶段 1–3 已实现并在假硬件上验证；阶段 4 及 `chat` / `pipeline` 后端的接口已写定，标 `NotImplementedError` 的函数按其 docstring 实现。
 
 ## 目录
 
@@ -31,11 +31,15 @@
 | LLM Function Calling | ✓ | Tool Registry 生成 schema，参数按 schema 校验 |
 | 预置护理动作 | ✓ | `wave` / `salute`；`hug` / `handover` 仅 `demo` Profile |
 | 动作查询与取消 | ✓ | 对话与动作并行，动作期间可继续说话 |
-| 控制权仲裁 | ✓ | 护理动作与 VR 遥操作互斥；MoveIt 未接入 |
+| 控制权仲裁 | ✓ | 护理动作、MoveIt 技能、VR 遥操作、启动回零互斥；RViz 中直接执行的 MoveIt 规划不经过租约 |
+| MoveIt 技能 | ✓ | `move_arm` / `gripper` 经 `/openarm/execute_skill`，持 `moveit` 租约执行 |
 | Web UI | ✓ | 对话记录、动作进度、取消、事件流、文本输入 |
 | 无模型仿真 | ✓ | `scripted` 后端 + 假硬件 |
-| 摄像头与视觉理解 | 阶段 4 | |
-| 长期记忆 | 阶段 4 | |
+| 纯文本对接普通 LLM | ✓ | `chat` 后端，任意 OpenAI 兼容 chat completions |
+| 本地 ASR + LLM + TTS | ✓ | `pipeline` 后端：FunASR + chat completions + OpenAI 兼容 TTS |
+| 摄像头与视觉理解 | ✓ | `camera` 工具抓一帧交给模型，Web UI 显示所拍画面 |
+| 长期记忆 | ✓ | `remember` / `forget`，JSON 文件，会话开始时写进说明 |
+| 呼叫护理人员 | ✓ | `call_caregiver`：Webhook 通知 + Web UI 醒目提示 + 人员确认回执 |
 | 说话时的伴随动作 | 否 | 见[动作类别](#动作类别) |
 
 ## 架构
@@ -70,15 +74,19 @@ flowchart LR
         T[task_manager]
         R[tools/*]
         P[profile]
+        AS[assistance / captures]
         E[event_bus / events]
     end
     PORTS[["ports.py<br/>协议定义"]]
     CORE --> PORTS
     subgraph ADP["适配器 · 各自只耦合一种外部事物"]
-        B1[backends/realtime] -.网络.- X1((Realtime API))
+        B1[backends/realtime · chat · pipeline] -.网络.- X1((AI 服务))
         B2[backends/scripted]
         A[audio/stream] -.声卡.- X2((Mic/Speaker))
         RO[robot/*] -.ROS 2.- X3((Motion Manager))
+        C[camera/v4l2] -.ffmpeg.- X5((头部相机))
+        MM[memory/json_store] -.文件.- X6((memory.json))
+        CG[caregiver/webhook] -.HTTP.- X7((通知服务))
         U[ui/server] -.HTTP/WS.- X4((浏览器))
     end
     ADP -.实现.-> PORTS
@@ -89,10 +97,14 @@ flowchart LR
 
 | 层 | 模块 | 耦合对象 | 可脱离硬件测试 |
 |---|---|---|---|
-| 核心 | `events` `event_bus` `ports` `profile` `task_manager` `conversation_handler` `tools/*` | 无 | ✓，用假 port |
+| 核心 | `events` `event_bus` `ports` `profile` `task_manager` `conversation_handler` `assistance` `captures` `tools/*` | 无 | ✓，用假 port |
 | 适配器 | `backends/realtime` | Realtime WebSocket | 用本地假 WS 服务 |
-| | `backends/pipeline` | ASR/LLM/TTS 服务 | 阶段 3+ |
+| | `backends/chat` | chat completions（HTTP SSE） | 用本地假 HTTP 服务 |
+| | `backends/pipeline` | FunASR WebSocket、chat completions、TTS HTTP | 用本地假服务 |
 | | `backends/scripted` | 无 | ✓ |
+| | `camera/v4l2` | V4L2 设备、ffmpeg | 需相机，或用 ffmpeg 测试源 |
+| | `memory/json_store` | 文件系统 | ✓，临时目录 |
+| | `caregiver/webhook` | HTTP | 用本地假 HTTP 服务 |
 | | `audio/stream` `audio/vad` | 声卡、onnxruntime | 需声卡 |
 | | `robot/ros` `robot/motion_client` `robot/state_client` | rclpy、`openarm_control_msgs` | 需假硬件 bringup |
 | | `ui/server` | aiohttp | ✓ |
@@ -129,10 +141,22 @@ Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个�
 | Backend | 实现 | 用途 |
 |---|---|---|
 | `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 远程 API 或兼容的本地服务 |
-| `PipelineBackend` | FunASR + Qwen + CosyVoice | 规划中，配置阶段拒绝启动 |
+| `ChatBackend` | OpenAI 兼容 `/chat/completions`，流式 + tool calling | 纯文本，接任意普通 LLM（只能配合 `--text`） |
+| `PipelineBackend` | FunASR 流式 ASR + 同一套 chat completions + OpenAI 兼容 `/audio/speech` | 本地语音，不依赖 Realtime 协议 |
 | `ScriptedBackend` | 无模型，`/wave`、`/salute side=left` 直接转成 Tool 调用 | 仿真、UI 开发、测试 |
 
-`inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时让模型据此说话；Task Manager 用它回报动作结果。
+`inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时让模型据此说话；Task Manager 用它回报动作结果。`attach_image(jpeg, note)` 让模型在下一次回复中看到相机画面。`SessionConfig.audio=False`（`--text`）时后端不产生音频。
+
+`ChatBackend` 与 `PipelineBackend` 共用 `ChatSession`：消息历史、工具轮次（一条助手消息里的全部工具结果到齐后才续写）、图片插在工具结果之后、打断时丢弃半截回复。
+
+```mermaid
+flowchart LR
+    MIC[麦克风 24k] -->|16k| ASR[FunASR 2pass]
+    ASR -->|online 部分结果| BI[SpeechStarted 打断]
+    ASR -->|offline 整句| CS[ChatSession]
+    CS -->|按句切分| TTS[/audio/speech/]
+    TTS -->|PCM → 24k| SPK[扬声器]
+```
 
 ### Tool Registry
 
@@ -217,19 +241,47 @@ sequenceDiagram
 
 ## Tool 调用与动作闭环
 
-### V1 Tools
+### Tools
 
-| Tool | 功能 | `nurse` | `demo` |
-|---|---|---|---|
-| `wave` | 双手挥手 | ✓ | ✓ |
-| `salute` | 敬礼，参数 `side` | ✓ | ✓ |
-| `hug` | 预置环抱动作，仅无人接触演示 | | ✓ |
-| `handover` | 提示定时松爪，用户按提示确认左／右手后提交 | | ✓ |
-| `get_robot_state` | 空闲/执行、当前动作、控制权 | ✓ | ✓ |
-| `get_task_status` | 动作任务的阶段和进度 | ✓ | ✓ |
-| `cancel_motion` | 取消本会话的待决动作，报告终态或未确认 | ✓ | ✓ |
-| `camera` | 抓帧交给后端理解 | 阶段 4 | |
-| `call_caregiver` | 请求人工协助 | 阶段 4 | |
+| Tool | 功能 | `nurse` | `demo` | `basic` |
+|---|---|---|---|---|
+| `wave` | 双手挥手 | ✓ | ✓ | ✓ |
+| `salute` | 敬礼，参数 `side` | ✓ | ✓ | ✓ |
+| `hug` | 预置环抱动作，仅无人接触演示 | | ✓ | |
+| `handover` | 提示定时松爪，用户按提示确认左／右手后提交 | | ✓ | |
+| `get_robot_state` | 空闲/执行、当前动作、控制权 | ✓ | ✓ | ✓ |
+| `get_task_status` | 动作任务的阶段和进度 | ✓ | ✓ | ✓ |
+| `cancel_motion` | 取消本会话的待决动作，报告终态或未确认 | ✓ | ✓ | ✓ |
+| `camera` | 头部相机拍一帧，连同用户的问题交给模型 | ✓ | | |
+| `remember` / `forget` | 记住或删除用户明确要求的事实（不含健康信息） | ✓ | | |
+| `call_caregiver` | 通知护理人员，`urgency` 为 `normal` / `urgent` | ✓ | | |
+| `move_arm` | MoveIt 规划到 SRDF 姿态 `home` / `hands_up`，`side` 为 `left` / `right` / `both` | | ✓ | |
+| `gripper` | MoveIt 张开或闭合夹爪，`side` 为 `left` / `right` / `both` | | ✓ | |
+
+Profile 启用了某个工具而它依赖的服务未配置时，启动直接失败：`camera` 需要 `CAMERA_DEVICE`，`call_caregiver` 需要 `CAREGIVER_WEBHOOK_URL`，`move_arm` / `gripper` 需要 `/openarm/execute_skill`（技能服务与 MoveIt 入口）。`basic` 只含动作工具，用于没有相机和通知服务的调试与仿真。
+
+### 呼叫护理人员
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant M as 模型
+    participant D as AssistanceDesk
+    participant W as 通知 Webhook
+    participant UI as Web UI（护士站/床旁）
+    U->>M: “我摔倒了”
+    M->>D: call_caregiver(reason, urgent)
+    D->>W: POST 呼叫
+    W-->>D: 2xx（或失败）
+    D-->>UI: CaregiverCalled（delivered）
+    D-->>M: delivered / not_delivered
+    M->>U: “护士已经收到通知” / “请按床头呼叫铃”
+    UI->>D: caregiver_ack
+    D-->>M: inject(“护理人员已收到呼叫”, respond)
+    M->>U: “护士正在过来”
+```
+
+通知失败不重试，呼叫保持打开，Web UI 顶部持续提示直到有人点“已响应”。
 
 动作 Tool 只暴露动作名和 `side`。LLM 不能提交关节角、速度、末端坐标或 `speed_scale`；速度由 Profile 决定，动作参数由 Motion Manager 的 ROS 参数决定。
 
@@ -292,23 +344,34 @@ Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：�
 
 取消时执行器从当前采样状态生成五次多项式减速段，作为新 goal 抢占两侧 JTC，停在减速终点并保持。取消不让电机失能：失能会让手臂在重力下下落。
 
+### ExecuteSkill（MoveIt 技能）
+
+[`ExecuteSkill.action`](../src/openarm_control_msgs/action/ExecuteSkill.action) 由 [`openarm_skills`](../src/openarm_skills/README.md) 的 `skill_server` 提供，契约与 `ExecuteCareMotion` 相同，第 4 位错误码为 `PLANNING_FAILED`，反馈阶段为 `planning` / `executing` / `stopping`。服务持 `moveit` 租约，通过 `move_group` 的 `/move_action` 规划并执行到 SRDF 姿态；`side=both` 时两侧在同一租约内依次执行。它需要 `openarm_mit_moveit.launch.py` 提供的 `move_group`。
+
+App 侧 Task Manager 按目标名路由：`ports.CARE_MOTIONS` 发往护理动作服务，`ports.SKILLS` 发往技能服务。两者共享 `MotionPort` 契约，取消、未确认和结果回报规则完全一致。机器人状态合并两个服务的状态话题。
+
+OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能名）接入，App 与租约规则不变。
+
 ### 控制权
 
-`openarm_command_gateway` 按租约管理双臂控制权：
+`openarm_command_gateway` 按租约管理双臂控制权，交接规则见 `processing/fix_r2/CONTRACT.md`（控制权交接契约 v2）：
 
 | 接口 | 类型 |
 |---|---|
-| `/openarm/control/acquire` | `AcquireControl.srv`：申请或续约，不抢占在租的持有者 |
-| `/openarm/control/release` | `ReleaseControl.srv` |
-| `/openarm/control/owner` | `ControlOwner.msg`，transient local |
+| `/openarm/control/acquire` | `AcquireControl.srv`：空 token 只在空闲时授予新租约；非空 token 只能续同一有效租约 |
+| `/openarm/control/release` | `ReleaseControl.srv`：owner 与 token 匹配时释放并进入停车 |
+| `/openarm/control/owner` | `ControlOwner.msg`，transient local，含 `parking` |
 
 | 参与方 | 行为 |
 |---|---|
+| `bringup` | 启动回零持租；回零完成前只授予 `bringup` |
 | `care_motion` | 每次动作前申请，执行中每 0.3 s 续约 1 s 租约，结束释放 |
+| `moveit` | 技能服务每个技能前申请，执行中续约，结束释放 |
 | `vr` | `openarm_vr_ik` 接管双手前申请，被拒绝时保持空闲；活动中续约；进入空闲时释放 |
-| `moveit` | V1 未接入，是已知缺口 |
 
-V1 是协作式仲裁：Gateway 不拦截命令，依赖各命令方遵守。持有者进程崩溃时，租约过期后自动释放。Gateway 随 `openarm_mit_bringup` 的双臂入口和 MoveIt 入口一起启动，因为默认启动的 VR IK 依赖它。
+租约过期、显式释放或 Gateway 重启时，Gateway 进入停车：以实测位置保持两侧 JTC 与夹爪并取消所有 JTC 目标，停车期间拒绝任何申请（释放或过期后约 0.3 s，重启后 5 s）。护理动作与技能服务在申请被拒且 Gateway 正在停车、无持有者时，等待停车结束后再申请一次，因此连续的两个动作不会因交接间隙被拒。
+
+仲裁是协作式的：Gateway 不拦截命令，依赖各命令方遵守；RViz 中直接执行的 MoveIt 规划不经过租约。
 
 ## Profile
 
@@ -322,7 +385,9 @@ V1 是协作式仲裁：Gateway 不拦截命令，依赖各命令方遵守。持
 | `voice` | | 后端音色 |
 | `greeting` | | 启动时让模型说出的问候 |
 
-内置 [`nurse`](profiles/nurse/profile.md)（默认）和 [`demo`](profiles/demo/profile.md)。
+内置 [`nurse`](profiles/nurse/profile.md)（默认）、[`demo`](profiles/demo/profile.md) 和 [`basic`](profiles/basic/profile.md)。
+
+记住的事实在会话开始时以“## 记住的信息”一节追加在 Profile 正文之后，每条带编号，供 `forget` 使用。会话中新增的事实由工具结果告知模型，下次会话开始时进入说明。
 
 ## Web UI
 
@@ -332,6 +397,9 @@ V1 是协作式仲裁：Gateway 不拦截命令，依赖各命令方遵守。持
 - 机器人状态、控制权持有者。
 - 本会话的启动中、运行中任务可按 ID 取消。页面保留活动任务与最近 50 条终态记录。
 - Profile、可用工具、后端连接状态。
+- 护理人员呼叫：页面顶部醒目横幅（紧急呼叫闪烁），未送达时提示现场人员，点“已响应”确认。
+- 相机：模型每次看的画面以缩略图显示在对话中。
+- 记住的信息：当前所有事实及编号。
 - 事件流。
 - 文本输入：作为一轮用户输入；`scripted` 后端下用 `/wave`、`/salute side=left` 直接触发 Tool。
 
@@ -354,7 +422,7 @@ Conversation App 只能提出动作请求，不能绕过机器人侧检查。
 - FCL 检查只覆盖机器人自身几何，不代表可以在患者附近运行。
 - `hug` 只允许无人接触的演示。
 - `handover` 按固定时间松爪，接取检测实现前只在 `demo` Profile 开放。
-- MoveIt 未接入控制权仲裁；运行 MoveIt 任务时不要同时使用语音动作。
+- 经技能服务的 MoveIt 执行持 `moveit` 租约；在 RViz 中直接点击执行的规划不经过租约，演示时不要同时使用。
 - AI 后端断线时，正在执行的动作照常完成，不依赖 App 在线。
 
 ## 部署
@@ -375,8 +443,16 @@ N250 需要保证 1 kHz 控制链，不在其上运行 ASR、LLM、TTS 模型。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `NURSE_BACKEND` | `scripted` | `realtime` / `scripted` |
+| `NURSE_BACKEND` | `scripted` | `realtime` / `chat` / `pipeline` / `scripted`；`chat` 只能配合 `--text` |
 | `REALTIME_WS_URL` / `REALTIME_API_KEY` / `REALTIME_MODEL` | — | 远端使用密钥时须用 `wss://`。模型变量为空时沿用 URL 查询参数 |
+| `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` | — | `chat` 与 `pipeline` 的 LLM，例如 `https://api.deepseek.com/v1`、`http://<gpu>:8000/v1`。远端带密钥须 `https://` |
+| `CHAT_TEMPERATURE` | 服务默认 | 可选 |
+| `ASR_WS_URL` | — | `pipeline`：FunASR runtime WebSocket，如 `ws://<gpu>:10095` |
+| `TTS_BASE_URL` / `TTS_API_KEY` / `TTS_MODEL` / `TTS_VOICE` / `TTS_SAMPLE_RATE` | — / — / — / — / `24000` | `pipeline`：OpenAI 兼容 `/audio/speech`，返回 PCM16 |
+| `CAMERA_DEVICE` / `CAMERA_SIZE` | — / `1280x720` | 头部相机彩色 V4L2 节点（MJPG）。VR 相机 dataflow 运行时设备被占用，`camera` 返回 unavailable |
+| `MEMORY_PATH` | `~/.local/share/nurse_conversation/memory.json` | 长期记忆文件 |
+| `CAREGIVER_WEBHOOK_URL` / `CAREGIVER_WEBHOOK_TOKEN` | — | 呼叫通知 Webhook，见[呼叫护理人员](#呼叫护理人员) |
+| `ROBOT_NAME` | 主机名 | 随呼叫发送，标明是哪台机器人 |
 | `NURSE_PROFILE` | `nurse` | 启动 Profile |
 | `AUDIO_INPUT_DEVICE` / `AUDIO_OUTPUT_DEVICE` | 系统默认 | 声卡名或索引 |
 | `LOCAL_VAD_ENABLED` | `true` | 关闭后只用后端 VAD |
@@ -389,8 +465,10 @@ cd conversation_app
 uv venv --python /usr/bin/python3.12 --system-site-packages
 uv sync
 uv run nurse-conversation --text                       # 终端文本输入，无声卡
-uv run nurse-conversation --backend realtime           # 语音模式
-uv run nurse-conversation --profile demo --text
+uv run nurse-conversation --backend chat --text        # 纯文本接普通 LLM
+uv run nurse-conversation --backend realtime           # Realtime 语音
+uv run nurse-conversation --backend pipeline           # ASR + LLM + TTS 语音
+uv run nurse-conversation --profile basic --backend scripted --text
 ```
 
 启动时 `/openarm/execute_care_motion` 不可用则直接失败，所以先启动机器人侧。
@@ -412,8 +490,8 @@ PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-convers
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 # 2. Motion Manager
 ros2 launch openarm_care_motions care_motion_server.launch.py
-# 3. Conversation App，scripted 后端
-cd conversation_app && uv run nurse-conversation --backend scripted --text
+# 3. Conversation App，scripted 后端，无相机与通知服务
+cd conversation_app && uv run nurse-conversation --profile basic --backend scripted --text
 ```
 
 在终端或 Web UI 输入 `/wave`、`/salute side=left`、`/cancel_motion`、`/get_robot_state`，验证：
@@ -431,7 +509,7 @@ conversation_app/
 ├── pyproject.toml
 ├── .env.example
 ├── docs/architecture.png
-├── profiles/{nurse,demo}/profile.md
+├── profiles/{nurse,demo,basic}/profile.md
 ├── src/nurse_conversation/
 │   ├── main.py                  # 装配：唯一同时导入核心与适配器
 │   ├── config.py
@@ -441,10 +519,15 @@ conversation_app/
 │   ├── profile.py               # 核心
 │   ├── task_manager.py          # 核心
 │   ├── conversation_handler.py  # 核心
+│   ├── assistance.py            # 核心：护理人员呼叫与确认
+│   ├── captures.py              # 核心：最近 10 张相机画面
 │   ├── tools/                   # 核心：core.py registry.py + 每个 Tool 一个文件
-│   ├── backends/                # 适配器：realtime.py pipeline.py scripted.py
+│   ├── backends/                # 适配器：realtime.py chat.py pipeline.py scripted.py
 │   ├── audio/                   # 适配器：stream.py vad.py
 │   ├── robot/                   # 适配器：ros.py motion_client.py state_client.py
+│   ├── camera/                  # 适配器：v4l2.py
+│   ├── memory/                  # 适配器：json_store.py
+│   ├── caregiver/               # 适配器：webhook.py
 │   └── ui/
 │       ├── PROTOCOL.md          # 前后端约定
 │       ├── server.py            # 适配器
@@ -464,6 +547,8 @@ src/openarm_care_motions/openarm_care_motions/
     action_server.py   # care_motion_server
     player.py          # 改为 executor 的 CLI 前端
 src/openarm_command_gateway/   # 控制权仲裁
+src/openarm_skills/            # MoveIt 技能服务 /openarm/execute_skill
+src/openarm_control_msgs/action/ExecuteSkill.action
 src/openarm_vr_ik/             # 接入控制权申请
 ```
 
@@ -483,9 +568,9 @@ src/openarm_vr_ik/             # 接入控制权申请
 |---|---|---|
 | 1. Motion Server | Action Server、执行器、Gateway、VR 接入控制权 | 假硬件上执行、取消、忙碌拒绝、控制权互斥通过 |
 | 2. Text Agent | 核心、`scripted` / `realtime` 后端、Web UI 后端 | `--text` 与 Web UI 下动作请求、查询、取消闭环 |
-| 3. Realtime Voice Agent | 声卡、VAD、打断 | 实时语音、打断、动作期间持续对话 |
+| 3. Voice Agent | 声卡、VAD、打断；`chat` 与 `pipeline` 后端 | 实时语音、打断、动作期间持续对话；普通 LLM 文本对话与本地语音链路 |
 | 4. Multimodal Agent | 相机、记忆、人工协助 | `camera`、`call_caregiver`、长期记忆 |
-| 5. Manipulation Agent | MoveIt、OpenPI 等技能后端 | 通用物体操作作为新的 Motion 类型接入，MoveIt 接入控制权 |
+| 5. Manipulation Agent | MoveIt 技能服务、`move_arm` / `gripper` 工具 | 技能持 `moveit` 租约执行，取消与互斥在假硬件上通过；OpenPI 等学习策略可实现同一 `ExecuteSkill` 契约后接入 |
 
 ## 参考
 

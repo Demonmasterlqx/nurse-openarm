@@ -6,11 +6,14 @@ import stat
 import sys
 from contextlib import AsyncExitStack
 
+from .assistance import AssistanceDesk
+from .captures import CaptureLog
+from .memory.json_store import JsonMemory, facts_section
 from .config import Config, load_config
 from .conversation_handler import ConversationHandler
 from .event_bus import EventBus
 from .events import ResponseError, RobotStateChanged, ToolCallFinished, TranscriptDelta
-from .ports import ConversationBackend, SessionConfig
+from .ports import CARE_MOTIONS, SKILLS, ConversationBackend, SessionConfig
 from .profile import load_profile
 from .task_manager import TaskManager
 from .tools.core import ToolContext
@@ -24,13 +27,44 @@ def make_backend(config: Config) -> ConversationBackend:
         return RealtimeBackend(
             config.realtime_ws_url, config.realtime_api_key, config.realtime_model
         )
+    if config.backend in {"chat", "pipeline"}:
+        from .backends.chat import ChatBackend, ChatSession
+
+        chat_args = (
+            config.chat_base_url,
+            config.chat_api_key,
+            config.chat_model,
+            config.chat_temperature,
+        )
+        if config.backend == "chat":
+            return ChatBackend(*chat_args)
+        from .backends.pipeline import FunAsrStream, PipelineBackend, SpeechSynth
+
+        return PipelineBackend(
+            FunAsrStream(config.asr_ws_url),
+            ChatSession(*chat_args),
+            SpeechSynth(
+                config.tts_base_url, config.tts_api_key, config.tts_model, config.tts_sample_rate
+            ),
+            config.tts_voice,
+        )
     from .backends.scripted import ScriptedBackend
 
     return ScriptedBackend()
 
 
 async def run(config: Config) -> None:
-    from .robot.motion_client import MotionClient
+    profile = load_profile(config.profiles_dir, config.profile)
+    for tool, value, key in (
+        ("camera", config.camera_device, "CAMERA_DEVICE"),
+        ("call_caregiver", config.caregiver_webhook_url, "CAREGIVER_WEBHOOK_URL"),
+    ):
+        if tool in profile.tools and not value:
+            raise ValueError(f"profile {profile.name}: {tool} requires {key}")
+    memory = JsonMemory(config.memory_path)
+    from .camera.v4l2 import V4l2Camera
+    from .caregiver.webhook import WebhookCaregiver
+    from .robot.motion_client import CARE_ACTION, SKILL_ACTION, MotionClient
     from .robot.ros import RosBridge
     from .robot.state_client import StateClient
     from .ui.server import UiServer
@@ -38,11 +72,18 @@ async def run(config: Config) -> None:
     async with AsyncExitStack() as resources:
         ros = RosBridge(asyncio.get_running_loop())
         resources.callback(ros.shutdown)
-        motion, state = MotionClient(ros), StateClient(ros)
-        profile = load_profile(config.profiles_dir, config.profile)
+        motion_ports = dict.fromkeys(CARE_MOTIONS, MotionClient(ros, *CARE_ACTION))
+        enable_skills = bool({"move_arm", "gripper"}.intersection(profile.tools))
+        if enable_skills:
+            motion_ports.update(dict.fromkeys(SKILLS, MotionClient(ros, *SKILL_ACTION)))
+        state = StateClient(ros, enable_skills)
         registry = ToolRegistry(profile.tools)
         session = SessionConfig(
-            profile.instructions, registry.schemas(), profile.voice, profile.greeting
+            "\n\n".join(filter(None, (profile.instructions, facts_section(memory.facts())))),
+            registry.schemas(),
+            profile.voice,
+            profile.greeting,
+            audio=not config.text_mode,
         )
         bus = EventBus()
         state.on_change(
@@ -50,8 +91,21 @@ async def run(config: Config) -> None:
         )
         backend = make_backend(config)
         resources.push_async_callback(backend.close)
-        tasks = TaskManager(motion, bus, profile.speed_scale, backend.inject)
-        ctx = ToolContext(tasks, state)
+        tasks = TaskManager(motion_ports, bus, profile.speed_scale, backend.inject)
+        captures = CaptureLog()
+        camera = (
+            V4l2Camera(config.camera_device, *config.camera_size) if config.camera_device else None
+        )
+        assistance = None
+        if config.caregiver_webhook_url:
+            caregiver = WebhookCaregiver(
+                config.caregiver_webhook_url, config.caregiver_webhook_token, config.robot_name
+            )
+            resources.push_async_callback(caregiver.close)
+            assistance = AssistanceDesk(caregiver, bus, backend.inject)
+        ctx = ToolContext(
+            tasks, state, bus, camera, captures, backend.attach_image, memory, assistance
+        )
         resources.push_async_callback(tasks.close)
         audio = None
         if not config.text_mode:
@@ -79,6 +133,9 @@ async def run(config: Config) -> None:
                     config.backend,
                     config.text_mode,
                     config.ui_origins,
+                    memory,
+                    captures,
+                    assistance,
                 )
                 workers.append(group.create_task(ui.run()))
             if config.text_mode:

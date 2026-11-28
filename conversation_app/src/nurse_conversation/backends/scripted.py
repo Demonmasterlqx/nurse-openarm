@@ -26,6 +26,7 @@ class ScriptedBackend:
     def __init__(self) -> None:
         self.queue = asyncio.Queue()
         self.calls = {}
+        self.images = []
 
     def reply(self, text):
         self.queue.put_nowait(Transcript("assistant", uuid4().hex, text, True))
@@ -62,7 +63,18 @@ class ScriptedBackend:
 
     async def send_tool_result(self, call_id: str, result: dict) -> None:
         name = self.calls.pop(call_id)
+        if not self.calls:
+            for image in self.images:
+                self.queue.put_nowait(image)
+            self.images.clear()
         self.reply(f"{name} -> {json.dumps(result, ensure_ascii=False)}")
+
+    async def attach_image(self, jpeg: bytes, note: str) -> None:
+        event = Transcript("assistant", uuid4().hex, f"[看到图片] {note}，{len(jpeg)} 字节", True)
+        if self.calls:
+            self.images.append(event)
+        else:
+            self.queue.put_nowait(event)
 
     async def inject(self, text: str, respond: bool) -> None:
         if respond:

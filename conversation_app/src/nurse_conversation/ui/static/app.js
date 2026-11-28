@@ -9,14 +9,21 @@ const STATUS_TEXT = {
   starting: "启动中", running: "执行中", succeeded: "完成",
   unconfirmed: "执行及停稳未确认", failed: "失败", canceled: "已取消", rejected: "被拒绝",
 };
-const PHASE_TEXT = { entering: "进入休息位", executing: "执行", stopping: "停止中" };
+const PHASE_TEXT = { entering: "进入休息位", planning: "规划中", executing: "执行", stopping: "停止中" };
+const SIDE_TEXT = { left: "左", right: "右", both: "双侧" };
+const MOTION_TEXT = {
+  pose_home: "回到休息姿态", pose_hands_up: "举手",
+  gripper_open: "张开夹爪", gripper_close: "闭合夹爪",
+};
 const ROBOT_TEXT = { idle: "空闲", executing: "执行中", stopping: "停止中", offline: "离线" };
 const BAD_EVENTS = new Set(["MotionFailed", "MotionRejected", "SafetyTriggered"]);
-const WARN_EVENTS = new Set(["MotionCanceled"]);
+const WARN_EVENTS = new Set(["MotionCanceled", "CaregiverCalled"]);
 
 const state = {
   tasks: new Map(),       // task_id -> task, insertion order = oldest first
   items: new Map(),       // transcript item_id -> {el, text}
+  memory: new Map(),      // fact_id -> fact, oldest first
+  calls: new Map(),       // call_id -> open caregiver call
   robot: null,
   backend: null,
   speech: { user: false, assistant: false },
@@ -55,6 +62,10 @@ function handle(msg) {
     $("cancel-result").textContent = result.message || ({idle: "此任务已不在本会话执行", ...STATUS_TEXT}[result.status]);
     return;
   }
+  if (msg.type === "caregiver_ack_result") {
+    if (msg.result.status === "unknown") closeCall(msg.call_id);
+    return;
+  }
   if (msg.type === "error") return logLine({ kind: "UiError", t: Date.now() / 1000, message: msg.message }, "bad");
 }
 
@@ -80,6 +91,13 @@ function applySnapshot(s) {
   $("transcript").replaceChildren();
   for (const item of s.transcript) upsertTranscript(item.role, item.item_id, item.text, true, item.t);
   $("events").replaceChildren();
+
+  state.memory.clear();
+  for (const f of s.memory) state.memory.set(f.fact_id, f);
+  renderMemory();
+  state.calls.clear();
+  for (const c of s.caregiver_calls) state.calls.set(c.call_id, c);
+  renderCalls();
 }
 
 // ---------------------------------------------------------------- events
@@ -136,6 +154,24 @@ function applyEvent(e) {
     case "RobotStateChanged":
       setRobot({ ...(state.robot || {}), state: e.state, motion: e.motion, control_owner: e.control_owner });
       break;
+    case "CameraCaptured":
+      addCapture(e.capture_id, e.note, e.t);
+      break;
+    case "MemoryChanged":
+      if (e.action === "added") state.memory.set(e.fact_id, { fact_id: e.fact_id, text: e.text, created_at: e.t });
+      else state.memory.delete(e.fact_id);
+      renderMemory();
+      break;
+    case "CaregiverCalled":
+      state.calls.set(e.call_id, { call_id: e.call_id, reason: e.reason, urgency: e.urgency,
+                                   created_at: e.t, delivered: e.delivered, message: e.message });
+      renderCalls();
+      addNote("system", `呼叫护理人员（${e.urgency === "urgent" ? "紧急" : "普通"}）：${e.reason}${e.delivered ? "" : " · 通知未送达"}`, e.t);
+      break;
+    case "CaregiverAcknowledged":
+      closeCall(e.call_id);
+      addNote("system", "护理人员已确认呼叫", e.t);
+      break;
   }
   const streaming = (e.kind === "MotionProgress") || (e.kind === "TranscriptDelta" && !e.final);
   if (!streaming || $("show-progress").checked) {
@@ -165,6 +201,47 @@ function upsertTranscript(role, itemId, text, final, t) {
 function addNote(kind, text, t) {
   const li = el("li", { class: `msg ${kind}` }, el("span", { class: "meta" }, clock(t)), text);
   appendScrolled($("transcript"), li);
+}
+
+function addCapture(id, note, t) {
+  const img = el("img", { src: `/camera/${encodeURIComponent(id)}.jpg`, alt: note });
+  img.addEventListener("error", () => img.replaceWith(el("span", { class: "gone" }, "图像已不在缓存中")));
+  const li = el("li", { class: "msg camera" },
+    el("span", { class: "meta" }, `相机 · ${clock(t)}`), note, img);
+  appendScrolled($("transcript"), li);
+}
+
+// ---------------------------------------------------------------- memory
+
+function renderMemory() {
+  const rows = [...state.memory.values()].map((f) =>
+    el("li", {}, el("code", {}, f.fact_id), el("span", {}, f.text)));
+  $("memory").replaceChildren(...(rows.length ? rows : [el("li", {}, el("span", { class: "empty" }, "暂无"))]));
+}
+
+// ---------------------------------------------------------------- caregiver calls
+
+function renderCalls() {
+  const box = $("calls");
+  const rows = [...state.calls.values()].map((c) => {
+    const button = el("button", { type: "button" }, "已响应");
+    button.addEventListener("click", () => {
+      if (send({ type: "caregiver_ack", call_id: c.call_id })) button.disabled = true;
+    });
+    const status = c.delivered ? `已通知 · ${clock(c.created_at)}`
+                               : `通知未送达${c.message ? "：" + c.message : ""} · 请现场人员处理`;
+    return el("div", { class: `call ${c.urgency}${c.delivered ? "" : " undelivered"}`, role: "alert" },
+      el("span", { class: "what" }, `${c.urgency === "urgent" ? "紧急呼叫" : "呼叫"}护理人员：${c.reason}`),
+      el("span", { class: "state" }, status),
+      button);
+  });
+  box.replaceChildren(...rows);
+  box.hidden = rows.length === 0;
+}
+
+function closeCall(id) {
+  state.calls.delete(id);
+  renderCalls();
 }
 
 function markLastAssistantInterrupted() {
@@ -231,7 +308,8 @@ function renderTasks() {
 }
 
 function motionLabel(t) {
-  return t.side ? `${t.motion} (${t.side === "left" ? "左" : "右"})` : t.motion;
+  const name = MOTION_TEXT[t.motion] || t.motion;
+  return t.side ? `${name} (${SIDE_TEXT[t.side] || t.side})` : name;
 }
 
 // ---------------------------------------------------------------- status

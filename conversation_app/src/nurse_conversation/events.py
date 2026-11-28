@@ -145,5 +145,37 @@ class RobotStateChanged(Event):
     control_owner: str
 
 
+# --- perception, memory, people ---------------------------------------------
+
+
+@dataclass(frozen=True)
+class CameraCaptured(Event):
+    """The JPEG is served at /camera/<capture_id>.jpg while it is in CaptureLog."""
+
+    capture_id: str
+    note: str
+
+
+@dataclass(frozen=True)
+class MemoryChanged(Event):
+    action: str  # "added" | "removed"
+    fact_id: str
+    text: str
+
+
+@dataclass(frozen=True)
+class CaregiverCalled(Event):
+    call_id: str
+    reason: str
+    urgency: str  # "normal" | "urgent"
+    delivered: bool  # the notification service confirmed delivery
+    message: str  # delivery error when not delivered
+
+
+@dataclass(frozen=True)
+class CaregiverAcknowledged(Event):
+    call_id: str
+
+
 def to_json(event: Event) -> dict:
     return {"kind": type(event).__name__, **asdict(event)}
