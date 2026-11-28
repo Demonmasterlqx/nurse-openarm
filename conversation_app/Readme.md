@@ -2,7 +2,7 @@
 
 面向 nurse-openarm 双臂机器人的具身语音 Agent。用户用语音和机器人对话，LLM 通过 Function Calling 请求护理动作，动作交给机器人侧的 Motion Manager 执行。
 
-> 状态：阶段 1–3 已实现并在假硬件上验证；阶段 4 及 `chat` / `pipeline` 后端的接口已写定，标 `NotImplementedError` 的函数按其 docstring 实现。
+> 状态：阶段 1–5 已实现，并在假硬件上验证；`chat` 后端已与真实模型（DeepSeek）完成动作闭环对话。真机验证按 [真机验证清单](docs/REAL_ROBOT_CHECKLIST.md) 在现场进行。
 
 ## 目录
 
@@ -500,6 +500,8 @@ cd conversation_app && uv run nurse-conversation --profile basic --backend scrip
 - 执行中再发 `/wave` 得到 `rejected: busy`。
 - 执行中 `/cancel_motion` 在停稳后返回 `canceled`，关节速度归零且无跳变。
 - 发布 VR 目标使 `openarm_vr_ik` 接管时，护理动作得到 `rejected: not_owner`；反之亦然。
+
+真机上的逐项检查见 [真机验证清单](docs/REAL_ROBOT_CHECKLIST.md)。
 
 ## 目录结构
 
