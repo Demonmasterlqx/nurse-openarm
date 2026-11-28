@@ -481,6 +481,12 @@ PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-convers
 
 单独选择 `sysdefault` 设备时 PortAudio 会崩溃，不要使用。
 
+### 本机语音服务（pipeline）
+
+`pipeline` 后端使用本机的 [`voice_server`](../voice_server/README.md)：FunASR 2pass（`ws://127.0.0.1:10095`）与 Kokoro（`http://127.0.0.1:8880/v1`，模型 `kokoro`，音色 `zf_xiaobei`，24 kHz），均以 systemd 用户服务 `openarm-stt` / `openarm-tts` 运行在 CPU 上。语音模式下 `pipeline` 要求 `LOCAL_VAD_ENABLED=true`：一轮在本地 VAD 判定停嘴、且最后一个整句之后没有新的识别文本时结束，因此 FunASR 把一句话切成几段也只算一轮。TTS 一次只有一个请求在途，回复首段在第一个逗号处切分以尽早出声。
+
+N250 上的实测（假硬件，DeepSeek）：说完 → 识别终稿 0.1–0.8 s；说完 → 机器人首个音频约 7.5 s，主要是 CPU 合成（每个分句 2–4.5 s）。合成短句识别对相近字较敏感，例如“停下”可能识别成“听一下”；现场使用前确认常用口令的识别结果。
+
 ## 仿真测试
 
 三个终端都先 `source setup.bash`：

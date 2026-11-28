@@ -101,6 +101,8 @@ def load_config(argv: list[str] | None = None) -> Config:
         ui_port=args.ui_port,
         ui_origins=tuple(o.strip() for o in env("UI_ALLOWED_ORIGINS", "").split(",") if o.strip()),
     )
+    if config.backend == "pipeline" and not config.text_mode and not config.local_vad:
+        raise ValueError("pipeline audio requires LOCAL_VAD_ENABLED=true")
     for origin in config.ui_origins:
         parts = urlsplit(origin)
         if (

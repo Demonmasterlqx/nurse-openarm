@@ -116,6 +116,15 @@ class ConversationBackend(Protocol):
         travels with the image as text, e.g. what the user asked to look at.
         """
 
+    async def user_speech(self, active: bool) -> None:
+        """Local VAD edge from the microphone (True: the user started talking).
+
+        The handler forwards every UserSpeechStarted / UserSpeechEnded. Backends
+        with their own turn detection (Realtime server VAD, chat text turns)
+        ignore it. PipelineBackend uses it to decide when a user turn is over,
+        because FunASR may split one sentence into several offline results.
+        """
+
     async def interrupt(self) -> None:
         """Cancel the response in progress and truncate unplayed assistant audio."""
 

@@ -80,6 +80,9 @@ class ScriptedBackend:
         if respond:
             self.reply(f"[系统] {text}")
 
+    async def user_speech(self, active: bool) -> None:
+        pass
+
     async def interrupt(self) -> None:
         pass
 

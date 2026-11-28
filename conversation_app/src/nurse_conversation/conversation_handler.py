@@ -84,8 +84,12 @@ class ConversationHandler:
 
     async def _local_speech(self, queue):
         while True:
-            if isinstance(await queue.get(), events.UserSpeechStarted):
+            event = await queue.get()
+            if isinstance(event, events.UserSpeechStarted):
+                await self.backend.user_speech(True)
                 await self._interrupt()
+            elif isinstance(event, events.UserSpeechEnded):
+                await self.backend.user_speech(False)
 
     async def _interrupt(self):
         if self.speaking:

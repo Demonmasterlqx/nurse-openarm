@@ -196,6 +196,9 @@ class RealtimeBackend:
     async def inject(self, text: str, respond: bool) -> None:
         await self._message("system", text, respond)
 
+    async def user_speech(self, active: bool) -> None:
+        pass
+
     async def interrupt(self) -> None:
         if self.audio_item is None:
             return

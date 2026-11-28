@@ -65,6 +65,7 @@ class FakeBackend:
         self.queue = asyncio.Queue()
         self.inject = AsyncMock()
         self.interrupt = AsyncMock()
+        self.user_speech = AsyncMock()
         self.send_tool_result = AsyncMock()
         self.send_text = AsyncMock()
         self.connect = AsyncMock()
@@ -232,6 +233,7 @@ async def test_handler_interrupt_during_slow_tool(local):
         pass
     if local:
         bus.publish(events.UserSpeechStarted())
+        bus.publish(events.UserSpeechEnded())
     else:
         await backend.queue.put(ports.SpeechStarted())
     while not isinstance(e := await queue.get(), events.AssistantSpeechEnded):
@@ -252,6 +254,8 @@ async def test_handler_interrupt_during_slow_tool(local):
     await backend.queue.put(None)
     await runner
     assert backend.inject.await_args_list[0].args == ("hello", True)
+    forwarded = [call.args for call in backend.user_speech.await_args_list]
+    assert forwarded == ([(True,), (False,)] if local else [])
 
 
 async def test_ui(unused_tcp_port):

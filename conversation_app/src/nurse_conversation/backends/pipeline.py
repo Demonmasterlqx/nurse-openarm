@@ -5,7 +5,7 @@
                        2pass-online partial -> SpeechStarted (barge-in)       resampled to 24 kHz
 
 ASR: FunASR runtime WebSocket server (funasr_wss_server / funasr-runtime-sdk),
-2pass mode. It does its own endpointing, so this backend needs no VAD.
+2pass mode. FunASR identifies segments within a turn delimited by local VAD.
 LLM: the same OpenAI-compatible chat completions as ChatBackend (ChatSession).
 TTS: OpenAI-compatible POST {tts_url}/audio/speech returning raw PCM16 mono
 (response_format="pcm") at TTS_SAMPLE_RATE (CosyVoice and most local TTS
@@ -15,21 +15,20 @@ Implements ports.ConversationBackend.
 
 - send_audio: resample 24 kHz -> 16 kHz (numpy, as audio/vad.py does) and
   forward to ASR. clear_input: send {"is_speaking": false} to end the ASR
-  segment and drop its pending text.
-- First "2pass-online" text of a segment -> SpeechStarted and a partial user
-  Transcript. Both share the item_id of every user transcript in that segment.
-  Non-empty "2pass-offline" text -> final user Transcript, ChatSession.add_user,
-  reply wanted.
-- Reply: stream the completion; emit assistant Transcript deltas as text
-  arrives; cut the text into sentences at 。！？!?；; or newline (or 60
-  characters without punctuation) and send each sentence to TTS in order.
-  TTS requests for the next sentence may start while the previous one is
-  still streaming, but AudioOut is emitted strictly in sentence order.
-  ResponseDone after the last PCM chunk of the reply.
+  segment and discard the whole pending turn.
+- The first online text in a turn signals SpeechStarted immediately. Partial
+  transcripts and the final transcript share that turn's item_id. Offline
+  segments accumulate while local VAD detects speech. Once the speaker stops
+  and all online text has an offline result, join the segments and request one reply.
+- Reply: emit assistant Transcript deltas as they arrive. Split speech at
+  。！？!?；; or newline, with a limit of 60 characters. The first segment
+  can also end at ， or , after at least four characters. Stream PCM from
+  each TTS request to AudioOut before requesting the next segment. Emit
+  ResponseDone after the last PCM chunk.
 - Tool calls, rounds, attach_image, inject: exactly as ChatBackend.
 - session.audio is False (--text): skip TTS; text replies only.
-- interrupt(): cancel the completion stream and every pending TTS request of
-  the current reply; no partial assistant text enters history.
+- interrupt(): cancel the completion and active TTS stream and discard the
+  queued segments. Partial assistant text stays out of history.
 - Session voice -> TTS "voice"; empty voice uses TTS_VOICE from config.
 - Service errors: BackendError(fatal=False) + ResponseDone; ASR socket
   closing ends events() with BackendError(fatal=True).
@@ -39,7 +38,6 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 import json
-import re
 from uuid import uuid4
 
 import httpx
@@ -58,6 +56,9 @@ from ..ports import (
     Transcript,
 )
 from .chat import ChatSession, ChatTurns
+
+# Allow up to 20 s for local Kokoro to synthesize a sentence under full load.
+TTS_TIMEOUT = httpx.Timeout(connect=5, read=20, write=5, pool=5)
 
 
 class FunAsrStream:
@@ -131,7 +132,8 @@ class SpeechSynth:
         self.url = url.rstrip("/") + "/audio/speech"
         self.model, self.rate = model, sample_rate
         self.client = httpx.AsyncClient(
-            headers={"Authorization": f"Bearer {api_key}"} if api_key else {}
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            timeout=TTS_TIMEOUT,
         )
 
     async def speak(self, text: str, voice: str) -> AsyncIterator[bytes]:
@@ -181,7 +183,14 @@ class SpeechSynth:
         await self.client.aclose()
 
 
-SENTENCE = re.compile(r".{0,59}?[。！？!?；;\n]|.{60}", re.DOTALL)
+def _segment_end(text: str, first: bool) -> int:
+    """Return the length ready for TTS, or zero while waiting for more text."""
+    for i, char in enumerate(text[:60]):
+        if char in "。！？!?；;\n":
+            return i + 1
+        if first and char in "，," and len(text[:i].strip()) >= 4:
+            return i + 1
+    return 60 if len(text) >= 60 else 0
 
 
 class PipelineBackend(ChatTurns):
@@ -189,7 +198,28 @@ class PipelineBackend(ChatTurns):
         super().__init__(chat)
         self.asr, self.tts, self.voice = asr, tts, voice
         self.listener = None
-        self.utterance = None
+        self.speaking = False
+        self.segments: list[str] = []
+        self._reset_turn()
+
+    def _reset_turn(self):
+        self.utterance = uuid4().hex
+        self.segments.clear()
+        self.online_text = None  # No online text yet in this turn.
+
+    async def _finish_turn_if_ready(self):
+        if self.speaking or self.online_text:
+            return
+        if self.segments:
+            text = "".join(self.segments)
+            self.queue.put_nowait(Transcript("user", self.utterance, text, True))
+            await self.send_text(text)
+        self._reset_turn()
+
+    async def user_speech(self, active: bool) -> None:
+        self.speaking = active
+        if not active:
+            await self._finish_turn_if_ready()
 
     async def connect(self, session: SessionConfig) -> None:
         self.audio = session.audio
@@ -207,21 +237,31 @@ class PipelineBackend(ChatTurns):
                     continue
                 mode, text = result
                 if mode == "2pass-online" and text.strip():
-                    if self.utterance is None:
-                        self.utterance = uuid4().hex
+                    if self.online_text is None:
                         self.queue.put_nowait(SpeechStarted(self.utterance))
+                        self.online_text = ""
+                    self.online_text += text
                     self.queue.put_nowait(Transcript("user", self.utterance, text, False))
                 elif mode == "2pass-offline":
-                    if text := text.strip():
-                        self.queue.put_nowait(
-                            Transcript("user", self.utterance or uuid4().hex, text, True)
-                        )
-                        await self.send_text(text)
-                    self.utterance = None
+                    text = text.strip()
+                    if not text and not self.online_text:
+                        continue
+                    if text:
+                        self.segments.append(text)
+                        # The UI appends partials. Only show the previously unseen suffix;
+                        # the turn final will replace any inaccurate online transcription.
+                        shown = self.online_text or ""
+                        if text.startswith(shown) and (suffix := text[len(shown) :]):
+                            self.queue.put_nowait(Transcript("user", self.utterance, suffix, False))
+                    if self.online_text is not None:
+                        self.online_text = ""
+                    await self._finish_turn_if_ready()
         except (ConnectionClosed, OSError) as exc:
             detail = str(exc)
         else:
             detail = "FunASR socket closed"
+        finally:
+            self._reset_turn()
         self.queue.put_nowait(BackendError(detail, fatal=True))
         self.queue.put_nowait(None)
 
@@ -229,35 +269,25 @@ class PipelineBackend(ChatTurns):
         await self.asr.send(samples_16khz(pcm).round().astype("<i2").tobytes())
 
     async def clear_input(self) -> None:
-        self.utterance = None
+        self._reset_turn()
         await self.asr.end_segment()
 
     async def _reply(self):
         if not self.audio:
             await super()._reply()
             return
-        sentences = asyncio.Queue()
+        sentences: asyncio.Queue[str | None] = asyncio.Queue()
 
-        async def synthesize(sentence, chunks):
-            async with aclosing(self.tts.speak(sentence, self.voice)) as speech:
-                async for pcm in speech:
-                    await chunks.put(pcm)
-            await chunks.put(None)
-
-        def submit(sentence):
-            if sentence.strip():
-                chunks = asyncio.Queue(maxsize=4)
-                sentences.put_nowait(chunks)
-                group.create_task(synthesize(sentence, chunks))
-
-        async def play_in_order():
-            while (chunks := await sentences.get()) is not None:
-                while (pcm := await chunks.get()) is not None:
-                    self.queue.put_nowait(AudioOut(pcm))
+        async def synthesize():
+            while (sentence := await sentences.get()) is not None:
+                async with aclosing(self.tts.speak(sentence, self.voice)) as speech:
+                    async for pcm in speech:
+                        self.queue.put_nowait(AudioOut(pcm))
 
         try:
             async with asyncio.TaskGroup() as group, aclosing(self.chat.complete()) as reply:
-                group.create_task(play_in_order())
+                group.create_task(synthesize())
+                first = True
                 text = ""
                 async for event in reply:
                     if isinstance(event, ResponseDone):
@@ -265,12 +295,15 @@ class PipelineBackend(ChatTurns):
                     self.queue.put_nowait(event)
                     if isinstance(event, Transcript) and not event.final:
                         text += event.text
-                        while match := SENTENCE.match(text):
-                            submit(match[0])
-                            text = text[match.end() :]
+                        while end := _segment_end(text, first):
+                            sentence, text = text[:end], text[end:]
+                            if sentence.strip():
+                                sentences.put_nowait(sentence)
+                                first = False
                     elif isinstance(event, BackendError):
                         text = ""
-                submit(text)
+                if text.strip():
+                    sentences.put_nowait(text)
                 sentences.put_nowait(None)
         except* (httpx.HTTPError, ValueError) as errors:
             self.queue.put_nowait(BackendError(str(errors.exceptions[0]) or "TTS request failed"))

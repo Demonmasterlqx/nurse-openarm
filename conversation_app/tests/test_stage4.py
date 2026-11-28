@@ -169,6 +169,18 @@ def test_pipeline_required_settings(monkeypatch, tmp_path, missing):
         load_config(["--backend", "pipeline"])
 
 
+def test_pipeline_audio_requires_local_vad(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for key, val in BASE.items():
+        monkeypatch.setenv(key, val)
+    monkeypatch.setenv("LOCAL_VAD_ENABLED", "false")
+    with pytest.raises(ValueError, match="LOCAL_VAD_ENABLED=true"):
+        load_config(["--backend", "pipeline"])
+    assert not load_config(["--backend", "pipeline", "--text"]).local_vad
+    monkeypatch.setenv("LOCAL_VAD_ENABLED", "true")
+    assert load_config(["--backend", "pipeline"]).local_vad
+
+
 @pytest.mark.parametrize(
     "url,key",
     [

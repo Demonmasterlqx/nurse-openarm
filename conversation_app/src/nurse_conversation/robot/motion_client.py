@@ -26,7 +26,10 @@ from .ros import RosBridge
 CARE_ACTION = (ExecuteCareMotion, "/openarm/execute_care_motion", "motion_name", MOTION_ERRORS)
 SKILL_ACTION = (ExecuteSkill, "/openarm/execute_skill", "skill_name", SKILL_ERRORS)
 REQUEST_TIMEOUT = 5.0
-FEEDBACK_TIMEOUT = 5.0
+# The N250 may need this long for planning and collision checks under full load.
+FIRST_FEEDBACK_TIMEOUT = 20.0
+# During execution the action server publishes feedback at 10 Hz.
+FEEDBACK_GAP_TIMEOUT = 5.0
 SERVER_POLL = 0.25
 
 
@@ -70,11 +73,11 @@ class MotionClient:
     async def submit(self, goal: MotionGoal, on_feedback: Callable[[MotionFeedback], None]):
         loop = asyncio.get_running_loop()
         first = loop.create_future()
-        last_feedback = loop.time()
+        feedback_deadline = None
 
         def feedback(msg):
-            nonlocal last_feedback
-            last_feedback = loop.time()
+            nonlocal feedback_deadline
+            feedback_deadline = loop.time() + FEEDBACK_GAP_TIMEOUT
             if not first.done():
                 first.set_result(None)
             on_feedback(MotionFeedback(msg.phase, msg.progress, msg.elapsed_time))
@@ -94,8 +97,10 @@ class MotionClient:
         )
         if not handle.accepted:
             raise MotionRefused("动作服务拒绝目标")
-        last_feedback = loop.time()
-        return RosMotionHandle(self, handle, first, lambda: last_feedback + FEEDBACK_TIMEOUT)
+        # Feedback can reach the loop before the goal acknowledgement.
+        if feedback_deadline is None:
+            feedback_deadline = loop.time() + FIRST_FEEDBACK_TIMEOUT
+        return RosMotionHandle(self, handle, first, lambda: feedback_deadline)
 
 
 class RosMotionHandle:
@@ -118,7 +123,7 @@ class RosMotionHandle:
 
     async def started(self):
         try:
-            await self.client.reply(self.first)
+            await self.client.wait(self.first, self.deadline)
         except MotionUnconfirmed:
             self.outcome.cancel()
             raise

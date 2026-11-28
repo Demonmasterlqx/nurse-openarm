@@ -57,6 +57,9 @@ import httpx
 
 from ..ports import BackendError, BackendEvent, ResponseDone, SessionConfig, ToolCall, Transcript
 
+# The model may queue a request before streaming its first token.
+CHAT_TIMEOUT = httpx.Timeout(connect=5, read=30, write=10, pool=5)
+
 
 def _optional_string(obj: dict, field: str) -> str | None:
     value = obj.get(field)
@@ -110,7 +113,8 @@ class ChatSession:
     def __init__(self, base_url: str, api_key: str, model: str, temperature: float | None) -> None:
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.client = httpx.AsyncClient(
-            headers={"Authorization": f"Bearer {api_key}"} if api_key else {}
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            timeout=CHAT_TIMEOUT,
         )
         self.options = {"model": model, "stream": True}
         if temperature is not None:
@@ -291,6 +295,9 @@ class ChatTurns:
 class ChatBackend(ChatTurns):
     def __init__(self, base_url: str, api_key: str, model: str, temperature: float | None) -> None:
         super().__init__(ChatSession(base_url, api_key, model, temperature))
+
+    async def user_speech(self, active: bool) -> None:
+        pass
 
     async def send_audio(self, pcm: bytes) -> None:
         raise NotImplementedError("chat backend is text only")

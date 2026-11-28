@@ -10,10 +10,10 @@ from nurse_conversation.backends.chat import ChatBackend
 
 
 @asynccontextmanager
-async def connected(url):
+async def connected(url, *, timeout=5):
     backend = ChatBackend(url, "test-key", "llm", 0.5)
     try:
-        async with asyncio.timeout(5):
+        async with asyncio.timeout(timeout):
             await backend.connect(
                 ports.SessionConfig(
                     "instructions", [{"type": "function", "name": "camera"}], "", "", False
@@ -103,6 +103,25 @@ async def test_round_images_and_coalesced_turns(chat_service, stream):
         assert await anext(events) == ports.ResponseDone()
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(requests.get(), 0.05)
+
+
+async def test_delayed_first_chat_chunk(chat_service, stream):
+    url, _, replies = chat_service
+
+    async def queued(request):
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        await asyncio.sleep(7)
+        await response.write(stream({"content": "你好"}, "stop"))
+        return response
+
+    async with connected(url, timeout=15) as (backend, events):
+        await replies.put(queued)
+        await backend.send_text("打个招呼")
+        delta = await anext(events)
+        assert isinstance(delta, ports.Transcript) and delta.text == "你好" and not delta.final
+        assert await anext(events) == ports.Transcript("assistant", delta.item_id, "你好", True)
+        assert await anext(events) == ports.ResponseDone()
 
 
 async def test_interrupt_discards_partial_reply(chat_service, stream):

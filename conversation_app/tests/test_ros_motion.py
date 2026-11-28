@@ -63,9 +63,9 @@ class Stub:
         if self.early_error is not None:
             handle.abort()
             return self.action_type.Result(error_code=self.early_error, message="rejected")
-        if self.allow_feedback.wait(5):
-            handle.publish_feedback(self.action_type.Feedback(phase="executing", progress=0.1))
-        self.finish.wait(5)
+        self.allow_feedback.wait()
+        handle.publish_feedback(self.action_type.Feedback(phase="executing", progress=0.1))
+        self.finish.wait()
         if handle.is_cancel_requested:
             handle.canceled()
             return self.action_type.Result(
@@ -102,8 +102,8 @@ async def ros_action(request):
         bridge.shutdown()
 
 
-async def until(predicate):
-    async with asyncio.timeout(4):
+async def until(predicate, timeout=4):
+    async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)
 
@@ -152,21 +152,46 @@ async def test_rejected_cancel_can_be_retried(ros_action):
     await tasks.close()
 
 
-@pytest.mark.parametrize("loss", ["ack_timeout", "missing_feedback"])
-async def test_no_resubmit_after_lost_confirmation(ros_action, monkeypatch, loss):
+async def test_first_feedback_after_twelve_seconds(ros_action):
+    client, stub = ros_action
+    stub.allow_ack.set()
+    feedback = []
+    handle = await client.submit(MotionGoal("wave", "", 0.8, "slow-plan"), feedback.append)
+    release = asyncio.get_running_loop().call_later(12, stub.allow_feedback.set)
+    try:
+        assert await asyncio.wait_for(handle.started(), 15) is None
+        assert feedback[0].phase == "executing"
+        stub.finish.set()
+        assert (await handle.result()).success
+    finally:
+        release.cancel()
+
+
+@pytest.mark.parametrize(
+    ("loss", "timeout"), [("ack_timeout", 0.2), ("first_feedback", 20), ("feedback_gap", 5)]
+)
+async def test_no_resubmit_after_lost_confirmation(ros_action, monkeypatch, loss, timeout):
     client, stub = ros_action
     inject = AsyncMock()
     tasks = TaskManager({"wave": client}, EventBus(), 0.8, inject)
+    loop = asyncio.get_running_loop()
     if loss == "ack_timeout":
-        monkeypatch.setattr(motion_client, "REQUEST_TIMEOUT", 0.2)
-        result = await tasks.start_motion("wave", "")
-        assert result["status"] == "unconfirmed"
+        monkeypatch.setattr(motion_client, "REQUEST_TIMEOUT", timeout)
     else:
         stub.allow_ack.set()
+    if loss == "feedback_gap":
         stub.allow_feedback.set()
-        monkeypatch.setattr(motion_client, "FEEDBACK_TIMEOUT", 0.4)
         assert (await tasks.start_motion("wave", ""))["status"] == "accepted"
-        await until(lambda: tasks.status()["status"] == "unconfirmed")
+        await asyncio.sleep(1)
+        started = loop.time()
+        stub.handle.publish_feedback(Action.Feedback(phase="executing", progress=0.5))
+        await until(lambda: tasks.status()["progress"] == 0.5)
+        await until(lambda: tasks.status()["status"] == "unconfirmed", timeout + 3)
+    else:
+        started = loop.time()
+        result = await asyncio.wait_for(tasks.start_motion("wave", ""), timeout + 3)
+        assert result["status"] == "unconfirmed"
+    assert loop.time() - started >= timeout
     assert "未确认" in tasks.status()["message"] and len(stub.goals) == 1
     assert await tasks.cancel_current(True) == {"status": "idle"}
     inject.assert_awaited_once()
