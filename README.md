@@ -41,7 +41,7 @@ flowchart LR
 
 ## 快速开始（假硬件）
 
-先按[安装文档](docs/SETUP.zh-CN.md)构建工作区和 VR 虚拟环境。两个终端均从仓库根目录运行。
+先按[安装文档](docs/SETUP.zh-CN.md)构建工作区和 VR 虚拟环境。各终端均从仓库根目录运行。
 
 ```bash
 # 终端 1 启动控制链和常驻 IK
@@ -50,14 +50,19 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 ```
 
 ```bash
-# 终端 2 启动脚本目标，双臂画圆、夹爪往复开合
+# 终端 2 启动脚本目标。回零完成后，在另一终端请求使能
 source setup.bash
 ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
 ```
 
+```bash
+source setup.bash
+ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
+```
+
 ## 真机启动
 
-1. 清空双臂从当前位置回到零位的运动空间，再给两臂上电。检查 `can_left`、`can_right` 均为 UP，并确认每侧 8 个电机都有回包。首次上电或更改参数后，先单臂低增益复测。
+1. 清空双臂的运动空间，再给两臂上电。检查 `can_left`、`can_right` 均为 UP，并确认每侧 8 个电机都有回包。首次上电或更改参数后，先单臂低增益复测。
 
    ```bash
    ip -br link | grep can
@@ -65,14 +70,14 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
    openarm-can-health can_right 3 8
    ```
 
-2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。激活时两臂会自动用约 2 s 回零。**
+2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后默认回零。双臂与夹爪都会运动，先清空运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
 
    ```bash
    source setup.bash
    ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
    ```
 
-3. 等 spawner 退出，在终端 2 确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，保持默认的 trajectory 模式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
+3. 等 `openarm_home` 输出 `Startup homing complete`，在终端 2 确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，保持默认的 trajectory 模式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
 
    ```bash
    source setup.bash
@@ -81,7 +86,7 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
    vr_teleop/scripts/run.sh v1 webxr
    ```
 
-4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**。移动手柄控制同侧手臂，扳机从释放到按到底对应夹爪从全开到全闭。
+4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**，再按右手 **B** 请求使能。移动手柄控制同侧手臂，扳机从释放到按到底对应夹爪从全开到全闭。
 5. 按一次右手 **B** 暂停遥操作，头显会话和视频继续运行。IK 向两侧 JTC 各发一次零速终点后停止输出，此时可执行 MoveIt 轨迹。结束轨迹后，再按一次 **B**，双手目标新鲜时 IK 从实测位置重新接管。关闭系统时先在终端 2 按 Ctrl+C 结束 dataflow，再关闭 bringup。
 
 需要 MoveIt 时，在第 2 步选用自带控制链和 IK 的 `openarm_mit_moveit.launch.py`，详见[启动与操作](docs/OPERATION.zh-CN.md#加-moveit)。
@@ -104,18 +109,19 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
 | `impedance`（默认控制律） | 跟踪当前参考，开启阻抗和各项前馈 | 不变 |
 | `gravity`（拖动示教） | kp=0，小阻尼，只保留重力和速度摩擦前馈 | 不变 |
 
-`trajectory` 和 `teleop` 之间用一次 STRICT 请求切换两侧 JTC。`gravity` 和 `impedance` 分别向两侧 MIT 发服务请求。从 gravity 切回 impedance 时，会恢复 JTC 原来的保持点或 `~/reference` 收到的最后一个值，所以拖动之后要先对齐参考；遥操作期间不要切到 gravity。[切换步骤](src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
+`trajectory` 和 `teleop` 之间用一次 STRICT 请求切换两侧 JTC。`gravity` 和 `impedance` 分别向两侧 MIT 发服务请求。从 gravity 切回 impedance 前，CLI 将参考对齐实测姿态，并分别报告两侧实际控制律。遥操作期间先暂停参考发布。[切换步骤](src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
 
 ## 目录
 
 | 路径 | 内容 |
 | --- | --- |
 | `src/openarm_mit_controller/` | 可链式的 MIT 前馈控制器插件 |
-| `src/openarm_control_msgs/` | `SetControlMode` 服务和 `EndEffectorTarget` 消息 |
+| `src/openarm_control_msgs/` | `ExecuteCareMotion` action、控制权申请与释放、模式切换服务、运动状态与 VR 目标消息 |
 | [`src/openarm_vr_ik/`](src/openarm_vr_ik/README.md) | 随 bringup 启动的双臂 IK、模型参数与可单独启动的脚本目标节点 |
 | `src/openarm_gripper_controller/` | 单关节夹爪：action、流式参考、限速、力限钳位 |
 | `src/openarm_mit_bringup/` | 控制器配置、控制链与 IK 的两个 launch 入口（可加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
-| `src/openarm_care_motions/` | 护理动作回放 |
+| `src/openarm_care_motions/` | 护理动作服务、播放器与离线预览 |
+| `src/openarm_command_gateway/` | VR 与护理动作共享的双臂租约 |
 | `src/openarm_ros2/` | 上游代码：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
 | `src/openarm_description/` | 上游代码：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
 | `src/openarm_mit_controller/third_party/openarm_teleop/` | 上游代码：只用其中的 `Dynamics` 类，补丁改为预分配缓冲区 |
@@ -132,7 +138,7 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
 
 | 目录 | 相对上游的改动 |
 | --- | --- |
-| `src/openarm_ros2` | 臂和夹爪的增益接口、逐轴反馈超时、从实测位置回零 |
+| `src/openarm_ros2` | 臂和夹爪的增益接口、逐轴反馈超时、激活时保持实测位置 |
 | `src/openarm_description` | OpenArmHW 和对应假硬件中，臂与夹爪关节都声明 `kp`/`kd` |
 | `.../third_party/openarm_teleop` | `Dynamics` 复用预分配的 KDL 缓冲区 |
 | `vr_teleop/third_party/dora-openarm-webxr` | v1 末端执行器映射、Quest Pro 手柄型号 |

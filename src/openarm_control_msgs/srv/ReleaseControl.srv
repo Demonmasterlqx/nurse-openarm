@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# /openarm/control/release. No-op returning released=false when `owner`
-# does not hold the arms.
-
+# /openarm/control/release. Both owner and token must match the live lease.
 string owner
+string token
 ---
 bool released

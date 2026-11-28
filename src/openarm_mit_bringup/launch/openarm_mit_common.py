@@ -7,8 +7,10 @@ from launch.actions import (
     DeclareLaunchArgument,
     IncludeLaunchDescription,
     OpaqueFunction,
+    RegisterEventHandler,
 )
 from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -27,7 +29,7 @@ BRINGUP_CONFIG = get_package_share_path("openarm_mit_bringup") / "config"
 DESCRIPTION = get_package_share_path("openarm_description")
 
 
-def launch_description(nodes, rviz_default):
+def launch_description(nodes, rviz_default, calibration=False):
     def setup(context):
         version = ARM_VERSIONS[LaunchConfiguration("arm_type").perform(context)]
         mappings = {
@@ -41,15 +43,24 @@ def launch_description(nodes, rviz_default):
                 "feedback_timeout_action",
             )
         }
+        if mappings["left_can_interface"] == mappings["right_can_interface"]:
+            raise ValueError("left_can_interface and right_can_interface must differ")
         mappings.update(
             robot_preset=f"v{version}/default_bimanual", ros2_control="true"
         )
+        options = {"home": LaunchConfiguration("home").perform(context) == "true"}
+        if calibration:
+            selected = LaunchConfiguration("grippers").perform(context)
+            options["grippers"] = [s for s in ("left", "right") if selected in (s, "both")]
         actions = nodes(
             version,
             DESCRIPTION / "urdf/openarm.urdf.xacro",
             mappings,
             LaunchConfiguration("control_mode").perform(context),
+            **options,
         )
+        if calibration:
+            return actions
         actions.append(
             IncludeLaunchDescription(
                 str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
@@ -69,6 +80,7 @@ def launch_description(nodes, rviz_default):
                 default_value="impedance",
                 choices=["impedance", "gravity"],
             ),
+            DeclareLaunchArgument("home", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument("use_fake_hardware", default_value="true"),
             DeclareLaunchArgument("right_can_interface", default_value="can_right"),
             DeclareLaunchArgument("left_can_interface", default_value="can_left"),
@@ -76,19 +88,18 @@ def launch_description(nodes, rviz_default):
             DeclareLaunchArgument("feedback_timeout_ms", default_value="20"),
             DeclareLaunchArgument(
                 "feedback_timeout_action",
-                default_value="warn",
+                default_value="stop",
                 choices=["warn", "stop"],
             ),
-            DeclareLaunchArgument(
-                "vr_ik", default_value="true", choices=["true", "false"]
-            ),
+            (DeclareLaunchArgument("grippers", default_value="none", choices=["none", "left", "right", "both"])
+             if calibration else DeclareLaunchArgument("vr_ik", default_value="true", choices=["true", "false"])),
             DeclareLaunchArgument("rviz", default_value=rviz_default),
             OpaqueFunction(function=setup),
         ]
     )
 
 
-def control_nodes(version, robot_description, control_mode):
+def control_nodes(version, robot_description, control_mode, home, grippers=(), after_home=()):
     names = [
         "joint_state_broadcaster",
         "left_mit_controller",
@@ -100,7 +111,35 @@ def control_nodes(version, robot_description, control_mode):
     ]
     if version == 1:
         names.extend(["-p", str(BRINGUP_CONFIG / "openarm_v1_tips.yaml")])
+    initial_mode = "impedance" if home else control_mode
+    overrides = {f"{side}_mit_controller.node_options_args":
+                 ["--ros-args", "-p", f"initial_control_mode:={initial_mode}"] for side in ("left", "right")}
+    for side in grippers:
+        overrides[f"{side}_gripper_controller.node_options_args"] = [
+            "--ros-args", "--params-file", str(BRINGUP_CONFIG / "openarm_gripper_calibration.yaml")
+        ]
+    spawner = Node(package="controller_manager", executable="spawner", output="screen", arguments=names)
+    on_ready = list(after_home)
+    handlers = []
+    if home:
+        homing = Node(package="openarm_mit_bringup", executable="openarm_home", output="screen",
+                      arguments=["--control-mode", control_mode])
+
+        def on_success(stage, following):
+            def proceed(event, context):
+                if context.is_shutdown:
+                    return []
+                if event.returncode != 0:
+                    raise RuntimeError(f"Startup {stage} failed (exit {event.returncode})")
+                return following
+            return proceed
+
+        handlers = [RegisterEventHandler(OnProcessExit(target_action=spawner,
+                        on_exit=on_success("controller activation", [homing]))),
+                    RegisterEventHandler(OnProcessExit(target_action=homing,
+                        on_exit=on_success("homing", on_ready)))]
     return [
+        *handlers,
         Node(
             package="openarm_command_gateway",
             executable="command_gateway",
@@ -118,22 +157,11 @@ def control_nodes(version, robot_description, control_mode):
             parameters=[
                 robot_description,
                 str(BRINGUP_CONFIG / "openarm_bimanual_mit_controllers.yaml"),
-                {
-                    f"{side}_mit_controller.node_options_args": [
-                        "--ros-args",
-                        "-p",
-                        f"initial_control_mode:={control_mode}",
-                    ]
-                    for side in ("left", "right")
-                },
+                overrides,
             ],
         ),
-        Node(
-            package="controller_manager",
-            executable="spawner",
-            output="screen",
-            arguments=names,
-        ),
+        spawner,
+        *([] if home else on_ready),
     ]
 
 

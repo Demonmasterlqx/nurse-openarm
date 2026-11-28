@@ -1,69 +1,75 @@
-"""Play one checked v1 gesture on the bimanual trajectory controllers."""
+"""Request a v1 care motion from the motion manager."""
 
 import argparse
-from threading import Thread
+from uuid import uuid4
 
 import rclpy
-from rclpy.executors import SingleThreadedExecutor
+from rclpy.signals import SignalHandlerOptions
+from action_msgs.srv import CancelGoal
 
 from openarm_control_msgs.action import ExecuteCareMotion
 
-from .design import AMPLITUDE, CYCLES, HEIGHT, REACH
-from .executor import CareMotionExecutor
-from .motion_io import finger_events as finger_events
-from .motion_io import positions as positions
+from openarm_mit_bringup.motion_clients import cancel_by_id, client, new_goal_id
 from .motions import NAMES
 from .trajectory import SIDES
 
 
-def play(node, name, speed, options):
-    motion = CareMotionExecutor(node)
-    spin = SingleThreadedExecutor()
-    spin.add_node(node)
-    thread = Thread(target=spin.spin)
-    thread.start()
+def play(node, name, speed, side):
+    path = "/openarm/execute_care_motion"
+    action = client(node, ExecuteCareMotion, path)
+    cancel = node.create_client(CancelGoal, path + "/_action/cancel_goal")
+    goal = ExecuteCareMotion.Goal(
+        motion_name=name, speed_scale=speed, side=side, request_id=str(uuid4())
+    )
+    goal_id = new_goal_id()
+    request = action.send_goal_async(goal, goal_uuid=goal_id)
     try:
-        options = options.copy()
-        code, message = motion.run(
-            name, options.pop("side", "right"), speed, options, lambda _: None
-        )
-        if code != ExecuteCareMotion.Result.SUCCESS:
-            raise RuntimeError(message)
-        return motion.playback
-    finally:
-        spin.shutdown()
-        thread.join()
+        rclpy.spin_until_future_complete(node, request, timeout_sec=5.0)
+        if not request.done():
+            raise TimeoutError("motion manager acceptance timed out")
+    except (KeyboardInterrupt, TimeoutError):
+        rclpy.spin_until_future_complete(node, cancel_by_id(cancel, goal_id), timeout_sec=5.0)
+        raise
+    handle = request.result()
+    if not handle.accepted:
+        raise RuntimeError("motion manager rejected goal")
+    result = handle.get_result_async()
+    try:
+        rclpy.spin_until_future_complete(node, result)
+    except KeyboardInterrupt:
+        rclpy.spin_until_future_complete(node, handle.cancel_goal_async(), timeout_sec=5.0)
+        rclpy.spin_until_future_complete(node, result, timeout_sec=10.0)
+        raise
+    outcome = result.result().result
+    if not outcome.success:
+        raise RuntimeError(f"{outcome.error_code}: {outcome.message}")
+    return outcome
 
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("motion", choices=NAMES)
     parser.add_argument("--speed-scale", type=float, default=1.0)
-    parser.add_argument("--side", choices=SIDES, default="right")
-    parser.add_argument("--reach", type=float, default=REACH, help="handover TCP x in world metres")
-    parser.add_argument(
-        "--height", type=float, default=HEIGHT, help="handover TCP z in world metres"
-    )
-    parser.add_argument(
-        "--amplitude",
-        type=float,
-        default=AMPLITUDE,
-        help="wave forearm half-amplitude at J4 in rad",
-    )
-    parser.add_argument("--cycles", type=int, default=CYCLES)
-    return vars(parser.parse_args())
+    parser.add_argument("--side", choices=SIDES)
+    args = parser.parse_args()
+    if args.motion in ("handover", "salute"):
+        args.side = args.side or "right"
+    elif args.side:
+        parser.error("--side is only used by handover and salute")
+    else:
+        args.side = ""
+    return args
 
 
 def main():
     args = arguments()
-    name = args.pop("motion")
-    rclpy.init()
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("care_motion_player")
     try:
-        play(node, name, args.pop("speed_scale"), args)
-        print(f"{name} succeeded")
-    except (ValueError, RuntimeError, TimeoutError) as exc:
-        raise SystemExit(f"{name} failed: {exc}") from None
+        play(node, args.motion, args.speed_scale, args.side)
+        print(f"{args.motion} succeeded")
+    except (RuntimeError, TimeoutError) as exc:
+        raise SystemExit(f"{args.motion} failed: {exc}") from None
     finally:
         node.destroy_node()
         rclpy.shutdown()

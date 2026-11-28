@@ -26,10 +26,14 @@
 | `/etc/default/openarm-can-setup` | 被监视的接口（`can_left can_right`）和检查周期（1 s） |
 | `/usr/local/libexec/openarm-can-setup` | `openarm-can-setup.service` 常驻运行它。发现接口 down 时，用 `bitrate 1000000 dbitrate 5000000 fd on` 重新拉起 |
 
-两个服务都已 `enable`，开机和热插拔时都会自动执行。换了适配器的话，用下面的命令读出新序列号，填进 `/etc/default/openarm-can-names`：
+在各适配器对应的 `/sys/class/net/<接口名>/device/../serial` 读取序列号，核对左右接线后，在仓库根目录安装服务。示例假定右臂为 `can0`、左臂为 `can1`，请按本机接线替换。每个序列号和目标接口名各出现一次。
 
 ```bash
-cat /sys/class/net/<接口名>/device/../serial
+right_serial=$(cat /sys/class/net/can0/device/../serial)
+left_serial=$(cat /sys/class/net/can1/device/../serial)
+sudo ./service/openarm-can-names/install.sh "$right_serial=can_right" "$left_serial=can_left"
+sudo ./service/openarm-can-setup/install.sh can_left can_right
+systemctl is-enabled openarm-can-names.service openarm-can-setup.service
 ```
 
 检查方法：`ip -br link | grep can` 应看到 `can_left`、`can_right` 都是 `UP`。

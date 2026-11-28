@@ -45,3 +45,46 @@ def test_guards_include_unselected_arm_and_gripper(axis, torque, error):
     assert len(HALF_RATED) == 16
     with pytest.raises(RuntimeError, match='tracking error'):
         Calibration.guard(state)
+
+
+def test_gripper_measurement_uses_loaded_friction_without_arm_writes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import friction_calibration as calibration
+    from rclpy import init, shutdown
+
+    init()
+    args = SimpleNamespace(joint='gripper', side='right', output=tmp_path, yes=True)
+    arm, gripper = Mock(), Mock()
+    clients = Mock(side_effect=[arm, gripper])
+    monkeypatch.setattr(calibration, 'AsyncParameterClient', clients)
+    node = Calibration(args)
+    try:
+        assert [c.args[1] for c in clients.call_args_list] == ['/right_mit_controller', '/right_gripper_controller']
+        node.mock = True
+        node.origin = node.lo = node.hi = 0.
+        node.q, node.speeds = [0.] * 16, []
+        for name in ('connect', 'tick', 'guard', 'snapshot', 'dwell', 'publish'):
+            monkeypatch.setattr(node, name, Mock())
+        node.set_scales = Mock()
+        value = SimpleNamespace(double_value=0.38)
+        arm.get_parameters.return_value = SimpleNamespace(values=[SimpleNamespace(double_value=1.)])
+        gripper.get_parameters.return_value = SimpleNamespace(values=[value])
+        node.param_result = lambda reply: reply
+        with pytest.raises(ValueError, match='grippers:=right'):
+            calibration.run(node, args)
+        value.double_value = 0.
+        measurements = Mock()
+        measurements.return_value.gripper.return_value = {}
+        monkeypatch.setattr(calibration, 'Measurements', measurements)
+        monkeypatch.setattr(calibration, 'fit_velocity', lambda _: {'status': 'test'})
+        monkeypatch.setattr(calibration, 'plot_results', Mock())
+        calibration.run(node, args)
+        node.set_scales.assert_not_called()
+        assert all(c.args == (['friction_breakaway'],) for c in gripper.get_parameters.call_args_list)
+        assert all(c.args == (['gravity_scale'],) for c in arm.get_parameters.call_args_list)
+        arm.set_parameters_atomically.assert_not_called()
+        assert 'friction_breakaway: 0.0' in (tmp_path / 'right_gripper.yaml').read_text()
+    finally:
+        node.destroy_node()
+        shutdown()

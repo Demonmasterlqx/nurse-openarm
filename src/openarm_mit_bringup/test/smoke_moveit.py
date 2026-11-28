@@ -6,8 +6,9 @@
 from math import acos, dist
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
+from builtin_interfaces.msg import Duration
 from control_msgs.msg import DynamicJointState
-from moveit_msgs.action import MoveGroup
+from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (BoundingVolume, Constraints, JointConstraint, MoveItErrorCodes,
                              OrientationConstraint, PositionConstraint)
 from moveit_msgs.srv import GetPositionFK
@@ -17,6 +18,7 @@ from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
+from trajectory_msgs.msg import JointTrajectoryPoint
 
 from smoke_common import result, run_smoke, service, until, wait_for_chain
 
@@ -59,6 +61,27 @@ def check(node, arm_type):
     node.create_subscription(JointState, '/joint_states',
                              lambda msg: measured.update(zip(msg.name, msg.position)), qos_profile_sensor_data)
     until(node, 'initial joint feedback', lambda: set(LEFT + RIGHT) <= measured.keys())
+
+    # /move_action can accept requests before MoveIt's controller client discovers the JTC.
+    # Probe that connection at the measured pose before sending the first moving goal.
+    execution = ActionClient(node, ExecuteTrajectory, '/execute_trajectory')
+    assert execution.wait_for_server(timeout_sec=10), '/execute_trajectory'
+    hold = ExecuteTrajectory.Goal(controller_names=['left_joint_trajectory_controller'])
+    hold.trajectory.joint_trajectory.joint_names = LEFT
+    hold.trajectory.joint_trajectory.points = [JointTrajectoryPoint(
+        positions=[measured[j] for j in LEFT], time_from_start=Duration(nanosec=100_000_000))]
+
+    def holding():
+        handle = result(node, execution.send_goal_async(hold))
+        assert handle.accepted, 'MoveIt rejected the stationary readiness goal'
+        reply = result(node, handle.get_result_async())
+        code = reply.result.error_code.val
+        if code == MoveItErrorCodes.CONTROL_FAILED:
+            return False
+        assert reply.status == GoalStatus.STATUS_SUCCEEDED and code == MoveItErrorCodes.SUCCESS, code
+        return True
+
+    until(node, 'MoveIt failed to execute the measured hold through the left JTC', holding, timeout=10)
 
     def execute(group, constraints):
         goal = MoveGroup.Goal()

@@ -63,7 +63,9 @@ class Calibration(Node):
         ctl = f'/{args.side}_gripper_controller' if self.finger else self.arm
         self.topic = ctl + '/reference'
         self.pub = self.create_publisher(Float64 if self.finger else JointTrajectoryPoint, self.topic, 1)
-        self.params = AsyncParameterClient(self, self.arm)
+        self.arm_params = AsyncParameterClient(self, self.arm)
+        if self.finger:
+            self.gripper_params = AsyncParameterClient(self, ctl)
         self.js = self.mit = self.model = None
         self.last_stamp = 0.
         self.other_mode = None
@@ -191,12 +193,12 @@ class Calibration(Node):
     def param_result(self, future):
         rclpy.spin_until_future_complete(self, future, timeout_sec=3.)
         if not future.done():
-            raise TimeoutError('MIT parameter service timed out')
+            raise TimeoutError('controller parameter service timed out')
         return future.result()
 
     def set_scales(self, values):
         params = [Parameter(n, value=v) for n, v in zip(FRICTION_PARAMS, values)]
-        result = self.param_result(self.params.set_parameters_atomically(params)).result
+        result = self.param_result(self.arm_params.set_parameters_atomically(params)).result
         if not result.successful:
             raise RuntimeError(result.reason)
 
@@ -376,36 +378,44 @@ def run(node, args):
     result_path, plot_path = [args.output / (prefix + ext) for ext in ('.yaml', '.png')]
     if any(path.exists() for path in (*paths.values(), result_path, plot_path)):
         raise FileExistsError(f'{prefix} already has data here; use a fresh --output directory')
-    values = node.param_result(node.params.get_parameters(FRICTION_PARAMS + ['gravity_scale'])).values
-    if not (math.isfinite(values[2].double_value) and values[2].double_value > 0):
-        raise ValueError('Positive gravity feedforward required')
-    previous = [v.double_value for v in values[:2]]
     result = dict(hardware='GenericSystem' if node.mock else 'OpenArmHW', joint=node.name,
-                  bounds_rad=[node.lo, node.hi], start_rad=node.origin, gravity_scale=values[2].double_value)
+                  bounds_rad=[node.lo, node.hi], start_rad=node.origin)
+    names = ['gravity_scale'] if node.finger else ['gravity_scale', *FRICTION_PARAMS]
+    values = node.param_result(node.arm_params.get_parameters(names)).values
+    gravity = values[0].double_value
+    if not (math.isfinite(gravity) and gravity > 0):
+        raise ValueError('Positive gravity feedforward required')
+    result['gravity_scale'] = gravity
+    if node.finger:
+        value = node.param_result(node.gripper_params.get_parameters(['friction_breakaway'])).values[0]
+        if value.double_value != 0.:
+            raise ValueError(f'Start openarm_friction.launch.py with grippers:={args.side}')
+        result['friction_breakaway'] = value.double_value
+    else:
+        previous = [v.double_value for v in values[1:]]
     with ExitStack() as stack:
         files = {t: stack.enter_context(path.open('x', buffering=1)) for t, path in paths.items()}
         measurements = Measurements(node, files)
-        try:
+        if not node.finger:
             node.set_scales([0., 0.])
-            completed = False
-            try:
-                node.snapshot()
-                node.guard()
-                node.publish(node.origin)
-                node.dwell(0.25)
-                groups = measurements.velocity()
-                if node.finger:
-                    result.update(measurements.gripper())
-                else:
-                    result['static'] = measurements.static()
-                node.publish(node.origin)
-                node.dwell(0.3)
-                completed = True
-            finally:
-                if not completed:
-                    node.recover()
+            stack.callback(node.set_scales, previous)
+        completed = False
+        try:
+            node.snapshot()
+            node.guard()
+            node.publish(node.origin)
+            node.dwell(0.25)
+            groups = measurements.velocity()
+            if node.finger:
+                result.update(measurements.gripper())
+            else:
+                result['static'] = measurements.static()
+            node.publish(node.origin)
+            node.dwell(0.3)
+            completed = True
         finally:
-            node.set_scales(previous)
+            if not completed:
+                node.recover()
     result['velocity'] = fit_velocity(groups)
     result_path.write_text(yaml.safe_dump(result, sort_keys=False))
     plot_results(plot_path, result['velocity'], measurements.traces)

@@ -3,5 +3,5 @@
 # and at 2 Hz.
 
 std_msgs/Header header
-string owner                        # "" | vr | care_motion | moveit
+string owner                        # "" | bringup | vr | care_motion | moveit
 builtin_interfaces/Time lease_until # zero when owner is ""

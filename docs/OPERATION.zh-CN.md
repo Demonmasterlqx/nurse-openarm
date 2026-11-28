@@ -20,7 +20,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 启动前确认：
 
 1. `ip -br link | grep can`：`can_left`、`can_right` 都是 UP。
-2. 两臂已上电，周围留出足够空间。**激活时会自动回零**：使能后从各关节最近一次的实测位置开始，用 2 s 回到零位。激活时不检查每个关节是否回包，某个关节不回包时照样激活，该关节按位置 0 起步，运行中会持续打印 `no feedback` 告警，所以上电后先用 `openarm-can-health can_left 3 8`（右臂换成 `can_right`）确认 8 个电机都在回包。控制中若有电机掉使能（状态帧报 DISABLED），硬件接口会自动给它补发使能帧，日志出现 `reported disabled, re-enabling`。重新使能后电机立刻按当前参考出力，掉电期间手臂若已下垂，会被拉回参考位置。
+2. 清空双臂运动空间和夹爪后上电。用 `openarm-can-health can_left 3 8` 和对应的 `can_right` 命令核对两侧各 8 个电机。每侧激活时最多等待 300 ms。收到所有电机的新反馈后，首拍保持实测姿态。缺少任一轴反馈时，该侧失能，启动中止。默认 `home:=true`，七个控制器激活后 `bringup` 取得租约，双臂从实测位置同步回零，两侧夹爪回到 0。运行中默认 `stop`，反馈超时会使该侧整臂失能，须能承托手臂。
 3. 第一次上电或改过参数后，先用单臂、低增益复测。
 
 ```bash
@@ -28,7 +28,7 @@ source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
 ```
 
-启动完成的标志：spawner 进程退出，并且 `ros2 control list_controllers` 显示 7 个控制器都是 active，分别是 joint_state_broadcaster、两侧 MIT、两侧手臂 JTC、两侧夹爪。
+默认启动完成时，`openarm_home` 输出 `Startup homing complete` 并退出，`ros2 control list_controllers` 显示 7 个控制器都是 active，分别是 joint_state_broadcaster、两侧 MIT、两侧手臂 JTC、两侧夹爪。
 
 常用参数如下，完整说明见 [bringup README](../src/openarm_mit_bringup/README.md)。
 
@@ -36,15 +36,16 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 | --- | --- | --- |
 | `arm_type` | `v1.0` | `v1.0` 或 `v2.0` |
 | `use_fake_hardware` | `true` | 真机设为 `false` |
-| `left_can_interface` / `right_can_interface` | `can_left` / `can_right` | 一般不用改 |
-| `control_mode` | `impedance` | 设为 `gravity` 时，启动后直接进入拖动示教 |
-| `feedback_timeout_action` | `warn` | 某个关节超过 `feedback_timeout_ms`（默认 20 ms）没有反馈时：`warn` 只告警，继续用旧反馈控制；`stop` 停用这一侧整臂，电机失能后手臂会变软 |
+| `left_can_interface` / `right_can_interface` | `can_left` / `can_right` | 左右参数须为不同接口 |
+| `home` | `true` | 启动后回零。`false` 跳过回零，保留实测姿态 |
+| `control_mode` | `impedance` | 最终控制律。`home:=true` 配 `gravity` 时先以阻抗回零，再进入拖动示教 |
+| `feedback_timeout_action` | `stop` | 某个关节超过 `feedback_timeout_ms`（默认 20 ms）没有反馈时：`warn` 只告警，继续用旧反馈控制；`stop` 停用这一侧整臂，电机失能后手臂会变软 |
 | `vr_ik` | `true` | 随控制链启动对应臂型的 IK |
 | `rviz` | `false` | 设为 `true` 时打开 RViz |
 
 ### 加 MoveIt
 
-MoveIt 入口自带控制链，不要和上面的 launch 同时启动。
+MoveIt 入口自带控制链，不要和上面的 launch 同时启动。 默认等待回零成功后启动 `move_group`。启动初期 `/move_action` 可能先于 MoveIt 到 JTC 的连接可用。若首个目标报告 `Action client not connected to action server`，该段轨迹尚未下发。确认对应 JTC 为 active 并核对实测姿态后再发送。
 
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=false
@@ -60,11 +61,11 @@ ros2 run openarm_mit_bringup openarm_mode gravity      # 拖动示教
 ros2 run openarm_mit_bringup openarm_mode impedance    # 恢复阻抗
 ```
 
-VR 和 MoveIt 都使用默认的 trajectory 模式，JTC 全程 active。拖动示教的注意事项见[这里](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)。
+重复设置相同模式成功返回。切回 impedance 前，CLI 读取实测位置并对齐参考，逐侧报告控制律。VR 和 MoveIt 都使用默认的 trajectory 模式，JTC 全程 active。拖动示教的注意事项见[这里](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)。
 
 ## 2. VR 遥操作
 
-在终端 1 按第 1 节启动控制链。两个入口默认都启动对应臂型的 `openarm_vr_ik`。等 7 个控制器都 active，结束正在执行的轨迹，保持默认的 trajectory 模式。在终端 2 启动头显 dataflow。
+在终端 1 按第 1 节启动控制链。两个入口默认都启动对应臂型的 `openarm_vr_ik`。等默认回零完成，结束正在执行的轨迹，保持默认的 trajectory 模式。在终端 2 启动头显 dataflow。
 
 ```bash
 vr_teleop/scripts/run.sh v1 webxr
@@ -89,23 +90,23 @@ vr_teleop/scripts/run.sh v1 webxr
 
    也可以不用 adb，直接在局域网里访问 `https://<主机名>.local:8443/`。
 2. **打开页面**：在头显的 Meta Quest Browser 里打开 `https://localhost:8443/`。第一次打开会提示证书不受信任，选择继续访问。
-3. **进入 VR**：唤醒两个手柄，点击页面上的 **Start**。
+3. **进入 VR**：唤醒两个手柄，点击页面上的 **Start**，再按右手 **B** 请求使能。
 4. **控制方式**：
 
    | 操作 | 效果 |
    | --- | --- |
    | 移动手柄 | 对应的手臂跟着走。目标位置是相对头显计算的 |
    | 扳机 | 从释放到按到底，夹爪从全开到全闭 |
-   | 松开手柄或手柄失去追踪 | 这只手停止发布目标，手臂保持在原位 |
-   | 右手 **B** 键 | 按一次暂停，再按一次恢复，头显会话和视频继续运行 |
+   | 单手失去追踪 | 超过 `target_timeout` 后失联侧锁存实测关节与夹爪位置，另一侧继续跟踪。超时前仍可能向上一目标运动 |
+   | 右手 **B** 键 | 按当前使能状态切换，长按只触发一次。头显会话和视频继续运行 |
 
 5. **视频**：视频走 WebRTC 的 UDP，`adb reverse` 不会转发，所以头显必须能通过局域网直接访问主机。
 
 ### 停止与恢复
 
-桥启动时发布 `/vr/enable=true`。按右手 **B** 切换当前使能值，长按只切换一次。跟踪时收到 `false`，IK 给每侧 JTC 发一次零速度终点，随后停止手臂和夹爪输出。暂停后可执行 MoveIt 轨迹，结束轨迹后再启用。双手目标新鲜且已有实测反馈时，IK 从最新实测位置接管。
+IK 默认暂停。桥读取 `/vr/enable`，按右手 **B** 时通过 `/vr/enable_request` 请求切换。两侧 MIT 均为 `impedance`、双手目标有效、关节测量新鲜并取得 `vr` 租约后，IK 从实测位置接管并发布 `/vr/active=true`。`bringup` 回零或护理动作持租期间，VR 等待交权。
 
-两侧目标同时超过 0.1 s 未更新时，IK 也会停止输出。使能仍为 `true` 时，双手恢复追踪即可自动接管。关闭系统时，先在终端 2 按 Ctrl+C 结束 dataflow，桥会发布 `false`，再关闭 bringup。
+暂停或两侧目标均超过 `target_timeout`（默认 0.1 s）时，仍持租的 IK 向两臂发最后参考、向夹爪发最近实测开度，随后释放租约。使能仍为 `true` 时，双手恢复追踪可重新接管。操作 MoveIt 前先暂停 VR 并确认 `/vr/active=false`。关闭时先用 Ctrl+C 结束 dataflow，让桥请求暂停，再关闭 bringup。
 
 ### VR 话题
 
@@ -117,10 +118,12 @@ vr_teleop/scripts/run.sh v1 webxr
 | `/vr/right/a`、`/vr/right/b`、`/vr/left/x`、`/vr/left/y` | `std_msgs/Bool` | 对应按键是否按下 | BEST_EFFORT |
 | `/vr/{side}/joystick_x`、`/vr/{side}/joystick_y` | `std_msgs/Float32` | 摇杆两轴 | BEST_EFFORT |
 | `/vr/{side}/grip` | `std_msgs/Float32` | 手柄侧握值，夹爪由扳机控制 | BEST_EFFORT |
-| `/vr/enable` | `std_msgs/Bool` | IK 使能，桥也订阅外部切换 | RELIABLE、TRANSIENT_LOCAL |
+| `/vr/enable_request` | `std_msgs/Bool` | 桥、脚本或终端向 IK 请求使能或暂停 | RELIABLE、VOLATILE |
+| `/vr/enable` | `std_msgs/Bool` | IK 发布实际使能状态 | RELIABLE、TRANSIENT_LOCAL |
+| `/vr/active` | `std_msgs/Bool` | IK 发布已持租接管状态 | RELIABLE、TRANSIENT_LOCAL |
 | `/vr/status` | `std_msgs/String` | 桥仅在状态改变时发布 `waiting`、`ready`、`tracking`、`lost`、`ended` | RELIABLE、TRANSIENT_LOCAL |
 
-从终端暂停 IK 可执行 `ros2 topic pub --once --qos-durability transient_local /vr/enable std_msgs/msg/Bool '{data: false}'`。将 `false` 改为 `true` 可重新启用。
+从终端暂停 IK 可执行 `ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: false}'`。将 `false` 改为 `true` 可重新启用。
 
 ## 3. 头部相机预览
 
@@ -169,7 +172,7 @@ ros2 run tf2_ros tf2_echo openarm_body_link0 vr_right_target
 
 ## 5. 护理动作
 
-见 [CARE_MOTIONS.zh-CN.md](CARE_MOTIONS.zh-CN.md)。
+v1 阻抗模式下运行 `ros2 launch openarm_care_motions care_motion_server.launch.py`。播放器与语音客户端共用 `/openarm/execute_care_motion`；参数、取消与递物到位条件见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
 
 ## 6. 运行时检查
 

@@ -3,6 +3,7 @@
 
 /**/controller_manager:
   ros__parameters:
+    enforce_command_limits: true
     update_rate: 1000
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster

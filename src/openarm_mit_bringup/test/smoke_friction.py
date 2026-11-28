@@ -40,7 +40,7 @@ def check(node, arm_type):
 
     output = Path(mkdtemp(prefix='openarm-friction-', dir=os.environ.get('FRICTION_SMOKE_DIR')))
     print(f'Fake data: {output}', flush=True)
-    for joint in [*(f'joint{i}' for i in range(7, 0, -1)), 'gripper']:
+    for joint in ['gripper', *(f'joint{i}' for i in range(7, 0, -1))]:
         for side in ('left', 'right'):
             cmd = ['ros2', 'run', 'openarm_mit_bringup', 'friction_calibration', side, joint,
                    '--output', str(output), '--amplitude', '0.06', '--max-speed', '0.2']
@@ -56,6 +56,7 @@ def check(node, arm_type):
                 assert rows and all(data['bounds_rad'][0] - 1e-9 <= float(r['reference_rad']) <=
                                     data['bounds_rad'][1] + 1e-9 for r in rows)
             if joint == 'gripper':
+                assert data['friction_breakaway'] == 0.0
                 assert all(a['reached'] for a in data['arrival']) and not data['stall']['detected']
             else:
                 assert len(data['static']['trials']) == 6
@@ -68,4 +69,4 @@ def check(node, arm_type):
 
 
 if __name__ == '__main__':
-    run_smoke('openarm_mit.bimanual.launch.py', 186, __doc__, check)
+    run_smoke('openarm_friction.launch.py', 186, __doc__, check, launch_args=['grippers:=both'])

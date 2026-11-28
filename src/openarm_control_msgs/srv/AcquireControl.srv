@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-# /openarm/control/acquire. Grants or renews a lease on both arms and grippers.
-# Granted when the arms are free, the lease of the current owner has expired,
-# or `owner` already holds it (renewal). Never preempts another live owner.
-
-string owner      # vr | care_motion | moveit
-float64 lease_s   # (0, 5]; the holder renews before it runs out
+# /openarm/control/acquire. A free or expired lease starts a new session.
+# A live lease can only be renewed by its owner with its current token.
+string owner      # bringup | vr | care_motion | moveit
+float64 lease_s   # (0, 5] seconds
+string token      # empty for a new application
 ---
 bool granted
 string current_owner
+string token      # empty on refusal, unchanged on renewal

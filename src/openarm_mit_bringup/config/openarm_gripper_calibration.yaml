@@ -1,0 +1,7 @@
+# Loaded only by the selected v1 gripper controllers, after openarm_v1_tips.yaml.
+/**/left_gripper_controller:
+  ros__parameters:
+    friction_breakaway: 0.0
+/**/right_gripper_controller:
+  ros__parameters:
+    friction_breakaway: 0.0

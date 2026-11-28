@@ -4,8 +4,10 @@ from threading import Event
 from xml.etree import ElementTree as ET
 
 import numpy as np
-from control_msgs.action import FollowJointTrajectory, GripperCommand
-from rclpy.action import ActionClient
+from control_msgs.action import FollowJointTrajectory
+from control_msgs.msg import JointTolerance
+from rclpy.time import Time
+from openarm_mit_bringup.motion_clients import ActionClients
 from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.wait_for_message import wait_for_message
@@ -13,15 +15,12 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectoryPoint
 
-from .trajectory import FINGERS, JOINTS, SIDES
+from .trajectory import FINGERS, JOINTS, MARGIN, SIDES
 
-
-def wait(future, timeout=5.0):
-    ready = Event()
-    future.add_done_callback(lambda _: ready.set())
-    if not ready.wait(timeout):
-        raise TimeoutError("ROS request timed out")
-    return future.result()
+# MoveIt start tolerance, JTC stopped velocity, and v1 gripper goal tolerance.
+POSE_TOLERANCE = 0.01  # rad
+STOPPED_SPEED = 0.05  # rad/s
+FINGER_TOLERANCE = 0.003  # m
 
 
 def require_kinematics(node, model):
@@ -42,19 +41,18 @@ def require_kinematics(node, model):
         raise RuntimeError("robot_description differs from the v1/default_bimanual kinematics")
 
 
-def client(node, action, path):
-    result = ActionClient(node, action, path)
-    if not result.wait_for_server(timeout_sec=5.0):
-        raise RuntimeError(f"action server unavailable: {path}")
-    return result
-
-
 def arm_goals(trajectory):
     q, v, a = trajectory.sample(trajectory.times)
     goals = []
     for k in (0, 7):
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = JOINTS[k : k + 7]
+        goal.path_tolerance = [
+            JointTolerance(name=n, position=MARGIN) for n in goal.trajectory.joint_names
+        ]
+        goal.goal_tolerance = [
+            JointTolerance(name=n, position=POSE_TOLERANCE) for n in goal.trajectory.joint_names
+        ]
         for i, t in enumerate(trajectory.times):
             goal.trajectory.points.append(
                 JointTrajectoryPoint(
@@ -82,72 +80,76 @@ def finger_events(trajectory):
                 yield t, [(i, q[14 + i]) for i in moving]
 
 
+def joint_values(names, values, required):
+    fields = dict(zip(names, values))
+    missing = set(required) - fields.keys()
+    if missing:
+        raise ValueError(f"/joint_states missing {', '.join(sorted(missing))}")
+    ordered = np.array([fields[n] for n in required])
+    if not np.isfinite(ordered).all():
+        raise ValueError("nonfinite /joint_states")
+    return ordered
+
+
 def positions(msg):
-    fields = dict(zip(msg.name, msg.position))
-    return np.array([fields[n] for n in JOINTS + FINGERS])
+    return joint_values(msg.name, msg.position, JOINTS + FINGERS)
 
 
-class Controllers:
+class Controllers(ActionClients):
     def __init__(self, node):
-        self.received = Event()
-        node.create_subscription(JointState, "/joint_states", self.observe, qos_profile_sensor_data)
-        self.arms = [
-            client(
-                node,
-                FollowJointTrajectory,
-                f"/{s}_joint_trajectory_controller/follow_joint_trajectory",
+        self.node = node
+        super().__init__(node)
+        self.modes = {}
+        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        for side in SIDES:
+            node.create_subscription(
+                String,
+                f"/{side}_mit_controller/control_mode",
+                lambda msg, s=side: self.modes.update({s: msg.data}),
+                latched,
             )
-            for s in SIDES
-        ]
-        self.fingers = [
-            client(node, GripperCommand, f"/{s}_gripper_controller/gripper_cmd") for s in SIDES
-        ]
+    def current_positions(self, *, check_fingers=False):
+        # Only the planning and handover barriers need a sample. A permanent 1 kHz
+        # Python callback competes with lease renewal even while both arms are idle.
+        ready = Event()
+        latest = None
 
-    def observe(self, msg):
-        self.latest = msg
-        self.received.set()
+        def observe(sample):
+            nonlocal latest
+            latest = sample
+            ready.set()
 
-    def current_positions(self):
-        self.received.clear()
-        if not self.received.wait(5.0):
-            raise TimeoutError("missing /joint_states")
-        return positions(self.latest)
-
-    def send_arms(self, path, start):
-        requests = []
-        for arm, goal in zip(self.arms, arm_goals(path)):
-            goal.trajectory.header.stamp = start.to_msg()
-            requests.append(arm.send_goal_async(goal))
+        sub = self.node.create_subscription(
+            JointState, "/joint_states", observe, qos_profile_sensor_data
+        )
         try:
-            handles = [wait(request) for request in requests]
-        except TimeoutError:
-            # A controller may accept after its peer times out.
-            for request in requests:
-                request.add_done_callback(self.cancel_late_goal)
-            raise
-        accepted = [(h, h.get_result_async()) for h in handles if h.accepted]
-        if len(accepted) != len(handles):
-            self.cancel_unfinished(accepted)
-            raise RuntimeError(f"arm goal rejected: {[h.accepted for h in handles]}")
-        return accepted
+            if not ready.wait(5.0):
+                raise TimeoutError("missing /joint_states")
+        finally:
+            self.node.destroy_subscription(sub)
+        msg = latest
+        now = self.clock.now()
+        if (
+            not 0
+            <= (now - Time.from_msg(msg.header.stamp, now.clock_type)).nanoseconds
+            <= 120_000_000
+        ):
+            raise ValueError("stale /joint_states")
+        q = positions(msg)
+        velocity = joint_values(msg.name, msg.velocity, JOINTS + FINGERS)
+        if max(abs(velocity[:14])) > STOPPED_SPEED:
+            raise ValueError("arm is moving")
+        # v1 gripper stall_velocity_threshold is expressed in m/s.
+        if check_fingers and max(abs(velocity[14:])) > 0.0005:
+            raise ValueError("finger is moving")
+        return q
 
-    @staticmethod
-    def cancel_late_goal(request):
-        handle = request.result()
-        if handle.accepted:
-            handle.cancel_goal_async()
+    def require_impedance(self):
+        for side in SIDES:
+            if self.modes.get(side) != "impedance":
+                raise RuntimeError(
+                    f"{side} MIT requires impedance, got {self.modes.get(side, 'unknown')}"
+                )
 
-    @staticmethod
-    def cancel_unfinished(active):
-        for handle, result in active:
-            if not result.done():
-                wait(handle.cancel_goal_async())
-                wait(result)
-
-    def finger(self, index, target):
-        goal = GripperCommand.Goal()
-        goal.command.position = target
-        handle = wait(self.fingers[index].send_goal_async(goal))
-        if not handle.accepted:
-            raise RuntimeError(f"{SIDES[index]} finger command rejected")
-        return handle.get_result_async()
+    def send_arms(self, path, start, owns_control):
+        return self.send_arm_goals(arm_goals(path), start, owns_control)
