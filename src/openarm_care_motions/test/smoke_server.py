@@ -32,6 +32,11 @@ def check(node, arm_type):
         switch_mode(node, "impedance")
         smoke = get_package_share_path(package) / "scripts/smoke_motion.py"
         subprocess.run([sys.executable, str(smoke), "handover"], check=True, timeout=120.0)
+        # Issue the second goal from the first result, before parking completes.
+        for _ in range(2):
+            handle = result(node, action.send_goal_async(goal))
+            follow = result(node, handle.get_result_async(), timeout=60.)
+            assert follow.status == GoalStatus.STATUS_SUCCEEDED and follow.result.success, follow.result
         handle = result(node, action.send_goal_async(goal))
         assert result(node, handle.cancel_goal_async()).goals_canceling
         stopped = result(node, handle.get_result_async(), timeout=20.0)
@@ -39,10 +44,12 @@ def check(node, arm_type):
             stopped.status == GoalStatus.STATUS_CANCELED
             and stopped.result.error_code == stopped.result.CANCELED
         )
-        print("PASS: gravity refusal, handover and early cancel", flush=True)
+        print("PASS: gravity refusal, handover, back-to-back salutes and early cancel", flush=True)
     finally:
         server.send_signal(signal.SIGINT)
-        server.wait(timeout=15.0)
+        code = server.wait(timeout=15.0)
+        print(f"care_motion_server exit={code}", flush=True)
+        assert code == 0
 
 
 if __name__ == "__main__":

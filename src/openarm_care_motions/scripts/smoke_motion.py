@@ -9,7 +9,7 @@ import rclpy
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 
-from openarm_care_motions.motion_io import positions
+from openarm_mit_bringup.robot_model import positions
 from openarm_care_motions.player import arguments, play
 from openarm_care_motions.trajectory import SIDES
 from openarm_mit_bringup.smoke_common import require_fake_hardware

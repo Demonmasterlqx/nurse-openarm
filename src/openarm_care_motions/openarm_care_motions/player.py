@@ -28,7 +28,12 @@ def play(node, name, speed, side):
         if not request.done():
             raise TimeoutError("motion manager acceptance timed out")
     except (KeyboardInterrupt, TimeoutError):
-        rclpy.spin_until_future_complete(node, cancel_by_id(cancel, goal_id), timeout_sec=5.0)
+        cancel_by_id(cancel, goal_id)
+        rclpy.spin_until_future_complete(node, request)
+        late = request.result()
+        if late.accepted:
+            late.cancel_goal_async()
+            rclpy.spin_until_future_complete(node, late.get_result_async())
         raise
     handle = request.result()
     if not handle.accepted:
@@ -38,7 +43,7 @@ def play(node, name, speed, side):
         rclpy.spin_until_future_complete(node, result)
     except KeyboardInterrupt:
         rclpy.spin_until_future_complete(node, handle.cancel_goal_async(), timeout_sec=5.0)
-        rclpy.spin_until_future_complete(node, result, timeout_sec=10.0)
+        rclpy.spin_until_future_complete(node, result)
         raise
     outcome = result.result().result
     if not outcome.success:

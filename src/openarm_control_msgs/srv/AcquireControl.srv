@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# /openarm/control/acquire. A free or expired lease starts a new session.
-# A live lease can only be renewed by its owner with its current token.
+# /openarm/control/acquire. An empty token starts a session only when idle and unreserved for another owner.
+# A live lease can only be renewed by its owner with its current token. Stale tokens and acquisitions during parking are refused.
 string owner      # bringup | vr | care_motion | moveit
 float64 lease_s   # (0, 5] seconds
 string token      # empty for a new application

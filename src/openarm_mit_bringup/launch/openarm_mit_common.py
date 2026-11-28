@@ -1,6 +1,8 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
+from xml.etree import ElementTree as ET
+
 from ament_index_python.packages import get_package_share_path
 from launch import LaunchDescription
 from launch.actions import (
@@ -52,21 +54,18 @@ def launch_description(nodes, rviz_default, calibration=False):
         if calibration:
             selected = LaunchConfiguration("grippers").perform(context)
             options["grippers"] = [s for s in ("left", "right") if selected in (s, "both")]
+        else:
+            options["after_home"] = [IncludeLaunchDescription(
+                str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
+                launch_arguments={"arm": f"v{version}"}.items(),
+                condition=IfCondition(LaunchConfiguration("vr_ik")),
+            )]
         actions = nodes(
             version,
             DESCRIPTION / "urdf/openarm.urdf.xacro",
             mappings,
             LaunchConfiguration("control_mode").perform(context),
             **options,
-        )
-        if calibration:
-            return actions
-        actions.append(
-            IncludeLaunchDescription(
-                str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
-                launch_arguments={"arm": f"v{version}"}.items(),
-                condition=IfCondition(LaunchConfiguration("vr_ik")),
-            )
         )
         return actions
 
@@ -120,29 +119,38 @@ def control_nodes(version, robot_description, control_mode, home, grippers=(), a
         ]
     spawner = Node(package="controller_manager", executable="spawner", output="screen", arguments=names)
     on_ready = list(after_home)
+    def on_success(stage, following):
+        def proceed(event, context):
+            if context.is_shutdown:
+                return []
+            if event.returncode != 0:
+                raise RuntimeError(f"Startup {stage} failed (exit {event.returncode})")
+            return following
+        return proceed
+
     handlers = []
     if home:
         homing = Node(package="openarm_mit_bringup", executable="openarm_home", output="screen",
                       arguments=["--control-mode", control_mode])
-
-        def on_success(stage, following):
-            def proceed(event, context):
-                if context.is_shutdown:
-                    return []
-                if event.returncode != 0:
-                    raise RuntimeError(f"Startup {stage} failed (exit {event.returncode})")
-                return following
-            return proceed
-
-        handlers = [RegisterEventHandler(OnProcessExit(target_action=spawner,
-                        on_exit=on_success("controller activation", [homing]))),
-                    RegisterEventHandler(OnProcessExit(target_action=homing,
-                        on_exit=on_success("homing", on_ready)))]
+        handlers.append(RegisterEventHandler(OnProcessExit(target_action=homing,
+            on_exit=on_success("homing", on_ready))))
+        on_ready = [homing]
+    handlers.insert(0, RegisterEventHandler(OnProcessExit(target_action=spawner,
+        on_exit=on_success("controller activation", on_ready))))
+    first_step = spawner
+    hardware = [hw.attrib["name"] for hw in ET.fromstring(robot_description["robot_description"]).findall("ros2_control")
+                if hw.findtext("hardware/plugin") == "openarm_hardware/OpenArmHW"]
+    if hardware:
+        overrides["hardware_components_initial_state.inactive"] = hardware
+        first_step = Node(package="openarm_mit_bringup", executable="activate_hardware", arguments=hardware, output="screen")
+        handlers.insert(0, RegisterEventHandler(OnProcessExit(target_action=first_step,
+            on_exit=on_success("hardware activation", [spawner]))))
     return [
         *handlers,
         Node(
             package="openarm_command_gateway",
             executable="command_gateway",
+            parameters=[{"reserve_for": "bringup"}] if home else [],
             output="screen",
         ),
         Node(
@@ -160,8 +168,7 @@ def control_nodes(version, robot_description, control_mode, home, grippers=(), a
                 overrides,
             ],
         ),
-        spawner,
-        *([] if home else on_ready),
+        first_step,
     ]
 
 

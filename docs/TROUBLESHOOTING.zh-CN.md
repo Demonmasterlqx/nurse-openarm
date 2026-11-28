@@ -66,7 +66,7 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 ### 进入 VR 之后机械臂不动
 
-请依次排查下面三项。
+先读取锁存的 `/vr/enable`、`/vr/active` 和 `/openarm/control/owner`（`ros2 topic echo <话题> --qos-durability transient_local --once`）。启动默认暂停，按右手 B 请求使能。两侧 MIT 须为 `impedance`，JTC 须为 active。`parking=true` 时等网关停车完成，其他持有者释放后再接管。若上述条件已满足，继续检查手柄和反馈。
 
 1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了 `vr_teleop/third_party/dora-openarm-webxr` 的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
 2. **IK 或关节反馈缺失**。用 `ros2 node list` 确认 bringup 已启动 `/openarm_vr_ik`，再用 `ros2 topic echo /joint_states --once` 检查是否收到双臂和夹爪的实测关节位置。
@@ -126,9 +126,9 @@ sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
 
 ## 控制链
 
-### 某个关节持续报 `no feedback for ... ms`
+### 某个关节持续报 `feedback timeout`
 
-**原因**：这个关节的电机不回包，常见是供电、电机线或连接器问题。激活时缺少任一轴的首帧会使该侧失能并报告激活失败。运行中 `feedback_timeout_action:=stop`（默认）使超时侧停机，`warn` 会继续使用最后的反馈。
+**原因**：这个关节的电机不回包，常见是供电、电机线或连接器问题。激活时缺少新鲜样本会报告 `Activation refused, missing fresh/ready feedback`，随后列出轴名、未匹配的帧数及最后一个未匹配 ID。运行中 `feedback_timeout_action:=stop`（默认）使超时侧停机，`warn` 会继续使用最后的反馈。
 
 **处理**：
 
@@ -136,9 +136,9 @@ sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
 - 检查该电机的电源指示灯、电机线和连接器，重新上电后再检查一次。
 - 用 `ip -br link | grep can` 确认接口是 UP。
 
-### 日志出现 `reported disabled, re-enabling`
+### 日志出现 `motor status (0)`
 
-**原因**：电机回报自己处于失能状态，例如短时掉电后重新上电。硬件接口会自动给它补发使能帧，同一电机每 100 ms 最多一次。
+**原因**：电机回报自己处于失能状态，例如短时掉电后重新上电。硬件接口每 100 ms 至多补发一次使能帧。在默认 `stop` 配置下，300 ms 内仍无 `ENABLED` 确认会报告 `ENABLED confirmation timeout` 并撤销整侧命令权。
 
 **处理**：偶发一次无需处理。持续出现时，说明电机反复掉使能，检查该电机的供电和线缆。重新使能后电机立刻按当前参考出力，注意手臂会被拉回参考位置。
 

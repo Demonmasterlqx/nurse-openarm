@@ -25,7 +25,7 @@ flowchart LR
     gripper --> hw
 ```
 
-双臂的 VR 目标由 ROS 2 包 `openarm_vr_ik` 求解，结果通过轨迹话题发送给 JTC，夹爪开度直接发给夹爪控制器。MoveIt 经 action 驱动同一对 JTC。两种输入都使用 1 kHz 的 JTC → MIT 控制链。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
+双臂的 VR 目标由 ROS 2 包 `openarm_vr_ik` 求解，结果通过轨迹话题发送给 JTC，夹爪开度直接发给夹爪控制器。直接 MoveIt 执行经 action 驱动同一对 JTC，会绕过运动租约。两种输入都使用 1 kHz 的 JTC → MIT 控制链。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
 
 ## 文档
 
@@ -70,7 +70,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    openarm-can-health can_right 3 8
    ```
 
-2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后默认回零。双臂与夹爪都会运动，先清空运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
+2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认持启动预留租约检查全程碰撞并回零。双臂与夹爪都会运动，先清空运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
 
    ```bash
    source setup.bash
@@ -109,7 +109,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 | `impedance`（默认控制律） | 跟踪当前参考，开启阻抗和各项前馈 | 不变 |
 | `gravity`（拖动示教） | kp=0，小阻尼，只保留重力和速度摩擦前馈 | 不变 |
 
-`trajectory` 和 `teleop` 之间用一次 STRICT 请求切换两侧 JTC。`gravity` 和 `impedance` 分别向两侧 MIT 发服务请求。从 gravity 切回 impedance 前，CLI 将参考对齐实测姿态，并分别报告两侧实际控制律。遥操作期间先暂停参考发布。[切换步骤](src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
+`trajectory` 和 `teleop` 之间以 `bringup` 持租，用一次 STRICT 请求切换两侧 JTC。`gravity` 和 `impedance` 分别向两侧 MIT 发服务请求。从 gravity 切回 impedance 前，链式 JTC 由 CLI 对齐，独立 MIT 在控制器内对齐实测姿态，并分别报告两侧实际控制律。遥操作期间先暂停参考发布。[切换步骤](src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
 
 ## 目录
 

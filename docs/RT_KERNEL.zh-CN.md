@@ -51,6 +51,10 @@ sudo grub-editenv list
 
 修复前四次运行均在首次激活左臂 MIT 时超期，遥操作另在接管和交还时各超期一次。修复后四次首次激活均在期限内。遥操作交还时仍有一次 1.603 ms 的控制周期，管理器在这拍切换双臂及双夹爪控制器，切换合计 1.345 ms。压力测试中的另一条超期出现在加载约 1.9 s 时，此拍的 `read`、`update` 和 `write` 分别用时 390、684 和 28 µs。单次 MIT 激活回调和参数不变时的两种 `update` 路径均已测得零堆分配。此前使用 7.0 generic 内核的测试每次记录 7–14 条 overrun。[分配计数、压力窗口和测试条件](../processing/rt_alloc/REPORT.md)
 
+## 管理器命令限位（2026-11-28）
+
+保留 `enforce_command_limits: true`。本机 N250 在 v2 假硬件静止保持、七个控制器和 1 kHz 下，开、关限位器各运行两次，每次采样 5,000 拍。开启时 `read → update → write` 每拍约 790 次分配，关闭时为 22 次。开启时计算耗时 P99 为 251–495 µs，关闭时为 289–291 µs。四次最大计算耗时均低于 1 ms。在 J4 下限处，开启限位器将向限位外施加的 −0.043286 N·m 前馈限制为 0。真机最坏周期仍需实测。[控制组测量方法及完整数据](../processing/fix_r2/summary_ctrl.md)
+
 ## 后续可选
 
 - `isolcpus=3 nohz_full=3 rcu_nocbs=3` 隔离一个核给 `ros2_control_node`，并以 `cpu_affinity` 参数绑定

@@ -4,6 +4,7 @@
 
 import argparse
 from contextlib import ExitStack
+from threading import Thread
 import time
 
 import rclpy
@@ -12,13 +13,15 @@ from controller_manager.controller_manager_services import service_caller
 from controller_manager_msgs.srv import ListControllers, SwitchController
 from openarm_command_gateway.gateway import SIDES, measured_holds
 from openarm_control_msgs.srv import SetControlMode
+from openarm_mit_bringup.motion_clients import ControlLease
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.duration import Duration
 from rclpy.time import Time
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.wait_for_message import wait_for_message
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
-from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+from trajectory_msgs.msg import JointTrajectory
 
 
 def spin_until(node, condition, timeout=5.0):
@@ -28,8 +31,13 @@ def spin_until(node, condition, timeout=5.0):
     return condition()
 
 
-def align_references(node, chain, resources):
-    pubs, direct, references = {}, {}, {}
+def require_control(lease):
+    if lease is not None and not lease.owns_control():
+        raise RuntimeError("Control lease expired during mode switch")
+
+
+def align_references(node, chain, resources, lease):
+    pubs, references = {}, {}
     for side in SIDES:
         jtc = f"/{side}_joint_trajectory_controller"
         if chain[side + "_mit_controller"].is_chained:
@@ -42,14 +50,9 @@ def align_references(node, chain, resources):
                 1,
             )
             resources.callback(node.destroy_subscription, sub)
-        else:
-            direct[side] = node.create_publisher(
-                JointTrajectoryPoint, f"/{side}_mit_controller/reference", 1
-            )
-            resources.callback(node.destroy_publisher, direct[side])
-    if not spin_until(
-        node, lambda: all(p.get_subscription_count() for p in [*pubs.values(), *direct.values()])
-    ):
+    if not pubs:
+        return
+    if not spin_until(node, lambda: all(p.get_subscription_count() for p in pubs.values())):
         raise TimeoutError("Reference subscribers unavailable")
     ok, msg = wait_for_message(
         JointState, node, "/joint_states", qos_profile=qos_profile_sensor_data, time_to_wait=2.0
@@ -60,29 +63,23 @@ def align_references(node, chain, resources):
     if holds is None:
         raise RuntimeError("Cannot align references without fresh, complete joint positions")
     sent = node.get_clock().now()
-    for side, hold in holds.items():
-        if side in direct:
-            direct[side].publish(hold.points[0])
-        else:
-            pubs[side].publish(hold)
+    for side, pub in pubs.items():
+        require_control(lease)
+        pub.publish(holds[side])
 
     def aligned():
         return all(
             s in references
             and Time.from_msg(references[s].header.stamp, sent.clock_type) >= sent
             and references[s].reference.positions == holds[s].points[0].positions
-            for s in SIDES
-            if s not in direct
+            for s in pubs
         )
 
     if not spin_until(node, aligned):
         raise TimeoutError("JTC did not confirm measured hold reference")
-    for pub in direct.values():
-        if not pub.wait_for_all_acked(Duration(seconds=1)):
-            raise TimeoutError("MIT did not receive measured reference")
 
 
-def set_control_law(node, mode, chain, resources):
+def set_control_law(node, mode, chain, resources, lease=None):
     clients, actual = {}, {}
     qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     for side in SIDES:
@@ -110,8 +107,11 @@ def set_control_law(node, mode, chain, resources):
         node.get_logger().info(f"left={mode}, right={mode}")
         return
     if mode == "impedance":
-        align_references(node, chain, resources)
-    replies = {s: c.call_async(SetControlMode.Request(mode=mode)) for s, c in clients.items()}
+        align_references(node, chain, resources, lease)
+    replies = {}
+    for side, client in clients.items():
+        require_control(lease)
+        replies[side] = client.call_async(SetControlMode.Request(mode=mode))
     spin_until(
         node,
         lambda: all(
@@ -127,7 +127,36 @@ def set_control_law(node, mode, chain, resources):
     node.get_logger().info(str(outcomes))
 
 
-def switch_mode(node, mode):
+def switch_mode(node, mode, lease=None):
+    if mode in ("gravity", "impedance"):
+        return apply_mode(node, mode, lease)
+    lease_node = rclpy.create_node("openarm_mode_lease")
+    executor = SingleThreadedExecutor()
+    executor.add_node(lease_node)
+    worker = Thread(target=executor.spin)
+    worker.start()
+    try:
+        lease = ControlLease(lease_node, "bringup")
+        if not lease.acquire_client.wait_for_service(timeout_sec=5.):
+            raise RuntimeError("Control gateway unavailable")
+        reply = lease.acquire_after_parking()
+        if not reply.granted:
+            raise RuntimeError(f"Mode switch refused: held by {reply.current_owner}")
+        try:
+            apply_mode(node, mode, lease)
+        except (RuntimeError, TimeoutError, KeyboardInterrupt):
+            lease.abandon()
+            node.get_logger().error("Mode switch unconfirmed; leaving lease to expire")
+            raise
+        if not lease.release():
+            raise RuntimeError("Mode switch lease release refused")
+    finally:
+        executor.shutdown()
+        worker.join()
+        lease_node.destroy_node()
+
+
+def apply_mode(node, mode, lease=None):
     listing = service_caller(
         node,
         "/controller_manager/list_controllers",
@@ -140,7 +169,7 @@ def switch_mode(node, mode):
     chain = {c.name: c for c in listing.controller}
     if mode in ("gravity", "impedance"):
         with ExitStack() as resources:
-            set_control_law(node, mode, chain, resources)
+            set_control_law(node, mode, chain, resources, lease)
         return
     names = [s + "_joint_trajectory_controller" for s in SIDES]
     states = [chain[n].state for n in names]
@@ -157,15 +186,17 @@ def switch_mode(node, mode):
         activate_asap=True,
         timeout=Duration(seconds=3).to_msg(),
     )
-    response = service_caller(
-        node,
-        "/controller_manager/switch_controller",
-        SwitchController,
-        request,
-        service_timeout=5.0,
-        call_timeout=5.0,
-        max_attempts=1,
-    )
+    switching = node.create_client(SwitchController, "/controller_manager/switch_controller")
+    try:
+        if not switching.wait_for_service(timeout_sec=5.):
+            raise RuntimeError("Controller switching service unavailable")
+        require_control(lease)
+        reply = switching.call_async(request)
+        if not spin_until(node, reply.done):
+            raise TimeoutError("Controller switch unconfirmed")
+        response = reply.result()
+    finally:
+        node.destroy_client(switching)
     if not response.ok:
         raise RuntimeError(response.message)
     node.get_logger().info(f"Switched to {mode}")

@@ -66,6 +66,14 @@
     constraints:
       stopped_velocity_tolerance: 0.05
       goal_time: 1.0
+      # Default endpoint error is twice the 0.01 rad precision requested by homing.
+      openarm_left_joint1: {goal: 0.02}
+      openarm_left_joint2: {goal: 0.02}
+      openarm_left_joint3: {goal: 0.02}
+      openarm_left_joint4: {goal: 0.02}
+      openarm_left_joint5: {goal: 0.02}
+      openarm_left_joint6: {goal: 0.02}
+      openarm_left_joint7: {goal: 0.02}
 
 /**/left_gripper_controller:
   ros__parameters:
@@ -120,6 +128,14 @@
     constraints:
       stopped_velocity_tolerance: 0.05
       goal_time: 1.0
+      # Default endpoint error is twice the 0.01 rad precision requested by homing.
+      openarm_right_joint1: {goal: 0.02}
+      openarm_right_joint2: {goal: 0.02}
+      openarm_right_joint3: {goal: 0.02}
+      openarm_right_joint4: {goal: 0.02}
+      openarm_right_joint5: {goal: 0.02}
+      openarm_right_joint6: {goal: 0.02}
+      openarm_right_joint7: {goal: 0.02}
 
 /**/right_gripper_controller:
   ros__parameters:

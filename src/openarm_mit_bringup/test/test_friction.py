@@ -88,3 +88,95 @@ def test_gripper_measurement_uses_loaded_friction_without_arm_writes(tmp_path, m
     finally:
         node.destroy_node()
         shutdown()
+
+
+def test_interrupted_scan_holds_fresh_full_arm():
+    from unittest.mock import Mock
+    node = Calibration.__new__(Calibration)
+    node.index, node.offset, node.finger = 1, 0, False
+    node.start = node.q = [0.] * 16
+    fresh = [.03, .2, .16, .4, 0., -.04, .08] * 2 + [0., 0.]
+    node.topic = "/left_mit_controller/reference"
+    node.check_publishers = Mock()
+    node.snapshot = lambda: setattr(node, 'q', fresh)
+    node.pub, node.move = Mock(), Mock()
+    node.recover()
+    msg = node.pub.publish.call_args.args[0]
+    assert list(msg.positions) == fresh[:7] and list(msg.velocities) == [0.] * 7
+    node.move.assert_not_called()
+
+
+def test_restore_after_lost_first_write_reply(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from friction_calibration import run
+    args = SimpleNamespace(side='left', joint='joint2', output=tmp_path, yes=True)
+    node = Mock(finger=False, mock=True, name='joint2', origin=0., lo=-.1, hi=.1,
+                q=[0.] * 16, index=1, speeds=[])
+    current = [0.8, 0.6]
+    def read(names):
+        return SimpleNamespace(values=[SimpleNamespace(double_value=v) for v in ([1.] + current if len(names) == 3 else current)])
+    node.arm_params.get_parameters.side_effect = read
+    node.param_result.side_effect = lambda r: r
+    def write(values):
+        current[:] = values
+        if values == [0., 0.]:
+            raise TimeoutError('lost reply after write')
+    node.set_scales.side_effect = write
+    node.restore_scales.side_effect = lambda values: Calibration.restore_scales(node, values)
+    with pytest.raises(TimeoutError, match='lost reply'):
+        run(node, args)
+    assert current == [.8, .6]
+    assert node.arm_params.get_parameters.call_args.args[0] == ['friction_scale', 'friction_static_scale']
+
+
+@pytest.mark.parametrize('matches', [True, False])
+def test_lost_restore_reply_requires_readback(matches):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    node = Mock()
+    node.set_scales.side_effect = TimeoutError()
+    expected = [.8, .6]
+    node.param_result.return_value.values = [SimpleNamespace(double_value=v) for v in (expected if matches else [0., 0.])]
+    if matches:
+        Calibration.restore_scales(node, expected)
+    else:
+        with pytest.raises(RuntimeError, match='Restored friction'):
+            Calibration.restore_scales(node, expected)
+    node.arm_params.get_parameters.assert_called_once_with(['friction_scale', 'friction_static_scale'])
+
+
+def test_calibration_distinguishes_standby_and_parking_gateway():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    node = Mock()
+    node.get_name.return_value = 'friction_calibration'
+    node.get_namespace.return_value = '/'
+    node.topic = '/left_gripper_controller/reference'
+    node.gateway = SimpleNamespace(parking=False, owner='')
+    node.get_publishers_info_by_topic.return_value = [SimpleNamespace(node_namespace='/', node_name=n)
+        for n in ('friction_calibration', 'command_gateway')]
+    Calibration.check_publishers(node, node.topic)
+    node.gateway.parking = True
+    with pytest.raises(RuntimeError, match='parking'):
+        Calibration.check_publishers(node, node.topic)
+
+
+def test_calibration_waits_for_gateway_endpoint_identity_only_before_motion(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import friction_calibration as calibration
+    node = Mock()
+    node.gateway = SimpleNamespace(parking=False, owner='')
+    node.topic = '/right_gripper_controller/reference'
+    topic = '/left_mit_controller/reference'
+    unknown = [SimpleNamespace(node_name='unknown', node_namespace='unknown')]
+    gateway = [SimpleNamespace(node_name='command_gateway', node_namespace='/')]
+    node.get_publishers_info_by_topic.side_effect = [unknown, gateway, unknown]
+    spin = Mock()
+    monkeypatch.setattr(calibration.rclpy, 'spin_once', spin)
+    Calibration.check_publishers(node, topic, wait_until=calibration.time.monotonic() + 1.)
+    spin.assert_called_once()
+    with pytest.raises(RuntimeError, match='Reference publisher conflict'):
+        Calibration.check_publishers(node, topic)
+    spin.assert_called_once()

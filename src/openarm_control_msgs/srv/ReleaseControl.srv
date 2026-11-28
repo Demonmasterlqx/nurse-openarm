@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# /openarm/control/release. Both owner and token must match the live lease.
+# /openarm/control/release. Both owner and token must match the live lease. Success starts parking for all four actuators.
 string owner
 string token
 ---

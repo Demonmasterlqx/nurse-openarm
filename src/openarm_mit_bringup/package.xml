@@ -7,9 +7,12 @@
   <maintainer email="minipc@linge-umi-nux-14.localdomain">linge</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>pybind11-dev</build_depend>
+  <depend>libfcl-dev</depend>
   <exec_depend>ament_index_python</exec_depend>
   <buildtool_depend>ament_cmake_python</buildtool_depend>
   <exec_depend>controller_manager</exec_depend>
+  <exec_depend>lifecycle_msgs</exec_depend>
   <exec_depend>controller_manager_msgs</exec_depend>
   <exec_depend>control_msgs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>

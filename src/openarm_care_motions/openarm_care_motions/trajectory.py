@@ -5,9 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.interpolate import BPoly
 
-SIDES = ("left", "right")
-JOINTS = [f"openarm_{s}_joint{j}" for s in SIDES for j in range(1, 8)]
-FINGERS = [f"openarm_{s}_finger_joint1" for s in SIDES]
+from openarm_mit_bringup.robot_model import FINGERS as FINGERS, JOINTS as JOINTS, SIDES as SIDES
+
 MIRROR = np.array([-1, -1, -1, 1, -1, -1, -1])
 MARGIN = 0.05
 HUG_GAP = 0.25

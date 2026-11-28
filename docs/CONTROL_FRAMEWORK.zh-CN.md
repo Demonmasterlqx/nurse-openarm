@@ -68,10 +68,10 @@ flowchart TD
 源码：`src/openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp`。
 
 1. `on_init()` 注册七轴和可选夹爪，保存驱动 `MotorLinkStats` 的引用。ros2_control xacro 参数 `feedback_timeout_ms` 默认 20 ms，可在每个系统的 preset 中覆盖。
-2. `on_configure()` 请求并接收状态。`on_activate()` 使能全部电机，等待 100 ms 收取回复，然后七轴和夹爪从各自最近一次的实测位置插值回零，时长约 2 s。激活时不检查每个关节是否已回包，没有回包的关节按位置 0 起步。激活真机会发送运动目标。
-3. 循环 `read()` 排空接收队列并更新实测状态。激活后的首次周期 `write()` 发出 MIT 命令时，各轴开始计时，收到回复后从该轴最近一次回复计时。超过 `feedback_timeout_ms` 时，默认 `feedback_timeout_action=warn`，控制器继续使用超时轴的最后一次反馈。告警记录关节名、无回复时长和累计超时段数，每个关节每秒最多一条。同一轴恢复回包后再次超时才另计一段。设为 `stop` 时，`read()` 记录错误并返回 `ERROR`，管理器停用该侧整臂，电机失能后手臂会变软。`read()` 还检查每个电机新收到的状态帧：状态码为 DISABLED（D[0] 高 4 位为 0）时，给该电机单独发一个使能帧，同一电机每 100 ms 最多一次，并记一条 WARN（每秒最多一条）。故障码（0x8 及以上）不做自动处理。使能帧在 `on_init()` 中预先生成，周期路径不分配内存。
-4. 控制器 `update()` 产生目标和增益。`write()` 发送 MIT 命令并收取已到达的早期回复，余下的在下拍更新前收取。周期读写的首帧等待均为 0 µs。
-5. `on_deactivate()` 重复三次禁用电机并接收反馈。
+2. 配置时查询各轴状态，`INACTIVE` 期间以反馈时限的一半为间隔继续查询，间隔最长 10 ms。`on_activate()` 非阻塞地读取已到达的反馈。所有轴的样本均新鲜且状态可用时，锁存实测位置并发送使能。缺轴或反馈过期时当次激活失败，日志列出轴名。
+3. 激活后，各轴须在 300 ms 内回报 `ENABLED`。周期 `read()` 按帧的内核接收时间检查逐轴超时。默认 `stop` 在使能确认超时、反馈过期或电机故障时撤销整侧命令权。`warn` 用于诊断，反馈中断后控制器仍可读到旧值。
+4. MIT bringup 将真机两侧硬件的初始状态设为 `INACTIVE`。在管理器周期查询反馈后，`activate_hardware` 调用 `set_hardware_component_state`，每 50 ms 重试尚未成功的一侧，激活总预算 2 s。两侧均激活后保持实测姿态，再由 spawner 激活七个控制器。超时则关闭 launch，驱动日志给出缺轴名。GenericSystem 直接启动 spawner。默认 `home:=true` 时，`openarm_home` 持 `bringup` 租约检查路径并回零。`home:=false` 跳过此步。控制器在 `update()` 中计算目标和增益，由硬件 `write()` 发送 MIT 命令。
+5. `stop`、停用和关机都先撤销整侧命令权并向各轴发送失能帧。后台每 10 ms 向未确认轴重试，最多 300 ms，逐轴记录 `DISABLED confirmed` 或 `DISABLED unconfirmed`。
 
 MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write()` 本身不实现机械臂逆动力学或重力补偿，也没有在该函数内计算最终电机力矩。默认位置控制器只更新 `q_des`；其余命令缓冲初始化为零。
 
@@ -99,7 +99,7 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 ## 上游入口需要注意的实际问题
 
 1. **MoveIt 夹爪 action 不匹配。** 两个版本的 `moveit_controllers.yaml` 指向 `GripperCommand` / `gripper_cmd`，但 demo 实际读取的 bringup YAML 将夹爪加载为 `JointTrajectoryController`，提供的是 `FollowJointTrajectory` / `follow_joint_trajectory`。直接发送夹爪轨迹与 MoveIt 夹爪执行不是同一条接口。应统一两侧接口后再验证 MoveIt 夹爪执行。
-2. **真机启动自动回零。** `Reached zero position` 表示约 2 s 的插值已结束。实际到位误差需从反馈读取，夹爪回零仍使用硬件固定增益。
+2. **硬件激活只建立实测保持。** MIT 入口由持有 `bringup` 租约的回零程序检查双臂和指位，收到各 action 的到位结果后报告 `Startup homing complete`。回零失败会关闭 launch。
 3. **模型版本不等于电机型号切换。** launch 支持 v1/v2，URDF 也传递 `arm_type`，但当前硬件 `parse_config()` 不读取该参数，始终使用头文件固定的电机型号与 CAN ID；实际硬件需单独核对。
 4. **反馈超时的覆盖范围。** 逐轴超时检测只监测回包时效。电机故障码、指尖夹持力和机械到位误差仍需单独检查。
 5. **命名空间支持不一致。** 普通 bringup 使用 `arm_prefix` 设置节点命名空间，默认 YAML 用 `/**/` 匹配；它不会改 URDF 的左右关节名或 TF frame ID。MoveIt demo 虽声明 `arm_prefix`，节点和 spawner 仍使用根命名空间。

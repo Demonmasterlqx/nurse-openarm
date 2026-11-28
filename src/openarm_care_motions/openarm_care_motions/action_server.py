@@ -82,9 +82,11 @@ class MotionServer(Node):
         sides = SIDES if name in ("salute", "handover") else ("",)
         if name not in NAMES or req.side not in sides or not 0 < req.speed_scale <= 1:
             return Result.INVALID_GOAL, "invalid motion, side or speed scale"
-        reply = self.lease.acquire()
+        reply = self.lease.acquire_after_parking()
         if not reply.granted:
-            return Result.NOT_OWNER, f"control held by {reply.current_owner}"
+            if reply.current_owner:
+                return Result.NOT_OWNER, f"control held by {reply.current_owner}"
+            return Result.BUSY, "gateway reserved or parking"
         try:
             if handle.is_cancel_requested:
                 return Result.CANCELED, "canceled before playback"
@@ -100,9 +102,9 @@ class MotionServer(Node):
             )
         finally:
             try:
-                if not self.lease.release():
-                    self.get_logger().warning("Control lease was already lost at release")
-            except TimeoutError as exc:
+                if not self.motion.controllers.finish(self.lease):
+                    self.get_logger().warning("Control handoff deferred to gateway parking")
+            except (TimeoutError, RuntimeError) as exc:
                 self.get_logger().warning(f"Lease release unconfirmed: {exc}")
 
     def execute(self, handle):

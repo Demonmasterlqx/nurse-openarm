@@ -7,7 +7,7 @@ from math import acos, dist
 
 from action_msgs.msg import GoalStatus, GoalStatusArray
 from builtin_interfaces.msg import Duration
-from control_msgs.msg import DynamicJointState
+from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (BoundingVolume, Constraints, JointConstraint, MoveItErrorCodes,
                              OrientationConstraint, PositionConstraint)
@@ -20,6 +20,7 @@ from sensor_msgs.msg import JointState
 from shape_msgs.msg import SolidPrimitive
 from trajectory_msgs.msg import JointTrajectoryPoint
 
+from openarm_mit_bringup.openarm_mode import switch_mode
 from smoke_common import result, run_smoke, service, until, wait_for_chain
 
 
@@ -82,6 +83,36 @@ def check(node, arm_type):
         return True
 
     until(node, 'MoveIt failed to execute the measured hold through the left JTC', holding, timeout=10)
+
+    switch_mode(node, 'gravity')
+    initial = [measured[j] for j in LEFT]
+    target = initial.copy()
+    target[3] += 0.4
+    hold.trajectory.joint_trajectory.points = [
+        JointTrajectoryPoint(positions=initial),
+        JointTrajectoryPoint(positions=target, time_from_start=Duration(sec=5))]
+    tracking = []
+    def sample_gravity(msg):
+        i = msg.joint_names.index(LEFT[3])
+        tracking.append((msg.reference.positions[i], msg.feedback.positions[i]))
+    state_sub = node.create_subscription(JointTrajectoryControllerState,
+        '/left_joint_trajectory_controller/controller_state', sample_gravity, 1)
+    statuses = set()
+    status_sub = node.create_subscription(GoalStatusArray,
+        '/left_joint_trajectory_controller/follow_joint_trajectory/_action/status',
+        lambda msg: statuses.update(s.status for s in msg.status_list), qos_profile_action_status_default)
+    moving = result(node, execution.send_goal_async(hold))
+    assert moving.accepted
+    reply = result(node, moving.get_result_async(), timeout=12.)
+    assert reply.status == GoalStatus.STATUS_ABORTED and reply.result.error_code.val == MoveItErrorCodes.CONTROL_FAILED, reply
+    until(node, 'JTC aborted the missed gravity target', lambda: GoalStatus.STATUS_ABORTED in statuses)
+    node.destroy_subscription(state_sub)
+    node.destroy_subscription(status_sub)
+    assert tracking and max(ref for ref, _ in tracking) >= target[3] - .001
+    assert max(abs(q - initial[3]) for _, q in tracking) < 1e-5
+    print(f'Gravity tracking: {len(tracking)} JTC samples, reference reached {target[3]:.3f}, '
+          f'feedback stayed {initial[3]:.3f}; JTC aborted, MoveIt CONTROL_FAILED.', flush=True)
+    switch_mode(node, 'impedance')
 
     def execute(group, constraints):
         goal = MoveGroup.Goal()

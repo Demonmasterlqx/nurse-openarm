@@ -103,7 +103,7 @@ v1 躯干碰撞网格顶部在 z=0.773 m，额前目标取 `(0.150, −0.090, 0.
 
 两档均要求距硬限位至少 0.05 rad、无自碰撞、首末帧为 `rest`。拥抱时双手在身体前方，两 TCP 相距至少 0.25 m，抓指全程张开至 0.044 m。
 
-档位与限值集中在 `trajectory.py`。以 20 ms 间隔加全部关键帧，在样条上求解析关节导数，用几何雅可比求 TCP 线速度。FCL 检查 URDF 所有碰撞三角网格，对网格应用带符号缩放和局部位姿，指关节随动；仅排除 v1 SRDF 标为 `Adjacent` 的机构接触对。跨臂以及活动臂与躯干均在检查范围内。交叉前臂的已知反例可触发碰撞。结果是离散姿态检查，仅覆盖机器人自身几何。
+档位与限值集中在 `trajectory.py`。以 20 ms 间隔加全部关键帧，在样条上求解析关节导数，用几何雅可比求 TCP 线速度。FCL 检查 URDF 所有碰撞三角网格，对网格应用带符号缩放和局部位姿，指关节随动；排除同一刚体的网格及 SRDF 标为 `Adjacent` 的机构接触对。跨臂以及活动臂与躯干均在检查范围内。交叉前臂的已知反例可触发碰撞。放行前还在同一空间采样网格上按实际播放速度生成每条取消停止段，逐段核对关节裕量及自碰撞。结果是离散姿态检查，仅覆盖机器人自身几何。
 
 假硬件开机时肘 J4 恰在 0 rad 硬下限。入口段允许从实测硬限位内的位置单调进入 `rest`，全程检查碰撞、速度和加速度；0.05 rad 裕量从 `rest` 首帧起对全动作执行。
 
@@ -114,7 +114,7 @@ source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 ```
 
-第二个终端加载相同环境，两侧 JTC、夹爪均 active 后启动服务。服务核对 v1 关节树并订阅两侧 MIT 的锁存 `control_mode`。
+第二个终端加载相同环境，两侧 JTC、夹爪均 active 后启动服务。服务从锁存的 `/robot_description` 建立 v1 运动学和碰撞模型并订阅两侧 MIT 的锁存 `control_mode`。
 
 ```bash
 source setup.bash
@@ -130,11 +130,11 @@ ros2 action send_goal --feedback /openarm/execute_care_motion openarm_control_ms
   '{motion_name: handover, side: left, speed_scale: 0.8, request_id: demo-1}'
 ```
 
-`handover.reach`、`handover.height`（底座系 m）、`wave.amplitude`（rad）和 `wave.cycles`（往返次数）是 `/care_motion_server` 的参数。播放前可用 `ros2 param set /care_motion_server handover.reach 0.47` 设置。服务执行期间的新请求返回 `BUSY`；VR 已持权时返回 `NOT_OWNER`。`/openarm/motion_manager/state` 的 `idle` 表示可接下一个目标。交权超时记入日志，已完成的运动保留原结果。
+`handover.reach`、`handover.height`（底座系 m）、`wave.amplitude`（rad）和 `wave.cycles`（往返次数）是 `/care_motion_server` 的参数。播放前可用 `ros2 param set /care_motion_server handover.reach 0.47` 设置。服务执行期间的新请求返回 `BUSY`；其他 owner 已持权时返回 `NOT_OWNER`。前一个动作刚释放控制权时，服务等待网关停车结束再申请一次，最多等待 6 s，超时返回 `TIMEOUT`。启动预留导致的空 owner 拒绝返回 `BUSY`。`/openarm/motion_manager/state` 的 `idle` 表示可接下一个目标。交权超时记入日志，已完成的运动保留原结果。
 
 双臂须处于阻抗控制。规划和发送前的关节反馈须在 120 ms 内，臂速不超过 0.05 rad/s，入口处指速不超过 0.0005 m/s。发送前逐轴核对起点，手臂允许偏差 0.01 rad，入口指位允许偏差 0.003 m。两侧 JTC 使用同一未来起点，至少提前 250 ms 确认接受。逐轴路径容差取关节安全裕量 0.05 rad，终点容差取 MoveIt 起点容差 0.01 rad。
 
-递物分段执行。双臂停稳并实测到达递交位后才张爪；实测开度距目标不超过 0.003 m 才下发撤回段。张开堵转且未到位时报告失败，手臂留在递交位。取消或执行失败会撤销未完成的夹爪目标。
+递物分段执行。双臂停稳并实测到达递交位后才从实测开度单调张爪；实测开度距目标不超过 0.003 m 才下发撤回段。张开堵转且未到位时报告失败，手臂留在递交位。播放器在请求接受前中断时按原 UUID 取消，等服务端明确拒绝或已接受目标进入终态才退出。取消或执行失败时服务端同时跟踪双臂和夹爪的接受及终态。5 s 内仍有未决目标时停止续租，由网关在过期后停车。
 
 离线预览可用 `/usr/bin/python3 src/openarm_care_motions/scripts/preview.py processing/care_motions/preview`；假硬件 `smoke_motion.py` 使用同一 action，检查实际关节运动并输出左右 JTC 逐轴峰值跟踪误差。
 

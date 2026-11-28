@@ -1,51 +1,20 @@
-"""Sample the splines against the v1 URDF, including both mimic fingers."""
-
-from itertools import combinations
-from xml.etree import ElementTree as ET
-
-from ament_index_python.packages import get_package_share_path
+"""Check the care motion envelope and self-collision."""
 import numpy as np
-
-from _care_collision import CollisionMeshes
-from .model import origin, vector
+from openarm_mit_bringup.robot_model import CollisionCheck
 from .trajectory import ACTION_PROFILES, HUG_GAP, LIMITS, MARGIN, OPEN, SIDES
 
 
-def stl_triangles(path):
-    dtype = [("normal", "<f4", 3), ("vertices", "<f4", (3, 3)), ("attribute", "<u2")]
-    with path.open("rb") as f:
-        f.seek(80)
-        count = np.fromfile(f, "<u4", 1).item()
-        return np.fromfile(f, dtype, count)["vertices"]
-
-
-class SafetyCheck:
-    def __init__(self, model):
-        self.model = model
-        self.links, triangles = [], []
-        for link in model.root.findall("link"):
-            for c in link.findall("collision"):
-                mesh = c.find("geometry/mesh")
-                local = origin(c.find("origin"))
-                path = model.share / mesh.get("filename").removeprefix(
-                    "package://openarm_description/"
-                )
-                xyz = stl_triangles(path) * vector(mesh, "scale")
-                triangles.append(xyz @ local[:3, :3].T + local[:3, 3])
-                self.links.append(link.get("name"))
-        config = get_package_share_path("openarm_bimanual_moveit_config")
-        srdf = ET.parse(config / "config/openarm_v1.0/openarm_bimanual.srdf")
-        excluded = {
-            frozenset((p.get("link1"), p.get("link2")))
-            for p in srdf.findall("disable_collisions")
-            if p.get("reason") == "Adjacent"
-        }
-        pairs = [
-            (i, j)
-            for i, j in combinations(range(len(self.links)), 2)
-            if frozenset((self.links[i], self.links[j])) not in excluded
-        ]
-        self.meshes = CollisionMeshes(triangles, pairs)
+class SafetyCheck(CollisionCheck):
+    def check_stop_bounds(self, q, entry):
+        lo, hi = self.model.bounds.T
+        lower, upper = lo.copy(), hi.copy()
+        lower[:14] += MARGIN
+        upper[:14] -= MARGIN
+        if entry:
+            lower = np.maximum(lo, np.minimum(lower, q[0]))
+            upper = np.minimum(hi, np.maximum(upper, q[0]))
+        if np.any(q < lower - 1e-12) or np.any(q > upper + 1e-12):
+            raise ValueError("cancel stop exceeds joint clearance")
 
     def validate(self, trajectory, name, entry=False):
         t = trajectory.grid()
@@ -84,10 +53,7 @@ class SafetyCheck:
             or min(p[moving, 0].min() for p in tcp) <= 0
         ):
             raise ValueError("hug requires open fingers, forward TCPs and torso clearance")
-        hit = self.meshes.first_contact(np.stack([poses[k] for k in self.links], axis=1))
-        if hit is not None:
-            sample, i, j = hit
-            raise ValueError(f"collision at {t[sample]:.2f}s: {self.links[i]} / {self.links[j]}")
+        self.check_collisions(q, t, poses)
         return dict(
             samples=len(t),
             margin=float(margin),

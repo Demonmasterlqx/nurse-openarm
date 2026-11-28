@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from openarm_mit_common import BRINGUP_CONFIG, control_nodes, launch_description, rviz_node
 
 
-def launch_nodes(version, xacro_path, mappings, control_mode, home):
+def launch_nodes(version, xacro_path, mappings, control_mode, home, after_home):
     config = Path('config') / f'openarm_v{version}.0'
     moveit = (
         MoveItConfigsBuilder('openarm', package_name='openarm_bimanual_moveit_config')
@@ -27,6 +27,7 @@ def launch_nodes(version, xacro_path, mappings, control_mode, home):
     # Jazzy expands the preset once. Both control nodes receive the same XML as move_group.
     parameters = [moveit.to_dict()]
     return control_nodes(version, moveit.robot_description, control_mode, home, after_home=[
+        *after_home,
         Node(package='moveit_ros_move_group', executable='move_group', output='screen',
              parameters=parameters),
         rviz_node(moveit.package_path / config / 'moveit.rviz', parameters),

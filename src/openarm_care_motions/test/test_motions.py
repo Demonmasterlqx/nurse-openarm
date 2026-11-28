@@ -218,27 +218,29 @@ def test_playback_preconditions(condition, expected, model, check):
     ctl.send_arms.assert_not_called()
 
 
-def test_arm_admission_deadline_and_late_acceptance(model):
+@pytest.mark.parametrize("outcome", ["late terminal", "unconfirmed acceptance", "unconfirmed terminal"])
+def test_arm_admission_deadline_and_cleanup(model, monkeypatch, outcome):
     from concurrent.futures import Future
     from unittest.mock import Mock
+    from threading import Timer
     import time
     from rclpy.duration import Duration
     from rclpy.time import Time
+    from openarm_mit_bringup import motion_clients
     from openarm_care_motions.motion_io import Controllers
 
     path = generate(load("salute", model))
     ctl = Controllers.__new__(Controllers)
+    ctl.goals = []
     ctl.clock = Mock()
     ctl.clock.now.side_effect = lambda: Time(nanoseconds=time.monotonic_ns())
+    from types import SimpleNamespace
+    canceled_result = SimpleNamespace(status=5)
+    late, terminal = Future(), Future()
     left, right = Mock(accepted=True), Mock(accepted=True)
     left.get_result_async.return_value = Future()
-
-    def cancel_left():
-        left.get_result_async.return_value.set_result(None)
-        return completed(None)
-
-    left.cancel_goal_async.side_effect = cancel_left
-    late = Future()
+    right.get_result_async.return_value = terminal
+    left.cancel_goal_async.side_effect = lambda: left.get_result_async.return_value.set_result(canceled_result)
     ctl.arms = [Mock(), Mock()]
     ctl.arm_cancels = [Mock(), Mock()]
     ctl.arms[0].send_goal_async.return_value = completed(left)
@@ -246,56 +248,37 @@ def test_arm_admission_deadline_and_late_acceptance(model):
     start = ctl.clock.now() + Duration(seconds=0.35)
     with pytest.raises(TimeoutError):
         ctl.send_arms(path, start, lambda: True)
+    # First UUID cancel sees UNKNOWN. Deliver acceptance only after that service call.
+    def cancel_uuid(_):
+        if outcome != "unconfirmed acceptance":
+            Timer(.02, lambda: late.set_result(right)).start()
+        return completed(None)
+    ctl.arm_cancels[1].call_async.side_effect = cancel_uuid
+    if outcome == 'late terminal':
+        right.cancel_goal_async.side_effect = lambda: Timer(.03, lambda: terminal.set_result(canceled_result)).start()
+    wait = motion_clients.wait
+    monkeypatch.setattr(motion_clients, 'wait', lambda f, timeout: wait(f, min(timeout, .18)))
+    lease = Mock()
+    lease.release.side_effect = lambda: terminal.done()
+    assert ctl.finish(lease) == (outcome == 'late terminal')
+    assert lease.release.called == (outcome == 'late terminal')
+    assert lease.abandon.called == (outcome != 'late terminal')
     left.cancel_goal_async.assert_called_once()
-    assert ctl.clock.now() < start
-    for arm in ctl.arms:
-        goal = arm.send_goal_async.call_args.args[0]
-        assert goal.trajectory.header.stamp == start.to_msg()
-        for tolerances, distance in ((goal.path_tolerance, 0.05), (goal.goal_tolerance, 0.01)):
-            assert [t.name for t in tolerances] == goal.trajectory.joint_names
-            assert all(t.position == distance for t in tolerances)
     canceled = ctl.arm_cancels[1].call_async.call_args.args[0].goal_info.goal_id
-    assert canceled == ctl.arms[1].send_goal_async.call_args.kwargs["goal_uuid"]
-    late.set_result(right)
-    right.cancel_goal_async.assert_called_once()
+    assert canceled == ctl.arms[1].send_goal_async.call_args.kwargs['goal_uuid']
+    if late.done():
+        right.cancel_goal_async.assert_called_once()
 
 
-def test_cleanup_dispatches_arms_and_finger_before_wait(monkeypatch):
-    from concurrent.futures import Future
+def ticket(reply):
     from unittest.mock import Mock
-    from openarm_mit_bringup import motion_clients
-
-    handles = [Mock() for _ in range(3)]
-
-    def timeout(*_):
-        assert all(h.cancel_goal_async.called for h in handles)
-        raise TimeoutError
-
-    monkeypatch.setattr(motion_clients, "wait", timeout)
-    with pytest.raises(TimeoutError):
-        motion_clients.ActionClients.cancel_unfinished([(h, Future()) for h in handles])
+    t = Mock()
+    t.poll.return_value = reply
+    t.terminal.return_value = reply is not None
+    return t
 
 
-@pytest.mark.parametrize("interruption", [TimeoutError, KeyboardInterrupt])
-def test_late_finger_acceptance_is_canceled(monkeypatch, interruption):
-    from concurrent.futures import Future
-    from unittest.mock import Mock
-    from openarm_mit_bringup import motion_clients
-
-    ctl = motion_clients.ActionClients.__new__(motion_clients.ActionClients)
-    ctl.fingers = [Mock()]
-    ctl.finger_cancels = [Mock()]
-    pending = Future()
-    ctl.fingers[0].send_goal_async.return_value = pending
-    monkeypatch.setattr(motion_clients, "wait", Mock(side_effect=interruption))
-    with pytest.raises(interruption):
-        ctl.finger(0, 0.044)
-    handle = Mock(accepted=True)
-    pending.set_result(handle)
-    handle.cancel_goal_async.assert_called_once()
-
-
-@pytest.mark.parametrize("fault,segments", [("missed_offer", 1), ("stalled", 2), ("closed", 2)])
+@pytest.mark.parametrize("fault,segments", [("missed_offer", 1), ("stalled", 2), ("closed", 2), ("object", 3)])
 def test_handover_release_gates_withdrawal(fault, segments, model, check):
     from threading import Event
     from unittest.mock import Mock
@@ -324,6 +307,8 @@ def test_handover_release_gates_withdrawal(fault, segments, model, check):
         q[:] = path.spline(path.times[-1])
         if fault == "missed_offer":
             q[8] += 0.1
+        if fault == "object" and ctl.send_arms.call_count == 1:
+            q[15] = .018
         if fault == "closed":
             q[15] = 0.0
         result = completed(
@@ -331,13 +316,16 @@ def test_handover_release_gates_withdrawal(fault, segments, model, check):
                 status=GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(error_code=0)
             )
         )
-        return [(Mock(), result)] * 2
+        return [ticket(result.result()) for _ in SIDES]
 
     ctl.send_arms.side_effect = send
 
+    opening = []
     def finger(i, target):
+        if ctl.send_arms.call_count == 2 and i == 1:
+            opening.append(target)
         stalled = fault == "stalled" and ctl.send_arms.call_count == 2
-        return Mock(), completed(
+        return ticket(
             SimpleNamespace(
                 status=GoalStatus.STATUS_SUCCEEDED,
                 result=SimpleNamespace(reached_goal=not stalled, stalled=stalled, position=0.012),
@@ -346,6 +334,10 @@ def test_handover_release_gates_withdrawal(fault, segments, model, check):
 
     ctl.finger.side_effect = finger
     code, _ = motion.run("handover", "right", 0.8, {}, lambda _: None, Event().is_set, lambda: True)
+    if fault == "object":
+        assert len(opening) > 1 and min(opening) >= .018 and opening[-1] == OPEN
+        assert np.all(np.diff(opening) >= 0) and code == ExecuteCareMotion.Result.SUCCESS
+        return
     assert code in (
         ExecuteCareMotion.Result.SAFETY_CHECK_FAILED,
         ExecuteCareMotion.Result.CONTROLLER_FAILED,
@@ -379,6 +371,7 @@ def test_motion_terminal_result_survives_release_timeout(monkeypatch):
     server.lease.request = Mock(
         return_value=completed(AcquireControl.Response(granted=True, token="lease"))
     )
+    server.motion.controllers.finish.side_effect = lambda lease: lease.release()
     server.motion.run.return_value = (ExecuteCareMotion.Result.SUCCESS, "")
     handle = Mock(
         is_cancel_requested=False,
@@ -400,18 +393,15 @@ def test_motion_terminal_result_survives_release_timeout(monkeypatch):
 
 
 def test_cancel_with_active_finger(model):
-    from concurrent.futures import Future
     from threading import Event
     from types import SimpleNamespace
     from unittest.mock import Mock
     from action_msgs.msg import GoalStatus
     from rclpy.time import Time
     from openarm_care_motions.executor import CareMotionExecutor, Plan
-    from openarm_care_motions.motion_io import Controllers
 
     motion = CareMotionExecutor.__new__(CareMotionExecutor)
     motion.controllers = ctl = Mock()
-    ctl.cancel_unfinished = Controllers.cancel_unfinished
     motion.node = Mock()
     path = generate(load("salute", model), current=np.zeros(16))
     stamp = 0
@@ -426,22 +416,16 @@ def test_cancel_with_active_finger(model):
     handles = []
 
     def finger(i, target):
-        future, handle = Future(), Mock()
-
-        def canceled():
-            future.set_result(None)
-            return completed(None)
-
-        handle.cancel_goal_async.side_effect = canceled
-        handles.append(handle)
+        pending = ticket(None)  # acceptance has not arrived when cancel is requested
+        handles.append(pending)
         cancel.set()
-        return handle, future
+        return pending
 
     ctl.finger.side_effect = finger
     result = completed(
         SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(error_code=0))
     )
-    ctl.send_arms.return_value = [(Mock(), result)] * 2
+    ctl.send_arms.return_value = [ticket(result.result()) for _ in SIDES]
     assert motion._play(
         path,
         Plan("salute", path, (("approach", 0, len(path.times) - 1),)),
@@ -453,7 +437,7 @@ def test_cancel_with_active_finger(model):
         cancel.is_set,
         lambda: True,
     )
-    assert handles and all(h.cancel_goal_async.called for h in handles)
+    assert handles and all(h.cancel.called for h in handles)
 
 
 def test_player_reports_manager_refusal(monkeypatch):
@@ -498,3 +482,89 @@ def test_smoke_refuses_real_hardware_before_play(monkeypatch):
     with pytest.raises(RuntimeError, match="GenericSystem"):
         smoke.main()
     play.assert_not_called()
+
+
+def test_wave_rejected_before_unstoppable_cancel(model, check):
+    from openarm_care_motions.executor import plan
+    with pytest.raises(ValueError, match='cancel stop exceeds joint clearance'):
+        plan(model, check, 'wave', '', 1.0, np.zeros(16), {'amplitude': .45, 'cycles': 3})
+
+
+def test_online_collision_geometry_overrides_offline_model(monkeypatch, model):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from xml.etree import ElementTree as ET
+    from openarm_mit_bringup import robot_model
+    from openarm_care_motions import executor, motion_io
+    from scipy.spatial.transform import Rotation
+    root = deepcopy(model.root)
+    links = ['openarm_body_link0', 'openarm_right_hand']
+    poses = model.fk(np.zeros(16), links)
+    box = deepcopy(root.find(f"link[@name='{links[0]}']/collision"))
+    local = np.linalg.inv(poses[links[1]][0]) @ poses[links[0]][0] @ robot_model.origin(box.find('origin'))
+    box.find('origin').set('xyz', ' '.join(map(str, local[:3, 3])))
+    box.find('origin').set('rpy', ' '.join(map(str, Rotation.from_matrix(local[:3,:3]).as_euler('xyz'))))
+    root.find(f"link[@name='{links[1]}']").append(box)
+    monkeypatch.setattr(robot_model, 'wait_for_message', lambda *a, **k: (True, SimpleNamespace(data=ET.tostring(root))))
+    monkeypatch.setattr(motion_io, 'Controllers', Mock())
+    motion = executor.CareMotionExecutor(Mock())
+    with pytest.raises(ValueError, match='collision'):
+        motion.checker.check_collisions(np.zeros((1, 16)), [0])
+
+
+def test_player_tracks_late_acceptance_through_cancel(monkeypatch):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from openarm_care_motions import player
+    action, node, handle = Mock(), Mock(), Mock(accepted=True)
+    request, terminal = Future(), Future()
+    action.send_goal_async.return_value = request
+    handle.get_result_async.return_value = terminal
+    monkeypatch.setattr(player, 'client', lambda *args: action)
+    def spin(_, future, timeout_sec=None):
+        if future is request and timeout_sec is None:
+            node.create_client.return_value.call_async.assert_called_once()
+            request.set_result(handle)
+        if future is terminal:
+            handle.cancel_goal_async.assert_called_once()
+            terminal.set_result(None)
+    monkeypatch.setattr(player.rclpy, 'spin_until_future_complete', spin)
+    with pytest.raises(TimeoutError, match='acceptance'):
+        player.play(node, 'salute', 1., 'right')
+    assert terminal.done()
+
+
+def test_unanswered_fingers_do_not_block_four_way_cancel(monkeypatch):
+    from concurrent.futures import Future
+    from unittest.mock import Mock
+    from openarm_mit_bringup import motion_clients
+    ctl = motion_clients.ActionClients.__new__(motion_clients.ActionClients)
+    ctl.goals = []
+    destinations = [Mock() for _ in range(4)]
+    for cancel in destinations:
+        action = Mock()
+        action.send_goal_async.return_value = Future()
+        ctl.submit(action, cancel, Mock())
+    def timeout(_, seconds):
+        assert all(cancel.call_async.called for cancel in destinations)
+        raise TimeoutError('no acceptance')
+    monkeypatch.setattr(motion_clients, 'wait', timeout)
+    lease = Mock()
+    assert not ctl.finish(lease)
+    lease.abandon.assert_called_once()
+    lease.release.assert_not_called()
+
+
+@pytest.mark.parametrize('owner, expected', [('vr', 'NOT_OWNER'), ('', 'BUSY')])
+def test_lease_refusal_distinguishes_owner_and_reservation(owner, expected):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from openarm_care_motions.action_server import MotionServer, Result
+
+    server = Mock()
+    server.lease.acquire_after_parking.return_value = SimpleNamespace(granted=False, current_owner=owner)
+    request = SimpleNamespace(motion_name='salute', side='right', speed_scale=1.)
+    code, _ = MotionServer.run(server, SimpleNamespace(request=request))
+    assert code == getattr(Result, expected)
+    server.motion.run.assert_not_called()

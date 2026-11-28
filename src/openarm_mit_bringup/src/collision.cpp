@@ -60,7 +60,7 @@ class CollisionMeshes {
   std::vector<Pair> pairs_;
 };
 
-PYBIND11_MODULE(_care_collision, m) {
+PYBIND11_MODULE(_openarm_collision, m) {
   py::class_<CollisionMeshes>(m, "CollisionMeshes")
     .def(py::init<const std::vector<py::array_t<double>>&, const std::vector<Pair>&>())
     .def("first_contact", &CollisionMeshes::first_contact);

@@ -10,13 +10,15 @@ from xml.etree import ElementTree as ET
 from action_msgs.msg import GoalStatus
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import DynamicJointState, JointTolerance, JointTrajectoryControllerState
+from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from controller_manager_msgs.srv import SwitchController
 from openarm_control_msgs.msg import ControlOwner
 from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from rclpy.wait_for_message import wait_for_message
 from openarm_mit_bringup.openarm_mode import switch_mode
+from openarm_mit_bringup.robot_model import POSE_TOLERANCE
 from rclpy.action import ActionClient
+from rclpy.time import Time
 from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
@@ -24,7 +26,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from smoke_common import controllers, result, run_smoke, service, until, wait_for_chain
+from smoke_common import wait_for_idle, controllers, result, run_smoke, service, until, wait_for_chain
 
 
 MIT = 'left_mit_controller'
@@ -98,7 +100,12 @@ def check(node, arm_type):
         JointTrajectoryPoint(positions=offset, time_from_start=Duration(nanosec=200_000_000))]))
     handle = result(node, client.send_goal_async(displacement))
     assert handle.accepted
-    assert result(node, handle.get_result_async()).status == GoalStatus.STATUS_SUCCEEDED
+    action = result(node, handle.get_result_async())
+    assert action.result.error_code == FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
+    # Re-establish an offset reference after JTC has aborted its action.
+    topic = node.create_publisher(JointTrajectory, f'/{JTC}/joint_trajectory', 1)
+    until(node, 'JTC topic connected', lambda: topic.get_subscription_count())
+    topic.publish(displacement.trajectory)
     until(node, 'JTC reference displaced from gravity feedback', lambda:
           len(jtc_error) == 7 and abs(jtc_error[3] - offset[3]) < 1e-6)
     print('Chained gravity -> impedance, left JTC reference - feedback [rad]:', jtc_error)
@@ -136,7 +143,7 @@ def check(node, arm_type):
     assert ok
     lower = float(ET.fromstring(description.data).find(f"joint[@name='{JOINTS[3]}']/limit").get('lower'))
     goal.trajectory.points[0].positions[3] = lower - 0.2
-    goal.goal_tolerance = [JointTolerance(name=n, position=0.01) for n in JOINTS]
+    assert not goal.goal_tolerance
     samples = []
     def sample_limit(msg):
         samples.append(msg.position[msg.name.index(JOINTS[3])])
@@ -168,15 +175,14 @@ def check(node, arm_type):
     held = measured[JOINTS[3]]
     until(node, 'observe expired lease hold', lambda: time.monotonic() > held_time + 0.65)
     assert held < 0.95 and abs(measured[JOINTS[3]] - held) < 1e-5, (held, measured[JOINTS[3]])
+    release_sent = node.get_clock().now()
     assert result(node, release.call_async(ReleaseControl.Request(owner='vr', token=lease.token))).released
 
-    switch_mode(node, 'teleop')
-    teleop = controllers(node, listing)
-    for side in ('left', 'right'):
-        mit = teleop[side + '_mit_controller']
-        assert mit.state == 'active' and not mit.is_chained
-        assert teleop[side + '_joint_trajectory_controller'].state == 'inactive'
-        assert teleop[side + '_gripper_controller'].state == 'active'
+    owners = []
+    node.create_subscription(ControlOwner, '/openarm/control/owner', owners.append,
+                             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    until(node, 'VR release parking complete', lambda: owners and not owners[-1].owner and not owners[-1].parking
+          and Time.from_msg(owners[-1].header.stamp, release_sent.clock_type) >= release_sent)
     gripper = '/right_gripper_controller'
     state_fields = {}
     node.create_subscription(DynamicJointState, gripper + '/controller_state',
@@ -189,6 +195,52 @@ def check(node, arm_type):
     until(node, 'gripper reaches its URDF limit', lambda: state_fields.get('goal') == endpoint
           and state_fields['kp'] == kp and state_fields['allowed_error'] == error
           and abs(state_fields['feedback/position'] - endpoint) < 1e-6)
+    fixtures = []
+    for side, elbow in [('left', .25), ('right', .35)]:
+        arm = ActionClient(node, FollowJointTrajectory, f'/{side}_joint_trajectory_controller/follow_joint_trajectory')
+        assert arm.wait_for_server(timeout_sec=5), side
+        trajectory = JointTrajectory(joint_names=[j.replace('left', side) for j in JOINTS], points=[
+            JointTrajectoryPoint(positions=[0., 0., 0., elbow, 0., 0., 0.], time_from_start=Duration(sec=1))])
+        handle = result(node, arm.send_goal_async(FollowJointTrajectory.Goal(trajectory=trajectory)))
+        assert handle.accepted, side
+        fixtures.append((side, handle.get_result_async()))
+    for side, future in fixtures:
+        outcome = result(node, future)
+        assert outcome.status == GoalStatus.STATUS_SUCCEEDED, (side, outcome.result)
+    left_finger = node.create_publisher(Float64, '/left_gripper_controller/reference', 1)
+    until(node, 'left gripper fixture subscriber', lambda: left_finger.get_subscription_count())
+    left_endpoint = abs(endpoint)  # Both left grippers open in the positive direction.
+    left_finger.publish(Float64(data=left_endpoint))
+    fingers = [f'openarm_{s}_finger_joint1' for s in ('left', 'right')]
+    until(node, 'both arms and grippers at a nonzero pose', lambda:
+          abs(measured[JOINTS[3]] - .25) < 1e-5 and abs(measured['openarm_right_joint4'] - .35) < 1e-5
+          and abs(measured[fingers[0]] - left_endpoint) < 1e-5
+          and abs(measured[fingers[1]] - endpoint) < 1e-5)
+    with subprocess.Popen(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home']) as homing:
+        until(node, 'bringup owns homing lease', lambda: any(m.owner == 'bringup' for m in owners), timeout=20)
+        assert not result(node, acquire.call_async(AcquireControl.Request(owner='vr', lease_s=1.))).granted
+        assert homing.wait(timeout=30) == 0
+    until(node, 'homing release parking complete', lambda: not owners[-1].owner and not owners[-1].parking)
+    ok, sample = wait_for_message(JointState, node, '/joint_states', time_to_wait=2., qos_profile=qos_profile_sensor_data)
+    assert ok, 'Missing measured pose after homing parking'
+    parked = dict(zip(sample.name, sample.position))
+    arm_error = max(abs(parked[n]) for n in JOINTS + [j.replace('left', 'right') for j in JOINTS])
+    assert arm_error <= POSE_TOLERANCE, arm_error
+    for side, finger in zip(('left', 'right'), fingers):
+        gripper = AsyncParameterClient(node, f'/{side}_gripper_controller')
+        tolerance = result(node, gripper.get_parameters(['goal_tolerance'])).values[0].double_value
+        assert abs(parked[finger]) <= tolerance, (finger, parked[finger], tolerance)
+    print(f'PASS: nonzero homing and VR exclusion; parked arm error {arm_error:.6f} rad, '
+          f'finger positions {[parked[f] for f in fingers]}', flush=True)
+
+    switch_mode(node, 'teleop')
+    wait_for_idle(node)
+    teleop = controllers(node, listing)
+    for side in ('left', 'right'):
+        mit = teleop[side + '_mit_controller']
+        assert mit.state == 'active' and not mit.is_chained
+        assert teleop[side + '_joint_trajectory_controller'].state == 'inactive'
+        assert teleop[side + '_gripper_controller'].state == 'active'
     direct = node.create_publisher(JointTrajectoryPoint, f'/{MIT}/reference', 1)
     until(node, 'direct reference subscription', lambda: direct.get_subscription_count() == 1)
     switch_mode(node, 'gravity')
@@ -199,7 +251,8 @@ def check(node, arm_type):
     print('Independent gravity -> impedance, left reference - feedback [rad]:',
           [q - measured[j] for q, j in zip(target, JOINTS)])
     switch_mode(node, 'impedance')
-    until(node, 'direct mode holds measured pose', lambda: both_modes('impedance') and abs(measured[JOINTS[3]] - held) < 1e-5)
+    until(node, 'direct mode holds measured pose', lambda: both_modes('impedance') and abs(measured[JOINTS[3]] - held) < 1e-5
+          and abs(field('reference/position')[3] - held) < 1e-5)
     direct.publish(JointTrajectoryPoint(positions=target))
     until(node, 'direct position command', lambda: abs(measured[JOINTS[3]] - 0.25) < 1e-5
           and field('reference/position') == target)
@@ -224,30 +277,6 @@ def check(node, arm_type):
     wait_for_chain(node)
     print('PASS: reactivation holds the measured pose and discards the inactive reference.')
 
-    right_arm = node.create_publisher(JointTrajectory, '/right_joint_trajectory_controller/joint_trajectory', 1)
-    left_finger = node.create_publisher(Float64, '/left_gripper_controller/reference', 1)
-    until(node, 'nonzero homing fixture subscribers', lambda:
-          right_arm.get_subscription_count() and left_finger.get_subscription_count())
-    right_arm.publish(JointTrajectory(joint_names=[j.replace('left', 'right') for j in JOINTS], points=[
-        JointTrajectoryPoint(positions=[0., 0., 0., .35, 0., 0., 0.], time_from_start=Duration(sec=1))]))
-    left_endpoint = abs(endpoint)  # Both left grippers open in the positive direction.
-    left_finger.publish(Float64(data=left_endpoint))
-    fingers = [f'openarm_{s}_finger_joint1' for s in ('left', 'right')]
-    until(node, 'both arms and grippers at a nonzero pose', lambda:
-          abs(measured[JOINTS[3]] - .25) < 1e-5 and abs(measured['openarm_right_joint4'] - .35) < 1e-5
-          and abs(measured[fingers[0]] - left_endpoint) < 1e-5
-          and abs(measured[fingers[1]] - endpoint) < 1e-5)
-    owners = []
-    node.create_subscription(ControlOwner, '/openarm/control/owner', lambda msg: owners.append(msg.owner),
-                             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    with subprocess.Popen(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home']) as homing:
-        until(node, 'bringup owns homing lease', lambda: 'bringup' in owners, timeout=20)
-        assert not result(node, acquire.call_async(AcquireControl.Request(owner='vr', lease_s=1.))).granted
-        assert homing.wait(timeout=30) == 0
-    joints = JOINTS + [j.replace('left', 'right') for j in JOINTS] + fingers
-    until(node, 'both arms and grippers homed and released', lambda:
-          owners[-1] == '' and max(abs(measured[n]) for n in joints) < 1e-5)
-    print('PASS: both arms and grippers homed from nonzero positions; VR refused during homing.')
 
 
 if __name__ == '__main__':

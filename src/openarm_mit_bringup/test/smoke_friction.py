@@ -17,13 +17,14 @@ from std_msgs.msg import Float64
 from trajectory_msgs.msg import JointTrajectoryPoint
 import yaml
 
-from smoke_common import result, run_smoke, until, wait_for_chain
+from smoke_common import wait_for_idle, result, run_smoke, until, wait_for_chain
 
 
 def check(node, arm_type):
     assert arm_type == 'v1.0'
     wait_for_chain(node)  # Verifies that both plugins are GenericSystem before sending any reference.
     switch_mode(node, 'teleop')
+    wait_for_idle(node)
     states = {}
     node.create_subscription(JointState, '/joint_states',
                              lambda m: states.update(zip(m.name, m.position)), qos_profile_sensor_data)

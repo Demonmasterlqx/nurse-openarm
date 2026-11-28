@@ -34,7 +34,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `vr_ik` | `true` | 启动 `openarm_vr_ik`，等待双手目标 |
 | `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用对应版本的规划面板 |
 
-硬件激活时须收到本侧全部电机的新反馈，首拍保持实测姿态。默认随后以阻抗模式将双臂和夹爪回零。双臂使用静止到静止的五次样条，按最大位移和 0.35 rad/s 峰值选取共同时间，至少 2 s。请求 `gravity` 时回零后切换。看到 `Startup homing complete` 后再发送运动命令。左右 CAN 接口名必须不同。管理器按 URDF 限制最终硬件命令。
+硬件激活时须收到本侧全部电机的新反馈，首拍保持实测姿态。默认随后以阻抗模式将双臂和夹爪回零。先按在线 URDF 检查双臂和指位的回零路径，再复核起姿。双臂 action 接受后持续复核到共同起步时间，漂移或失去反馈会撤销目标。双臂使用静止到静止的五次样条，按最大位移和 0.35 rad/s 峰值选取共同时间，至少 2 s，双臂到位后依次闭合夹爪。请求 `gravity` 时回零后切换。看到 `Startup homing complete` 后再发送运动命令。左右 CAN 接口名必须不同。管理器按 URDF 限制最终硬件命令。
 
 ## 轨迹从 MoveIt 到关节的路径
 
@@ -47,7 +47,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 
 两臂使用 `~/follow_joint_trajectory`（`FollowJointTrajectory`）。两侧夹爪使用 `~/gripper_cmd`（`GripperCommand`），MoveIt 从规划轨迹最后一点取主动关节位置。`parallel: false` 与 `command_joint` 指定单关节，`max_effort: 0.0` 使用控制器的误差上限。[夹爪参数与调力](../openarm_gripper_controller/README.md)
 
-单个 spawner 等待管理器就绪，再依次激活关节状态广播器、两侧 MIT、两侧手臂 JTC 和夹爪。手臂 JTC 做样条插值，MIT 控制器在每个控制周期写入位置、速度、前馈力矩和 kp/kd。控制律和直接话题用法见[控制器说明](../openarm_mit_controller/README.md)。
+真机两侧硬件初始为 `INACTIVE`。管理器开始周期查询后，`activate_hardware` 在 2 s 内重试未就绪侧，两侧均激活才启动 spawner。假硬件直接启动 spawner。单个 spawner 依次激活关节状态广播器、两侧 MIT、两侧手臂 JTC 和夹爪。手臂 JTC 做样条插值，MIT 控制器在每个控制周期写入位置、速度、前馈力矩和 kp/kd。控制律和直接话题用法见[控制器说明](../openarm_mit_controller/README.md)。
 
 上游 `openarm_bimanual_moveit_config/demo.launch.py` 使用 100 Hz 的直接位置控制，MoveIt 侧把夹爪配置为 `GripperCommand`，实际启动的夹爪 JTC 提供 `FollowJointTrajectory`。本入口从本包加载四个 action 的映射。SRDF、运动学、关节限位、Pilz 笛卡尔限位和 RViz 配置取自上游对应版本，规划管线沿用 OMPL。[本包的执行配置](config/moveit_controllers.yaml)
 
@@ -73,13 +73,13 @@ MIT 双臂和 MoveIt 入口都启动 `command_gateway`，即使设置了 `vr_ik:
 
 `ros2 run openarm_mit_bringup openarm_mode gravity` 和 `openarm_mode impedance` 分别调用左右 MIT 的 `~/set_control_mode` 服务，JTC 保持当前状态。可用 `ros2 topic echo /left_mit_controller/control_mode --qos-durability transient_local --once` 读取已生效的模式。
 
-从 gravity 恢复 impedance 前先停止其他参考发布者。CLI 确认两侧服务就绪，读取实测位置，向链式 JTC 发送带关节名的零速保持点并等待其回报该参考；非链式时发送同一姿态给 MIT 直接参考。两侧服务返回后分别核对实际控制律。
+从 gravity 恢复 impedance 前先停止其他参考发布者。CLI 确认两侧服务就绪，读取实测位置，向链式 JTC 发送带关节名的零速保持点并等待其回报该参考；非链式时 MIT 在恢复阻抗的控制周期锁存实测参考。两侧服务返回后分别核对实际控制律。
 
-租约到期时网关从 `/joint_states` 缓存读取最新有效实测，向两侧 JTC 发布零速保持点。反馈缺失、超过 120 ms 或位置无效时暂缓交权。显式释放保留当前轨迹。续租及释放均需使用获授 token。MoveIt 直接使用 JTC，应先结束护理动作、暂停 VR。
+网关启动、租约释放和租约过期都进入 `parking`。网关按 `/controller_manager/activity` 逐侧选择保持路径。JTC active 时按新鲜参考与实测的最大轴差及 `parking_speed`（默认 0.5 rad/s）设置保持时长。JTC inactive 时向活动 MIT 发送七轴实测位置及零速度、零加速度。网关保持双爪实测开度并取消两侧 JTC action。启动隔离 5 s 后再次停车，覆盖旧持有者在本地期限前提交的最后一条命令。等保持段和两侧撤销应答完成后才授予新租约。正常交接等待保持点时长加 0.3 s，反馈超出 120 ms 时继续等待。新申请使用空 token；续租和释放须匹配当前 token。直接 MoveIt 执行绕过租约。
 
 ## v1 摩擦标定
 
-用 `openarm_friction.launch.py` 启动专用控制链，再切至 `teleop`。该入口关闭 VR。标定夹爪时加 `grippers:=left` 或 `grippers:=right`（两侧均测用 `both`）；选定夹爪在载入时使用零 `friction_breakaway`，MIT 参数保持当前值。结束后按常规入口重启以恢复夹爪补偿。手臂关节标定期间临时关闭同侧 MIT 的两项摩擦 scale，退出时恢复。
+标定要求 `teleop` 且网关空闲。切至 `teleop` 后等 `/openarm/control/owner` 的 `parking=false` 且 owner 为空再开始标定。专用入口为 `openarm_friction.launch.py`。该入口关闭 VR。标定夹爪时加 `grippers:=left` 或 `grippers:=right`（两侧均测用 `both`）；选定夹爪在载入时使用零 `friction_breakaway`，MIT 参数保持当前值。结束后按常规入口重启以恢复夹爪补偿。手臂关节标定期间临时关闭同侧 MIT 的两项摩擦 scale，退出时恢复并回读核实。保护触发后以新鲜实测保持当前位置，等待操作员处置。
 
 ## 假硬件验证
 

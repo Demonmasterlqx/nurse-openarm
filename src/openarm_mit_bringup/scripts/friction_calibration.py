@@ -18,6 +18,7 @@ from xml.etree import ElementTree as ET
 from control_msgs.msg import DynamicJointState
 from controller_manager.controller_manager_services import service_caller
 from controller_manager_msgs.srv import ListControllers, ListHardwareComponents
+from openarm_control_msgs.msg import ControlOwner
 from openarm_mit_bringup.friction_analysis import fit_velocity, plot_results, summarize_static
 import rclpy
 from rclpy.node import Node
@@ -69,8 +70,11 @@ class Calibration(Node):
         self.js = self.mit = self.model = None
         self.last_stamp = 0.
         self.other_mode = None
+        self.gateway = None
         other = 'right' if args.side == 'left' else 'left'
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(ControlOwner, '/openarm/control/owner',
+                                 lambda m: setattr(self, 'gateway', m), latched)
         self.create_subscription(String, f'/{other}_mit_controller/control_mode',
                                  lambda m: setattr(self, 'other_mode', m.data), latched)
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -96,15 +100,14 @@ class Calibration(Node):
             if mit.state != 'active' or mit.is_chained or controllers[f'{side}_gripper_controller'].state != 'active':
                 raise RuntimeError('Select teleop with both MIT and gripper controllers active')
         deadline = time.monotonic() + 5.
-        while None in (self.model, self.js, self.mit, self.other_mode) or not self.pub.get_subscription_count():
+        while None in (self.model, self.js, self.mit, self.other_mode, self.gateway) or not self.pub.get_subscription_count():
             if time.monotonic() >= deadline:
                 raise TimeoutError('Waiting for robot description, feedback and reference subscriber')
             rclpy.spin_once(self, timeout_sec=0.05)
         for side in ('left', 'right'):
             for kind in ('mit', 'gripper'):
                 topic = f'/{side}_{kind}_controller/reference'
-                if self.count_publishers(topic) != int(topic == self.topic):
-                    raise RuntimeError(f'Another publisher is using {topic}')
+                self.check_publishers(topic, wait_until=deadline)
         model = ET.fromstring(self.model)
         for side in ('left', 'right'):
             finger = model.find(f"joint[@name='openarm_{side}_finger_joint1']")
@@ -139,7 +142,10 @@ class Calibration(Node):
             if t > self.last_stamp and 0 <= now - max(t, mt) and now - min(t, mt) < TIMEOUT and abs(t - mt) < 0.005:
                 break
         else:
-            raise TimeoutError('Stale /joint_states or MIT telemetry')
+            now = self.get_clock().now().nanoseconds * 1e-9
+            t, mt = stamp(self.js), stamp(self.mit)
+            raise TimeoutError(f'Stale /joint_states or MIT telemetry: joint age {now-t:.3f}s, '
+                               f'MIT age {now-mt:.3f}s, skew {t-mt:.3f}s')
         self.last_stamp = t
         if self.js.name != self.js_names:
             self.indices = [self.js.name.index(n) for n in JOINTS]
@@ -155,6 +161,21 @@ class Calibration(Node):
                 not all(map(math.isfinite, [*self.q, *self.tau, self.v, self.gravity]))):
             raise RuntimeError('Expected finite telemetry in impedance mode')
 
+    def check_publishers(self, topic, wait_until=None):
+        while True:
+            if self.gateway.parking or self.gateway.owner:
+                raise RuntimeError(f'Gateway parking or control held by {self.gateway.owner}')
+            peers = [(p.node_namespace, p.node_name) for p in self.get_publishers_info_by_topic(topic)]
+            sources = [p for p in peers if p != ('/', 'command_gateway')]
+            expected = [(self.get_namespace(), self.get_name())] if topic == self.topic else []
+            if sources == expected:
+                return
+            # A new participant can discover an endpoint before its ROS node name.
+            # During motion a conflict stops the scan on this same sample.
+            if wait_until is None or time.monotonic() >= wait_until:
+                raise RuntimeError(f'Reference publisher conflict on {topic}: {peers}')
+            rclpy.spin_once(self, timeout_sec=0.05)
+
     def guard(self):
         for i, (q, tau) in enumerate(zip(self.q, self.tau)):
             target = self.command if i == self.index else self.start[i]
@@ -162,8 +183,7 @@ class Calibration(Node):
                 raise RuntimeError(f'{JOINTS[i]}: torque {tau:.3f} Nm, tracking error {target-q:.4f} rad')
         if not self.safe_lo <= self.q[self.index] <= self.safe_hi:
             raise RuntimeError(f'{self.name} entered the 0.1 rad limit margin')
-        if self.count_publishers(self.topic) != 1:
-            raise RuntimeError(f'Reference publisher conflict on {self.topic}')
+        self.check_publishers(self.topic)
 
     def publish(self, q, speed=0.):
         self.command = q
@@ -241,16 +261,20 @@ class Calibration(Node):
                 visit()
 
     def recover(self):
-        # Cancel velocity immediately. Drop stored spring error first, including on a stalled finger.
-        q = self.q[self.index]
-        hold = min(self.hi, max(self.lo, q)) if math.isfinite(q) else self.command
-        self.publish(hold)
-        print('Scan interrupted. Checking feedback before returning to the start.', file=sys.stderr, flush=True)
         self.snapshot()
-        self.guard()
-        self.move(self.origin, min(0.1, self.speed))
-        self.publish(self.origin)
-        self.dwell(0.15)
+        self.check_publishers(self.topic)
+        self.start = self.q.copy()
+        self.publish(self.q[self.index])
+        print('Scan interrupted. Holding the measured pose.', file=sys.stderr, flush=True)
+
+    def restore_scales(self, previous):
+        try:
+            self.set_scales(previous)
+        except TimeoutError:
+            self.get_logger().warning('Friction restore reply timed out; reading back both scales')
+        actual = self.param_result(self.arm_params.get_parameters(FRICTION_PARAMS)).values
+        if [p.double_value for p in actual] != previous:
+            raise RuntimeError('Restored friction scales differ from their recorded values')
 
 
 class Measurements:
@@ -397,8 +421,8 @@ def run(node, args):
         files = {t: stack.enter_context(path.open('x', buffering=1)) for t, path in paths.items()}
         measurements = Measurements(node, files)
         if not node.finger:
+            stack.callback(node.restore_scales, previous)
             node.set_scales([0., 0.])
-            stack.callback(node.set_scales, previous)
         completed = False
         try:
             node.snapshot()

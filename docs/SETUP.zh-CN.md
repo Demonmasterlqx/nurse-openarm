@@ -6,6 +6,13 @@
 
 只跑假硬件时，可以跳过第 1 节的电机部分、第 2 节的 RT 内核，以及第 6、7 节的相机和 GPU。
 
+先将本仓库克隆到本机。后续服务安装脚本和编译命令均在此目录运行。
+
+```bash
+git clone <本仓库> /home/minipc/openarm
+cd /home/minipc/openarm
+```
+
 ## 1. 硬件与连接
 
 | 设备 | 连接方式 | 主机上的名字 |
@@ -99,10 +106,9 @@ echo 'yaml file:///etc/ros/rosdep/openarm-local.yaml' | sudo tee /etc/ros/rosdep
 rosdep update --rosdistro jazzy
 ```
 
-### 克隆与编译
+### 编译工作区
 
 ```bash
-git clone <本仓库> /home/minipc/openarm
 cd /home/minipc/openarm
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
