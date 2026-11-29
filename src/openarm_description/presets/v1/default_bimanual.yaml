@@ -78,8 +78,8 @@ primary_arm:
       yaw: 0
   limit_override_joints:
     joint2:
-      lower: -0.17453267320510335
-      upper: 3.3161253267948965
+      lower: -0.274532673205
+      upper: 3.416125326795
       velocity: 16.754666
       effort: 40
 primary_arm_end_effector:
@@ -126,8 +126,8 @@ secondary_arm:
       yaw: 0
   limit_override_joints:
     joint2:
-      lower: -0.17453267320510335
-      upper: 3.3161253267948965
+      lower: -0.274532673205
+      upper: 3.416125326795
       velocity: 16.754666
       effort: 40
 secondary_arm_end_effector:

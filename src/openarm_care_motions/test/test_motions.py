@@ -515,10 +515,13 @@ def test_smoke_refuses_real_hardware_before_play(monkeypatch):
     play.assert_not_called()
 
 
-def test_wave_rejected_before_unstoppable_cancel(model, check):
+def test_wave_rejected_before_unstoppable_cancel():
     from openarm_care_motions.executor import plan
+    # The nominal wave fits; stopping from its fastest swing overruns a +-45 deg wrist.
+    narrow = Model()
+    narrow.bounds[[5, 12]] = [-np.pi / 4, np.pi / 4]
     with pytest.raises(ValueError, match='cancel stop exceeds joint clearance'):
-        plan(model, check, 'wave', '', 1.0, np.zeros(16), {'amplitude': .45, 'cycles': 3})
+        plan(narrow, SafetyCheck(narrow), 'wave', '', 1.0, np.zeros(16), {'amplitude': .45, 'cycles': 3})
 
 
 def test_online_collision_geometry_overrides_offline_model(monkeypatch, model):

@@ -14,32 +14,32 @@
 
 joint1:
   limit:
-    lower: -1.396263
-    upper: 3.490659
+    lower: -1.496263
+    upper: 3.590659
     velocity: 16.754666
     effort: 40
 joint2:
   limit:
-    lower: -1.745329
-    upper: 1.745329
+    lower: -1.845329
+    upper: 1.845329
     velocity: 16.754666
     effort: 40
 joint3:
   limit:
-    lower: -1.570796
-    upper: 1.570796
+    lower: -1.670796
+    upper: 1.670796
     velocity: 5.445426
     effort: 27
 joint4:
   limit:
     lower: -0.087266
-    upper: 2.443461
+    upper: 2.543461
     velocity: 5.445426
     effort: 27
 joint5:
   limit:
-    lower: -1.570796
-    upper: 1.570796
+    lower: -1.670796
+    upper: 1.670796
     velocity: 20.943946
     effort: 7
 joint6:
@@ -50,7 +50,7 @@ joint6:
     effort: 7
 joint7:
   limit:
-    lower: -1.570796
-    upper: 1.570796
+    lower: -1.670796
+    upper: 1.670796
     velocity: 20.943946
     effort: 7
