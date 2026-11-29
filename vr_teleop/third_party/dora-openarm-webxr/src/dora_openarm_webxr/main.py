@@ -729,10 +729,14 @@ async def _main_dora():
             # STOP rather than crashing out of the loop with _stop() unrun.
             if event is None or event["type"] == "STOP":
                 break
-            if event["type"] == "INPUT" and event["id"] == "tick":
-                _publish_poses(_state)
-            else:
-                video.handle_event(event)
+            if event["type"] == "INPUT":
+                if event["id"] == "tick":
+                    _publish_poses(_state)
+                elif event["id"] == "teleop_state":
+                    state = event["value"][0].as_py()
+                    webrtc_server.send_control({"type": "teleop-state", **state})
+                else:
+                    video.handle_event(event)
             # Service WebRTC even when the Dora input queue stays busy.
             await asyncio.sleep(0)
     finally:
@@ -961,7 +965,9 @@ def main():
         help="Pause hand pose output after this many seconds without a new frame; 0 disables it (default).",
     )
     parser.add_argument(
-        "--end-effector", choices=("pinch_gripper", "parallel_link"), default="pinch_gripper",
+        "--end-effector",
+        choices=("pinch_gripper", "parallel_link"),
+        default="pinch_gripper",
         help="Select the tool pointing axis and trigger-to-joint mapping.",
     )
     video.add_arguments(parser)

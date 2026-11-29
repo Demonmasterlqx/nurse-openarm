@@ -217,6 +217,27 @@ def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
     )
 
 
+def test_first_latched_state_and_changes_reach_dora(bridge):
+    def events():
+        bridge.flow.send_output.assert_not_called()
+        bridge.subs["/vr/active"](Bool(data=False))
+        bridge.subs["/vr/enable"](Bool(data=False))
+        bridge.subs["/vr/enable"](Bool(data=True))
+        bridge.subs["/vr/active"](Bool(data=True))
+        yield {"type": "STOP"}
+
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
+    assert [
+        (name, value[0].as_py())
+        for (name, value), _ in bridge.flow.send_output.call_args_list
+    ] == [
+        ("teleop_state", {"enabled": False, "active": False}),
+        ("teleop_state", {"enabled": True, "active": False}),
+        ("teleop_state", {"enabled": True, "active": True}),
+    ]
+
+
 def test_each_b_rising_edge_sends_toggle_without_ack(bridge):
     axes = {"joystick_x": -0.5, "joystick_y": 0.25, "grip": 0.75}
 

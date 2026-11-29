@@ -11,6 +11,7 @@ nodes:
       --end-effector parallel_link --pose-timeout 0.2
       --view-configuration-file ../../config/views/none.yaml
     inputs:
+      teleop_state: {source: vr-ros2-pub/teleop_state, queue_size: 1}
       tick: {source: dora/timer/millis/2, queue_size: 1}
     outputs:
       - status
@@ -33,6 +34,7 @@ nodes:
 
   - id: vr-ros2-pub
     path: openarm-vr-ros2-pub
+    outputs: [teleop_state]
     args: --ros-args -p arm_type:=v1.0
     inputs:
       pose_reference: {source: webxr/pose_reference, queue_size: 1}

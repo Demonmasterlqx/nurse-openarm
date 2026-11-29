@@ -3,10 +3,12 @@
 
 import signal
 import time
+from functools import partial
 from xml.etree import ElementTree
 
 import dora
 import numpy as np
+import pyarrow as pa
 import rclpy
 from dora_openarm_webxr.frames import ros_pose
 from geometry_msgs.msg import TransformStamped
@@ -145,6 +147,23 @@ class TfBridge(Node):
         self.tf.sendTransform(messages)
 
     def run(self, flow):
+        state = {"enabled": False, "active": False}
+        received_state = False
+
+        def send_state(field, msg):
+            nonlocal received_state
+            if received_state and state[field] == msg.data:
+                return
+            received_state = True
+            state[field] = msg.data
+            flow.send_output("teleop_state", pa.array([state]))
+
+        self.create_subscription(
+            Bool, "/vr/enable", partial(send_state, "enabled"), LATCHED
+        )
+        self.create_subscription(
+            Bool, "/vr/active", partial(send_state, "active"), LATCHED
+        )
         pending = {}
         next_tf = time.monotonic() + 1 / 90
         while rclpy.ok():

@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
+import pyarrow as pa
 import pytest
 
 from dora_openarm_webxr import main
@@ -230,7 +231,9 @@ def _hand_frame(sequence=1):
 def test_parallel_link_aim_and_opening(node, monkeypatch, trigger):
     monkeypatch.setattr(main, "_END_EFFECTOR", "parallel_link")
     state = main._ConnectionState()
-    main._process_frame(dict(_hand_frame(), trigger_right=trigger, trigger_left=trigger), state)
+    main._process_frame(
+        dict(_hand_frame(), trigger_right=trigger, trigger_left=trigger), state
+    )
     main._publish_poses(state)
     for side in ("right", "left"):
         pose = node.value(f"pose_{side}")[0].as_py()["pose"]
@@ -421,6 +424,23 @@ def test_pose_mode_configuration(node, monkeypatch, capsys, mode, calibrate, err
         main.main()
         assert main._POSE_MODE == (mode or "neck")
         assert len(neck_reads) == (0 if mode == "relative" else 1)
+
+
+def test_dora_forwards_teleop_state(node, monkeypatch):
+    sent = []
+    transport = SimpleNamespace(send_control=sent.append, running=True)
+    monkeypatch.setattr(main, "webrtc_server", transport)
+    monkeypatch.setattr(main, "_running", True)
+    state = {"enabled": True, "active": False}
+    node.is_empty = lambda: False
+    node.next = iter(
+        [
+            {"type": "INPUT", "id": "teleop_state", "value": pa.array([state])},
+            {"type": "STOP"},
+        ]
+    ).__next__
+    asyncio.run(main._main_dora())
+    assert sent == [{"type": "teleop-state", **state}]
 
 
 @pytest.mark.parametrize("ending", [None, {"type": "STOP"}, "error"])

@@ -52,7 +52,7 @@ async function postOffer(sdp) {
     body: JSON.stringify({ sdp: sdp }),
   });
   if (!response.ok) {
-    throw new Error("signaling failed: " + response.status);
+    throw new Error(`signaling failed: ${response.status}`);
   }
   const answer = await response.json();
   return answer.sdp;
@@ -83,7 +83,8 @@ function gathered(pc) {
 export async function connect({ signal = postOffer, onGathered } = {}) {
   const pc = new RTCPeerConnection(CONFIGURATION);
   const received = [];
-  const handlers = { calibrationResult: null, close: null };
+  const handlers = { calibrationResult: null, teleopState: null, close: null };
+  let teleopState = null;
   let control = null;
   let sequence = 0;
   let closed = false;
@@ -129,11 +130,14 @@ export async function connect({ signal = postOffer, onGathered } = {}) {
         try {
           payload = JSON.parse(message.data);
         } catch (error) {
-          console.error("cannot read a message from the node: " + error);
+          console.error(`cannot read a message from the node: ${error}`);
           return;
         }
         if (payload.type === "configuration") {
           resolve(payload);
+        } else if (payload.type === "teleop-state") {
+          teleopState = payload;
+          handlers.teleopState?.(payload);
         } else if (payload.type === "calibration-result") {
           if (handlers.calibrationResult) {
             handlers.calibrationResult(payload);
@@ -188,6 +192,12 @@ export async function connect({ signal = postOffer, onGathered } = {}) {
     },
     onCalibrationResult(handler) {
       handlers.calibrationResult = handler;
+    },
+    onTeleopState(handler) {
+      handlers.teleopState = handler;
+      if (teleopState) {
+        handler(teleopState);
+      }
     },
     onClose(handler) {
       handlers.close = handler;

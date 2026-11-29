@@ -25,6 +25,11 @@ def test_webxr_inputs(version):
             assert "vr-ros2-pub" not in nodes
             continue
         pub = nodes["vr-ros2-pub"]
+        assert "teleop_state" in pub["outputs"]
+        assert nodes["webxr"]["inputs"]["teleop_state"] == {
+            "source": "vr-ros2-pub/teleop_state",
+            "queue_size": 1,
+        }
         assert pub["path"] == "openarm-vr-ros2-pub"
         assert pub["args"] == f"--ros-args -p arm_type:={version}.0"
         inputs = [

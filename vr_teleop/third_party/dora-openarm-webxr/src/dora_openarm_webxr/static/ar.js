@@ -15,6 +15,7 @@
 import { connect } from "./connection.js";
 import { createInstructionPanel } from "./instructions.js";
 import { createCameraPanel } from "./panel.js";
+import { createStatusPanel } from "./status.js";
 import { createStereoPanel } from "./stereo.js";
 
 // Used only when the node's view configuration cannot be read.
@@ -37,6 +38,7 @@ if (navigator.xr) {
   let configuration = null;
   let cameraPanel = null;
   let instructionPanel = null;
+  const statusPanel = createStatusPanel();
 
   // The node pushes its configuration as soon as the connection opens,
   // so this page needs no route of its own to read it: whoever serves
@@ -58,19 +60,15 @@ if (navigator.xr) {
       cameraPanel = createCameraPanel(configuration, opened.tracks.right);
     }
 
-    // Only a node started with --calibration wants the instructions, and
-    // only it acts on the Y button, so the panel that asks for a head
-    // turn is never in front of an operator whose Y button means
-    // something else. Read after the view, since the panel has to know
-    // whether a camera view is drawing the frame or it is the only one
-    // there.
+    opened.onTeleopState((state) => statusPanel.setState(state));
+    // Only a node started with --calibration uses Y to measure the neck
+    // pivot, so only those sessions prompt the operator to turn their head.
     if (opened.calibration.enabled) {
-      instructionPanel = createInstructionPanel({
-        clears: cameraPanel === null,
-      });
+      instructionPanel = createInstructionPanel();
     }
 
-    // The node only speaks to say what came of a calibration run.
+    // The node sends teleop-state as IK changes and a calibration-result
+    // when a measurement finishes.
     opened.onCalibrationResult((message) => {
       if (instructionPanel) {
         instructionPanel.setResult(message);
@@ -96,12 +94,7 @@ if (navigator.xr) {
     }
   }
 
-  function log(message) {
-    // document.getElementById("log").innerText += `${message}\n`;
-    // sendControl({type: "log", message: `${message}`});
-  }
-  function onSessionEnd(event) {
-    log("ended");
+  function onSessionEnd() {
     if (cameraPanel) {
       cameraPanel.close();
     }
@@ -177,7 +170,9 @@ if (navigator.xr) {
     const response = {
       type: "frame",
       time: time,
-      sample_us: Math.floor((performance.timeOrigin + Math.min(time, performance.now())) * 1000),
+      sample_us: Math.floor(
+        (performance.timeOrigin + Math.min(time, performance.now())) * 1000,
+      ),
     };
     // Read before the controller check below, so a consumer driving something
     // from head motion keeps tracking while the controllers are off or asleep.
@@ -283,8 +278,8 @@ if (navigator.xr) {
     session.addEventListener("squeeze", onSqueeze);
     session.addEventListener("squeezeend", onSqueezeEnd);
 
-    // The render state is needed to use immersive AR even when nothing
-    // is drawn into it. The camera views draw their panel into it.
+    // Immersive AR needs a base layer even in a view without a camera.
+    // The camera and overlay panels share this layer.
     const canvas = document.createElement("canvas");
     const gl = canvas.getContext("webgl", { xrCompatible: true });
     session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
@@ -294,6 +289,7 @@ if (navigator.xr) {
     if (instructionPanel) {
       instructionPanel.attach(gl);
     }
+    statusPanel.attach(gl);
 
     Promise.all([
       // The hand poses and the head pose are both read in the
@@ -308,17 +304,22 @@ if (navigator.xr) {
         const panel = configuration.panel || {};
         const panelSpace = panel.lock === "head" ? viewerSpace : localSpace;
         function onFrame(time, frame) {
-          log("sources: " + session.inputSources.length);
+          // Clear the frame once, then draw the camera underneath the overlays.
+          // The instructions and status badge stay locked to viewer space.
+          gl.bindFramebuffer(
+            gl.FRAMEBUFFER,
+            session.renderState.baseLayer.framebuffer,
+          );
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           sendFrame(session, localSpace, time, frame);
           if (cameraPanel) {
             cameraPanel.render(session, panelSpace, frame);
           }
-          // After the camera view, so the text is over the image rather
-          // than cleared away with the rest of the frame, and always in
-          // the viewer space so it stays readable through a head turn.
           if (instructionPanel) {
             instructionPanel.render(session, viewerSpace, frame);
           }
+          statusPanel.render(session, viewerSpace, frame);
           session.requestAnimationFrame(onFrame);
         }
         session.requestAnimationFrame(onFrame);
@@ -348,7 +349,7 @@ if (navigator.xr) {
     })
     .catch((error) => {
       hidePreparing();
-      console.error("cannot connect to the node: " + error);
+      console.error(`cannot connect to the node: ${error}`);
     });
 } else {
   hidePreparing();

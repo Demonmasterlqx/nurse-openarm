@@ -225,6 +225,7 @@ class WebRTCServer:
         self._ice_servers = ice_servers
         self._pcs: set = set()
         self._controls: set = set()
+        self._teleop_state: str | None = None
         self._running = True
 
     @property
@@ -251,12 +252,10 @@ class WebRTCServer:
             await pc.close()
 
     def send_control(self, payload: dict) -> None:
-        """Send a message to every connected browser on ``control``.
-
-        Used for what came of a calibration run: the operator cannot see
-        the node's output while wearing a headset.
-        """
+        """Broadcast on ``control`` and retain the IK state for new peers."""
         message = json.dumps(payload)
+        if payload["type"] == "teleop-state":
+            self._teleop_state = message
         for channel in list(self._controls):
             if channel.readyState == "open":
                 channel.send(message)
@@ -383,6 +382,9 @@ class WebRTCServer:
                     }
                 )
             )
+
+            if self._teleop_state is not None:
+                control.send(self._teleop_state)
 
         @control.on("close")
         def on_control_close() -> None:

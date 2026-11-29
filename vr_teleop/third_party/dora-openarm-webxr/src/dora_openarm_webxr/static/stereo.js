@@ -179,10 +179,6 @@ class StereoPanel {
     const gl = this.#gl;
     const layer = session.renderState.baseLayer;
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
-    // Transparent so passthrough shows around the panel.
-    gl.clearColor(0.0, 0.0, 0.0, 0.0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
 
     this.#upload();

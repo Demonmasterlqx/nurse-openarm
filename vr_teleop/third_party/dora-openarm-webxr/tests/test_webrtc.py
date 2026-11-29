@@ -207,6 +207,26 @@ async def _run_calibration_result():
         await server.close()
 
 
+def test_control_open_replays_latest_teleop_state():
+    asyncio.run(_run_teleop_replay())
+
+
+async def _run_teleop_replay():
+    server = webrtc.WebRTCServer(on_frame=lambda _: None, on_session_start=lambda: None)
+    received = {}
+    pc, _xr = _browser_peer(received)
+    state = {"type": "teleop-state", "enabled": True, "active": True}
+    try:
+        server.send_control({**state, "active": False})
+        server.send_control(state)
+        await _connect(server, pc, received)
+        await _wait_for(lambda: "teleop-state" in received)
+        assert received["teleop-state"] == state
+    finally:
+        await pc.close()
+        await server.close()
+
+
 def test_answer_peer_cleanup():
     # Hosted mode outlives any one browser: a peer that fails or closes
     # is discarded and closed, so reloads do not stack dead video
