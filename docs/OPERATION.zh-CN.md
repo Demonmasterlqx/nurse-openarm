@@ -19,8 +19,8 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 
 启动前确认：
 
-1. `ip -br link | grep can`：`can_left`、`can_right` 都是 UP。
-2. 清空双臂运动空间和夹爪后上电。用 `openarm-can-health can_left 3 8` 和对应的 `can_right` 命令核对两侧各 8 个电机。真机双侧硬件先以 `INACTIVE` 查询各轴反馈。启动程序在 2 s 内重试尚未激活的一侧，双侧均成功后才启动控制器。缺少新鲜反馈时驱动立即拒绝当次激活，日志列出缺轴名。激活成功时首拍保持实测姿态。激活后各轴有 300 ms 回报已使能。默认 `home:=true`，七个控制器激活后 `bringup` 取得租约，按在线碰撞几何检查全程，从复核过的静止姿态同步回零，然后依次将两侧夹爪闭合到 0。运行中默认 `stop`，反馈超时会使该侧整臂失能，须能承托手臂。
+1. `ip -br link | grep can`：`can1`、`can0` 都是 UP。
+2. 清空双臂运动空间和夹爪后上电。用 `openarm-can-health can1 3 8` 和对应的 `can0` 命令核对两侧各 8 个电机。真机双侧硬件先以 `INACTIVE` 查询各轴反馈。启动程序在 2 s 内重试尚未激活的一侧，双侧均成功后才启动控制器。缺少新鲜反馈时驱动立即拒绝当次激活，日志列出缺轴名。激活成功时首拍保持实测姿态。激活后各轴有 300 ms 回报已使能。默认 `home:=true`，七个控制器激活后 `bringup` 取得租约，按在线碰撞几何检查全程，从复核过的静止姿态同步回零，然后依次将两侧夹爪闭合到 0。运行中默认 `stop`，反馈超时会使该侧整臂失能，须能承托手臂。
 3. 第一次上电或改过参数后，先用单臂、低增益复测。
 
 ```bash
@@ -36,7 +36,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 | --- | --- | --- |
 | `arm_type` | `v1.0` | `v1.0` 或 `v2.0` |
 | `use_fake_hardware` | `true` | 真机设为 `false` |
-| `left_can_interface` / `right_can_interface` | `can_left` / `can_right` | 左右参数须为不同接口 |
+| `left_can_interface` / `right_can_interface` | `can1` / `can0` | 左右参数须为不同接口 |
 | `home` | `true` | 启动后回零。`false` 跳过回零，保留实测姿态 |
 | `control_mode` | `impedance` | 最终控制律。`home:=true` 配 `gravity` 时先以阻抗回零，再进入拖动示教 |
 | `feedback_timeout_action` | `stop` | 某个关节超过 `feedback_timeout_ms`（默认 20 ms）没有反馈时：`warn` 仅用于诊断，广播器仍可用新时间戳发布旧轴值。回零、护理和 VR 的反馈时效判断依赖默认 `stop`；`stop` 停用这一侧整臂，电机失能后手臂会变软 |

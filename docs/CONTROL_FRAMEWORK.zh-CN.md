@@ -11,7 +11,7 @@ flowchart TD
     C --> D[controller_manager<br/>read → update → write]
     D --> E[OpenArmHW<br/>每只手臂一个 SystemInterface]
     E --> F[libopenarm_can<br/>MIT 参数编码 / SocketCAN]
-    F --> G[can_left 左臂 / can_right 右臂<br/>7 个关节电机 + 1 个夹爪电机]
+    F --> G[can1 左臂 / can0 右臂<br/>7 个关节电机 + 1 个夹爪电机]
     G -->|位置 / 速度 / 力矩反馈| E
     E --> H[joint_state_broadcaster]
     H -->|joint_states| I[robot_state_publisher → TF / RViz]

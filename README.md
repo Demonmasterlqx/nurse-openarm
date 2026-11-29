@@ -62,12 +62,12 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 
 ## 真机启动
 
-1. 清空双臂的运动空间，再给两臂上电。检查 `can_left`、`can_right` 均为 UP，并确认每侧 8 个电机都有回包。首次上电或更改参数后，先单臂低增益复测。
+1. 清空双臂的运动空间，再给两臂上电。检查 `can1`、`can0` 均为 UP，并确认每侧 8 个电机都有回包。首次上电或更改参数后，先单臂低增益复测。
 
    ```bash
    ip -br link | grep can
-   openarm-can-health can_left 3 8
-   openarm-can-health can_right 3 8
+   openarm-can-health can1 3 8
+   openarm-can-health can0 3 8
    ```
 
 2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认持启动预留租约检查全程碰撞并回零。双臂与夹爪都会运动，先清空运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**

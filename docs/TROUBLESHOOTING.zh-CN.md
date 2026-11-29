@@ -132,7 +132,7 @@ sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
 
 **处理**：
 
-- 停掉控制链后用 `openarm-can-health can_left 3 8` 只读检查，`recv/sent` 为 0 的那个 ID 就是不回包的电机（ID 1–7 对应 joint1–7，8 为夹爪）。
+- 停掉控制链后用 `openarm-can-health can1 3 8` 只读检查，`recv/sent` 为 0 的那个 ID 就是不回包的电机（ID 1–7 对应 joint1–7，8 为夹爪）。
 - 检查该电机的电源指示灯、电机线和连接器，重新上电后再检查一次。
 - 用 `ip -br link | grep can` 确认接口是 UP。
 

@@ -17,33 +17,27 @@ cd /home/minipc/openarm
 
 | 设备 | 连接方式 | 主机上的名字 |
 | --- | --- | --- |
-| OpenArm 左臂、右臂 | 各接一个 gs_usb CAN FD 适配器（USB `1d50:606f`），仲裁段 1 Mbps，数据段 5 Mbps | `can_left`、`can_right` |
+| OpenArm 左臂、右臂 | 各接一个 gs_usb CAN FD 适配器（USB `1d50:606f`），仲裁段 1 Mbps，数据段 5 Mbps | `can1`、`can0` |
 | Orbbec Gemini 335 头部相机 | USB 3（`2bc5:0800`）。必须插 USB 3 口，`lsusb -t` 里应显示 5000M | 序列号 `CP0T963000FC` |
 | Meta Quest（已测试 Quest Pro） | 和主机在同一局域网，同时用 USB 线连 adb | `adb devices` 能列出 |
 
-### CAN 接口命名与自动恢复
+### CAN 自动恢复
 
-两个 CAN 适配器插入的先后顺序不固定，所以主机用两个 systemd 服务，按适配器的 USB 序列号固定接口名：
+默认右臂为 `can0`、左臂为 `can1`。`openarm-can-setup.service` 监视这两个接口：
 
 | 文件 | 作用 |
 | --- | --- |
-| `/etc/udev/rules.d/70-openarm-can-names.rules` | gs_usb 网卡出现时，触发 `openarm-can-names.service` |
-| `/etc/default/openarm-can-names` | 序列号与接口名的对应关系，即 `CAN_NAMES="<序列号>=can_right <序列号>=can_left"` |
-| `/usr/local/libexec/openarm-can-names` | 按序列号把网卡改名为 `can_left` 或 `can_right` |
-| `/etc/default/openarm-can-setup` | 被监视的接口（`can_left can_right`）和检查周期（1 s） |
+| `/etc/default/openarm-can-setup` | 被监视的接口（`can0 can1`）和检查周期（1 s） |
 | `/usr/local/libexec/openarm-can-setup` | `openarm-can-setup.service` 常驻运行它。发现接口 down 时，用 `bitrate 1000000 dbitrate 5000000 fd on` 重新拉起 |
 
-在各适配器对应的 `/sys/class/net/<接口名>/device/../serial` 读取序列号，核对左右接线后，在仓库根目录安装服务。示例假定右臂为 `can0`、左臂为 `can1`，请按本机接线替换。每个序列号和目标接口名各出现一次。
+在仓库根目录安装服务：
 
 ```bash
-right_serial=$(cat /sys/class/net/can0/device/../serial)
-left_serial=$(cat /sys/class/net/can1/device/../serial)
-sudo ./service/openarm-can-names/install.sh "$right_serial=can_right" "$left_serial=can_left"
-sudo ./service/openarm-can-setup/install.sh can_left can_right
-systemctl is-enabled openarm-can-names.service openarm-can-setup.service
+sudo ./service/openarm-can-setup/install.sh can0 can1
+systemctl is-enabled openarm-can-setup.service
 ```
 
-检查方法：`ip -br link | grep can` 应看到 `can_left`、`can_right` 都是 `UP`。
+检查方法：`ip -br link | grep can` 应看到 `can0`、`can1` 都是 `UP`。
 
 ### 相机与头显的 udev 规则
 
@@ -302,7 +296,7 @@ vr_teleop/scripts/prepare_tls.sh
 | 检查 | 命令 | 期望结果 |
 | --- | --- | --- |
 | 内核 | `uname -r` | `6.18.65-rt-openarm` |
-| CAN | `ip -br link \| grep can` | `can_left`、`can_right` 都是 UP |
+| CAN | `ip -br link \| grep can` | `can1`、`can0` 都是 UP |
 | 相机 | `lsusb -t` | Orbbec 显示 5000M |
 | 头显 | `adb devices` | 列出设备 |
 | ROS 包 | `colcon test ...`（见第 3 节） | 全部通过 |

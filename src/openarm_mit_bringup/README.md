@@ -25,7 +25,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | --- | --- | --- |
 | `arm_type` | `v1.0` | 选 `v1.0` 或 `v2.0`。也接受 `v10`、`v1_0`、`v20`、`v2_0` 以及带 `openarm_` 前缀的写法 |
 | `use_fake_hardware` | `true` | 两侧均使用 `mock_components/GenericSystem` |
-| `left_can_interface`、`right_can_interface` | `can_left`、`can_right` | 左右臂 CAN 接口名，由 `service/openarm-can-names` 按适配器序列号固定 |
+| `left_can_interface`、`right_can_interface` | `can1`、`can0` | 左右臂 CAN 接口名 |
 | `can_fd` | `true` | 传给描述包的 CAN FD 开关 |
 | `home` | `true` | 七个控制器激活后持 `bringup` 租约回零。`false` 跳过 |
 | `feedback_timeout_ms` | `20` | 硬件逐轴反馈超时时间（正整数，ms），检查包括夹爪 |

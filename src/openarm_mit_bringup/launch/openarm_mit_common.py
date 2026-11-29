@@ -81,8 +81,8 @@ def launch_description(nodes, rviz_default, calibration=False):
             ),
             DeclareLaunchArgument("home", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument("use_fake_hardware", default_value="true"),
-            DeclareLaunchArgument("right_can_interface", default_value="can_right"),
-            DeclareLaunchArgument("left_can_interface", default_value="can_left"),
+            DeclareLaunchArgument("right_can_interface", default_value="can0"),
+            DeclareLaunchArgument("left_can_interface", default_value="can1"),
             DeclareLaunchArgument("can_fd", default_value="true"),
             DeclareLaunchArgument("feedback_timeout_ms", default_value="20"),
             DeclareLaunchArgument(
