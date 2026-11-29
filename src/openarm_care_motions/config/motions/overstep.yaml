@@ -8,49 +8,49 @@ frames:
     grippers: [0.044000, 0.044000]
   # Lift both hands toward the chest crossing pose.
   - label: raise
-    time: 2.7
+    time: 3.3
     stop: false
     left: [-1.010300, -0.178800, 0.164300, 0.331350, 0.639700, 0.325000, -0.725000]
     right: [-0.410000, 1.455500, 0.586300, 1.260000, -0.548100, 0.325000, -0.725000]
     grippers: [0.000000, 0.044000]
-  # The upright right hand starts below and behind the flat left hand.
+  # Taught lower pose. Right J6 is offset +5 degrees for wrist clearance.
   - label: under
-    time: 4.9
+    time: 7.6
     stop: true
-    left: [-2.170000, -0.045000, 0.280000, 0.140000, 1.450000, 0.720000, -1.355000]
-    right: [-1.340000, 2.460000, 1.380000, 1.700000, -1.500000, 0.720000, -1.510000]
+    left: [-0.925269, -0.063516, 0.559815, 0.646029, -0.262264, 0.344663, -1.579118]
+    right: [1.806477, 0.401503, -1.317426, 1.144999, 1.553178, -0.715930, -1.607347]
     grippers: [0.000000, 0.044000]
-  # Pause before the vertical hand crosses the flat hand.
+  # Hold the lower pose for 0.6 seconds.
   - label: hold_under
-    time: 5.5
+    time: 8.2
     stop: true
-    left: [-2.170000, -0.045000, 0.280000, 0.140000, 1.450000, 0.720000, -1.355000]
-    right: [-1.340000, 2.460000, 1.380000, 1.700000, -1.500000, 0.720000, -1.510000]
+    left: [-0.925269, -0.063516, 0.559815, 0.646029, -0.262264, 0.344663, -1.579118]
+    right: [1.806477, 0.401503, -1.317426, 1.144999, 1.553178, -0.715930, -1.607347]
     grippers: [0.000000, 0.044000]
   # Move both arms to the recorded upper pose.
   - label: over
-    time: 10.3
+    time: 13.0
     stop: true
     left: [-1.917487, -0.368315, 1.429580, 1.148814, 1.458190, -0.800145, -1.575685]
     right: [0.692569, -0.005531, -0.132944, 1.123255, -0.007057, -0.237850, 1.473831]
     grippers: [0.000000, 0.044000]
   # Hold the recorded pose for two seconds.
   - label: hold_over
-    time: 12.3
+    time: 15.0
     stop: true
     left: [-1.917487, -0.368315, 1.429580, 1.148814, 1.458190, -0.800145, -1.575685]
     right: [0.692569, -0.005531, -0.132944, 1.123255, -0.007057, -0.237850, 1.473831]
     grippers: [0.000000, 0.044000]
   # Return through the same raised pose.
   - label: raise
-    time: 15.4
+    time: 18.1
     stop: false
     left: [-1.010300, -0.178800, 0.164300, 0.331350, 0.639700, 0.325000, -0.725000]
     right: [-0.410000, 1.455500, 0.586300, 1.260000, -0.548100, 0.325000, -0.725000]
     grippers: [0.000000, 0.044000]
   # Relax both arms, fingers open.
   - label: rest
-    time: 18.7
+    time: 21.4
     stop: true
     left: [-0.080000, -0.140000, -0.000000, 0.220000, -0.000000, -0.000000, -0.000000]
     right: [0.080000, 0.140000, 0.000000, 0.220000, 0.000000, 0.000000, 0.000000]

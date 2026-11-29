@@ -102,27 +102,28 @@ def test_overstep_shape(side, model):
     frames = load("overstep", model, side=side)
     path = generate(frames)
     times = {f["label"]: f["time"] for f in frames}
-    assert path.times[-1] == pytest.approx(18.7)
+    assert path.times[-1] == pytest.approx(21.4)
+    assert times["hold_under"] - times["under"] == pytest.approx(0.6)
     assert times["hold_over"] - times["over"] == pytest.approx(2)
 
     grid = path.grid()  # Includes every keyframe and the 20 ms samples.
     q = path.spline(grid)
-    flat_side = "left" if side == "right" else "right"
-    tips = [f"openarm_{s}_hand_tcp" for s in (flat_side, side)]
-    flat, upright = model.fk(q, tips).values()
+    other_side = "left" if side == "right" else "right"
+    tips = [f"openarm_{s}_hand_tcp" for s in (other_side, side)]
+    other, active = model.fk(q, tips).values()
     under, over = np.searchsorted(grid, [times["under"], times["over"]])
-    assert np.all(upright[1 : under + 1, 0, 3] < flat[1 : under + 1, 0, 3])
-    assert flat[under, 2, 3] - upright[under, 2, 3] >= 0.06
-    assert upright[under, 0, 0] >= np.cos(np.deg2rad(20))
-
-    # The taught pose puts the active hand above the other, with its palm facing -X.
     mirror_y = 1 if side == "right" else -1
-    np.testing.assert_allclose(flat[over, :3, 3], [0.386, mirror_y * 0.041, 0.663], atol=0.001)
-    np.testing.assert_allclose(upright[over, :3, 3], [0.319, -mirror_y * 0.116, 0.772], atol=0.001)
-    assert upright[over, 0, 0] <= -np.cos(np.deg2rad(20))
-    assert np.all(upright[[under, over], 2, 2] >= np.cos(np.deg2rad(10)))
-    hold_end = np.searchsorted(grid, times["hold_over"])
-    assert np.allclose(q[over : hold_end + 1], q[over])
+    np.testing.assert_allclose(other[under, :3, 3], [0.385, mirror_y * 0.064, 0.737], atol=0.001)
+    np.testing.assert_allclose(active[under, :3, 3], [0.396, -mirror_y * 0.056, 0.647], atol=0.001)
+    assert active[under, 0, 0] >= np.cos(np.deg2rad(20))
+    assert active[under, 2, 2] < 0
+    np.testing.assert_allclose(other[over, :3, 3], [0.386, mirror_y * 0.041, 0.663], atol=0.001)
+    np.testing.assert_allclose(active[over, :3, 3], [0.319, -mirror_y * 0.116, 0.772], atol=0.001)
+    assert active[over, 0, 0] <= -np.cos(np.deg2rad(20))
+    assert active[over, 2, 2] >= np.cos(np.deg2rad(10))
+    for start, label in [(under, "hold_under"), (over, "hold_over")]:
+        end = np.searchsorted(grid, times[label])
+        assert np.allclose(q[start : end + 1], q[start])
 
     grippers = [OPEN, 0] if side == "left" else [0, OPEN]
     for f in frames:
