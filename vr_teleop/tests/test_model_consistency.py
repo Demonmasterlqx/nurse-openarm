@@ -10,6 +10,7 @@ import numpy as np
 import PyKDL as kdl
 from ament_index_python.packages import get_package_share_path
 from openarm_control import Kinematics, register_common_args, setup_from_args
+from openarm_vr_ik.feedback import ArmNode, kinematics_from_description
 from openarm_vr_ik.mapping import JOINTS, SIDES
 from scipy.spatial.transform import Rotation
 
@@ -88,24 +89,42 @@ class UrdfArm:
         return np.array([frame.p.x(), frame.p.y(), frame.p.z() - 0.697, w, x, y, z])
 
 
-def kin_for(xml):
+def model_args(xml):
     parser = argparse.ArgumentParser()
     register_common_args(parser)
-    args = parser.parse_args([] if xml is None else ["--xml", str(xml)])
-    return Kinematics(setup_from_args(args))
+    return parser.parse_args([] if xml is None else ["--xml", str(xml)])
+
+
+def kin_for(xml):
+    return Kinematics(setup_from_args(model_args(xml)))
+
+
+def test_generated_v1_limits_match_urdf():
+    model = kin_for(V1_XML).setup.model
+    urdf = load_urdf("v1.0")
+    for side in SIDES:
+        for name in JOINTS[side][:7]:
+            limit = urdf.find(f"joint[@name='{name}']/limit")
+            bounds = [float(limit.attrib[k]) for k in ("lower", "upper")]
+            np.testing.assert_array_equal(model.joint(name).range, bounds)
+            actuator = model.actuator(name.removeprefix("openarm_") + "_ctrl")
+            np.testing.assert_array_equal(actuator.ctrlrange, bounds)
 
 
 def test_model_consistency():
     rng = np.random.default_rng(192)
     for arm_type, xml, tip in MODEL_CASES:
         urdf = load_urdf(arm_type)
-        kin = kin_for(xml)
+        kin = kinematics_from_description(model_args(xml), urdf)
         maxima = []
         for side in SIDES:
             arm = UrdfArm(urdf, side, tip)
             model_limits = np.array(
                 [kin.setup.model.joint(n).range for n in JOINTS[side]]
             )
+            for name, bounds in zip(JOINTS[side][:7], arm.limits[:7]):
+                actuator = name.removeprefix("openarm_") + "_ctrl"
+                np.testing.assert_array_equal(kin.setup.model.actuator(actuator).ctrlrange, bounds)
             lo = np.maximum(model_limits[:, 0], arm.limits[:, 0])
             hi = np.minimum(model_limits[:, 1], arm.limits[:, 1])
             errors = []
@@ -136,18 +155,16 @@ def test_model_consistency():
 
 def test_direct_v2_gripper_uses_mjcf_endpoint(monkeypatch):
     from std_msgs.msg import String
-    from openarm_vr_ik.feedback import ArmNode
 
     subs = {}
     node = ArmNode.__new__(ArmNode)
-    node.kin = kin_for(None)
     monkeypatch.setattr(node, "parameter", lambda name, default: default)
     monkeypatch.setattr(
         node,
         "create_subscription",
         lambda typ, topic, cb, qos: subs.update({topic: cb}),
     )
-    node.configure_feedback()
+    node.configure_feedback(model_args(None))
     subs["/robot_description"](
         String(data=ElementTree.tostring(load_urdf("v2.0"), encoding="unicode"))
     )

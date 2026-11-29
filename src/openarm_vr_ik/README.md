@@ -26,7 +26,7 @@ scripted_target ─────┘                                      ├→ J
 | `/{side}_joint_trajectory_controller/controller_state` | `control_msgs/JointTrajectoryControllerState` | JTC → IK，全局接管的七轴参考起点 | BEST_EFFORT 1（订阅） |
 | `/{side}_gripper_controller/controller_state` | `control_msgs/DynamicJointState` | 夹爪控制器 → IK，停车时取最近有效开度 | BEST_EFFORT 1（订阅） |
 | `/joint_states` | `sensor_msgs/JointState` | 状态广播器 → IK 和脚本，含每侧七轴和主动指关节 | BEST_EFFORT 1（订阅） |
-| `/robot_description` | `std_msgs/String` | 状态发布器 → IK 和脚本，提供两侧夹爪限位 | RELIABLE 1，TRANSIENT_LOCAL（订阅） |
+| `/robot_description` | `std_msgs/String` | 状态发布器 → IK 和脚本，提供两臂七轴位置限位及夹爪全开端点 | RELIABLE 1，TRANSIENT_LOCAL（订阅） |
 | `/{side}_joint_trajectory_controller/joint_trajectory` | `trajectory_msgs/JointTrajectory` | IK → JTC，单点七轴位置 | RELIABLE 1（发布） |
 | `/{side}_gripper_controller/reference` | `std_msgs/Float64` | IK → 夹爪控制器，主动指关节位置 | RELIABLE 1（发布） |
 
@@ -43,7 +43,7 @@ bringup 在 `home:=true` 时预留 `bringup` 租约，回零成功后启动 IK�
 
 ## 模型与参数
 
-`arm` 选择 [v1.yaml](config/v1.yaml) 或 [v2.yaml](config/v2.yaml)。v2 的模型和坐标系沿用 `openarm_control` 默认值。
+`arm` 选择 [v1.yaml](config/v1.yaml) 或 [v2.yaml](config/v2.yaml)。v2 的模型和坐标系沿用 `openarm_control` 默认值。两版在初始化求解器前均从 `/robot_description` 读取双臂各七轴的位置上下限，应用到 MuJoCo 关节与位置执行器。
 
 | 参数 | v1 | v2 | 含义 |
 | --- | --- | --- | --- |

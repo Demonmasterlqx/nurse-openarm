@@ -68,7 +68,7 @@ if(BUILD_TESTING)
   target_include_directories(test_realtime_allocations PRIVATE src)
   target_compile_definitions(test_realtime_allocations PRIVATE TEST_URDF="${test_v2_urdf}"
     TEST_V1_URDF="${test_v1_urdf}")
-  target_link_libraries(test_realtime_allocations kdl_parser::kdl_parser ${orocos_kdl_LIBRARIES} Eigen3::Eigen
+  target_link_libraries(test_realtime_allocations urdfdom::urdfdom_model kdl_parser::kdl_parser ${orocos_kdl_LIBRARIES} Eigen3::Eigen
     controller_interface::controller_interface hardware_interface::hardware_interface
     pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils ${lifecycle_msgs_TARGETS}
     ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS} ${trajectory_msgs_TARGETS})

@@ -14,7 +14,7 @@ source vr_teleop/.venv/bin/activate
 python -m pytest -q src/openarm_vr_ik/test vr_teleop/tests
 ```
 
-pytest 检查接管与退出、首帧限幅、夹爪换算、WebXR 转发、TF 和两版参数。模型一致性测试对每臂 200 组构型比较 MJCF 与 URDF/KDL 的 FK 及关节限位。
+pytest 检查接管与退出、首帧限幅、夹爪换算、WebXR 转发、TF 和两版参数。模型一致性测试对每版每臂的 200 组构型比较 MuJoCo 与 URDF/KDL 的 FK，并逐轴核对求解器模型和位置执行器的上下限与 URDF 完全一致。
 
 ## 脚本画圆
 

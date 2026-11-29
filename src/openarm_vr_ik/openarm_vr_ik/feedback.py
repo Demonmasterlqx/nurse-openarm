@@ -6,7 +6,7 @@ import time
 from xml.etree import ElementTree
 
 import numpy as np
-from openarm_control import register_common_args, register_ik_args
+from openarm_control import Kinematics, register_common_args, register_ik_args, setup_from_args
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -21,6 +21,18 @@ DEFAULT_TICK_HZ = 100.0
 
 def stamp_ns(stamp):
     return stamp.sec * 1_000_000_000 + stamp.nanosec
+
+
+def kinematics_from_description(args, robot, ik_params=None):
+    setup = setup_from_args(args)
+    # The IK solver snapshots the model limits at construction.
+    for side in SIDES:
+        for name in JOINTS[side][:7]:
+            limit = robot.find(f"joint[@name='{name}']/limit")
+            bounds = (float(limit.attrib["lower"]), float(limit.attrib["upper"]))
+            setup.model.joint(name).range[:] = bounds
+            setup.model.actuator(name.removeprefix("openarm_") + "_ctrl").ctrlrange[:] = bounds
+    return Kinematics(setup, ik_params)
 
 
 class ArmNode(Node):
@@ -41,7 +53,7 @@ class ArmNode(Node):
                 setattr(args, name, self.parameter(name, default))
         return args
 
-    def configure_feedback(self):
+    def configure_feedback(self, args, ik_params=None):
         self.grippers = {}
         self.measured_at = -float("inf")
         self.feedback_timeout = self.parameter("feedback_timeout", 0.1)
@@ -49,7 +61,10 @@ class ArmNode(Node):
             raise ValueError("feedback_timeout must be finite and positive")
 
         def description(msg):
+            if self.grippers:
+                return
             robot = ElementTree.fromstring(msg.data)
+            self.kin = kinematics_from_description(args, robot, ik_params)
             for side in SIDES:
                 limit = robot.find(f"joint[@name='{JOINTS[side][-1]}']/limit")
                 endpoint = max(

@@ -16,6 +16,7 @@
 
 #include <kdl/treeidsolver_recursive_newton_euler.hpp>
 #include <kdl_parser/kdl_parser.hpp>
+#include <urdf_parser/urdf_parser.h>
 
 #include "arm_dynamics.hpp"
 #include "control_msgs/msg/dynamic_joint_state.hpp"
@@ -375,8 +376,10 @@ TEST_F(ControllerAllocations, ClampsRawHardwarePositionWithoutManagerLimiter) {
   ASSERT_TRUE(references[0]->set_value(9.0));
   ASSERT_TRUE(references[9]->set_value(-9.0));
   CheckCycles(1);
-  EXPECT_EQ(*commands[0]->get_optional(), 1.3963);
-  EXPECT_EQ(*commands[15]->get_optional(), 0.0);
+  const auto model = urdf::parseURDFFile(Urdf());
+  ASSERT_TRUE(model);
+  EXPECT_EQ(*commands[0]->get_optional(), model->getJoint("openarm_left_joint1")->limits->upper);
+  EXPECT_EQ(*commands[15]->get_optional(), model->getJoint("openarm_left_joint4")->limits->lower);
 }
 
 TEST_F(ControllerAllocations, OnlineScalesApplyOnTheNextTick) {

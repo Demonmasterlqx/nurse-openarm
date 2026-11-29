@@ -7,7 +7,6 @@ import time
 
 import numpy as np
 import rclpy
-from openarm_control import Kinematics, setup_from_args
 from openarm_control_msgs.msg import EndEffectorTarget
 from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Bool
@@ -29,7 +28,6 @@ def circle(start, elapsed):
 class ScriptedTarget(ArmNode):
     def __init__(self):
         super().__init__("scripted_target")
-        self.kin = Kinematics(setup_from_args(self.model_args(ik=False)))
         self.period = 1 / self.parameter("tick_hz", DEFAULT_TICK_HZ)
         self.targets = {
             side: self.create_publisher(
@@ -41,7 +39,7 @@ class ScriptedTarget(ArmNode):
         self.active = False
         self.measured = self.starts = None
         self.create_subscription(Bool, "/vr/active", self.engagement, LATCHED)
-        self.feedback_sub = self.configure_feedback()
+        self.feedback_sub = self.configure_feedback(self.model_args(ik=False))
         self.create_timer(self.period, self.tick)
 
     def engagement(self, msg):

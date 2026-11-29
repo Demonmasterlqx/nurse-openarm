@@ -119,13 +119,15 @@ def ik(monkeypatch, request):
         "create_subscription",
         lambda self, typ, topic, callback, qos: subscriptions.update({topic: callback}),
     )
-    monkeypatch.setattr(ik_node, "setup_from_args", Mock())
     kin = Mock()
     kin.seeds = []
     kin.sync.side_effect = lambda q: kin.seeds.append(q.copy())
-    kin.setup.model.joint.return_value.range = (0.0, 0.044)
+    model = kin.setup.model
+    model.joint.side_effect = lambda name: SimpleNamespace(range=np.array([0.0, 0.044]))
+    model.actuator.return_value.ctrlrange = np.zeros(2)
+    monkeypatch.setattr(feedback_module, "setup_from_args", Mock(return_value=kin.setup))
     kin.solve.return_value = np.tile([10.0] * 7 + [0.044], 2)
-    monkeypatch.setattr(ik_node, "Kinematics", Mock(return_value=kin))
+    monkeypatch.setattr(feedback_module, "Kinematics", Mock(return_value=kin))
     acquire, release = Mock(), Mock()
     acquire.call_async.return_value.done.return_value = True
     acquire.call_async.return_value.result.return_value.granted = True
@@ -145,8 +147,8 @@ def ik(monkeypatch, request):
     node = ik_node.IkNode()
     contract_gateway(node, now)
     joints = "".join(
-        f'<joint name="{JOINTS[s][-1]}"><limit lower="0" upper="0.08"/></joint>'
-        for s in SIDES
+        f'<joint name="{name}"><limit lower="0" upper="0.08"/></joint>'
+        for side in SIDES for name in JOINTS[side]
     )
     subscriptions["/robot_description"](String(data=f"<robot>{joints}</robot>"))
     for side in SIDES:
@@ -242,7 +244,7 @@ def test_rate_sets_timer_solver_step_and_jtc_duration(ik, hz):
     node, _, _ = ik
     engage(ik)
     node.create_timer.assert_called_once_with(1 / hz, node.tick)
-    _, solver = ik_node.Kinematics.call_args.args
+    _, solver = feedback_module.Kinematics.call_args.args
     assert solver.dt == 1 / hz
     for side in SIDES:
         assert (
@@ -440,9 +442,6 @@ def test_velocity_limits_rejected_at_parameter_boundary(monkeypatch, limits):
     monkeypatch.setattr(
         ArmNode, "model_args", Mock(return_value=SimpleNamespace(tick_hz=500))
     )
-    monkeypatch.setattr(ik_node, "setup_from_args", Mock())
-    monkeypatch.setattr(ik_node, "ik_params_from_args", Mock())
-    monkeypatch.setattr(ik_node, "Kinematics", Mock())
     monkeypatch.setattr(ArmNode, "parameter", lambda self, name, default: limits)
     with pytest.raises(ValueError, match="velocity_limits"):
         ik_node.IkNode()
