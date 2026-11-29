@@ -18,13 +18,13 @@
               <joint name="openarm_right_joint3" type="hinge" axis="0 0 1" range="-1.570796 1.570796" />
               <body name="openarm_right_link4" pos="0.0 0.0 0.15375" euler="0 0 0">
                 <inertial pos="-0.0029006831074562967 0.0011942417336533104 0.06339637422196209" mass="0.6348534566833373" fullinertia="0.000623 0.000511 0.000334 -1e-06 -1.9e-05 3.8e-05" />
-                <joint name="openarm_right_joint4" type="hinge" axis="0 1 0" range="0.0 2.443461" />
+                <joint name="openarm_right_joint4" type="hinge" axis="0 1 0" range="-0.087266 2.443461" />
                 <body name="openarm_right_link5" pos="0.0 0.0 0.0955" euler="0 0 0">
                   <inertial pos="-0.003049665024221911 0.0008866902457326625 0.043079803024980934" mass="0.6156588026168502" fullinertia="0.000423 0.000445 0.000324 -8e-06 6e-06 -6e-06" />
                   <joint name="openarm_right_joint5" type="hinge" axis="0 0 1" range="-1.570796 1.570796" />
                   <body name="openarm_right_link6" pos="0.0 0.0 0.1205" euler="0 0 0">
                     <inertial pos="0.0003634129945525935 0.00033230528343419053 -9.498374522309838e-05" mass="0.475202773187987" fullinertia="0.000143 0.000157 0.000159 1e-06 1e-06 1e-06" />
-                    <joint name="openarm_right_joint6" type="hinge" axis="1 0 0" range="-0.785398 0.785398" />
+                    <joint name="openarm_right_joint6" type="hinge" axis="1 0 0" range="-0.872665 0.872665" />
                     <body name="openarm_right_link7" pos="0.0 0.0 0.0" euler="0 0 0">
                       <inertial pos="-9.897454675528135e-05 0.003372444724450437 0.06138919729233123" mass="0.4054971268153967" fullinertia="0.00036378309206745 0.000335119095022573 0.000186511272318982 0 0 7.09488421932438e-05" />
                       <joint name="openarm_right_joint7" type="hinge" axis="0 1 0" range="-1.570796 1.570796" />
@@ -62,13 +62,13 @@
               <joint name="openarm_left_joint3" type="hinge" axis="0 0 1" range="-1.570796 1.570796" />
               <body name="openarm_left_link4" pos="0.0 0.0 0.15375" euler="0 0 0">
                 <inertial pos="-0.0029006831074562967 0.0011942417336533104 0.06339637422196209" mass="0.6348534566833373" fullinertia="0.000623 0.000511 0.000334 -1e-06 -1.9e-05 3.8e-05" />
-                <joint name="openarm_left_joint4" type="hinge" axis="0 1 0" range="0.0 2.443461" />
+                <joint name="openarm_left_joint4" type="hinge" axis="0 1 0" range="-0.087266 2.443461" />
                 <body name="openarm_left_link5" pos="0.0 -0.0 0.0955" euler="0 0 0">
                   <inertial pos="-0.003049665024221911 -0.0008866902457326625 0.043079803024980934" mass="0.6156588026168502" fullinertia="0.000423 0.000445 0.000324 8e-06 6e-06 6e-06" />
                   <joint name="openarm_left_joint5" type="hinge" axis="0 0 1" range="-1.570796 1.570796" />
                   <body name="openarm_left_link6" pos="0.0 -0.0 0.1205" euler="0 0 0">
                     <inertial pos="0.0003634129945525935 -0.00033230528343419053 -9.498374522309838e-05" mass="0.475202773187987" fullinertia="0.000143 0.000157 0.000159 -1e-06 1e-06 -1e-06" />
-                    <joint name="openarm_left_joint6" type="hinge" axis="1 0 0" range="-0.785398 0.785398" />
+                    <joint name="openarm_left_joint6" type="hinge" axis="1 0 0" range="-0.872665 0.872665" />
                     <body name="openarm_left_link7" pos="0.0 -0.0 0.0" euler="0 0 0">
                       <inertial pos="-9.897454675528135e-05 -0.003372444724450437 0.06138919729233123" mass="0.4054971268153967" fullinertia="0.00036378309206745 0.000335119095022573 0.000186511272318982 0 0 -7.09488421932438e-05" />
                       <joint name="openarm_left_joint7" type="hinge" axis="0 -1 0" range="-1.570796 1.570796" />
@@ -103,17 +103,17 @@
     <position name="right_joint1_ctrl" joint="openarm_right_joint1" ctrlrange="-1.396263 3.490659" />
     <position name="right_joint2_ctrl" joint="openarm_right_joint2" ctrlrange="-0.17453267320510335 3.3161253267948965" />
     <position name="right_joint3_ctrl" joint="openarm_right_joint3" ctrlrange="-1.570796 1.570796" />
-    <position name="right_joint4_ctrl" joint="openarm_right_joint4" ctrlrange="0.0 2.443461" />
+    <position name="right_joint4_ctrl" joint="openarm_right_joint4" ctrlrange="-0.087266 2.443461" />
     <position name="right_joint5_ctrl" joint="openarm_right_joint5" ctrlrange="-1.570796 1.570796" />
-    <position name="right_joint6_ctrl" joint="openarm_right_joint6" ctrlrange="-0.785398 0.785398" />
+    <position name="right_joint6_ctrl" joint="openarm_right_joint6" ctrlrange="-0.872665 0.872665" />
     <position name="right_joint7_ctrl" joint="openarm_right_joint7" ctrlrange="-1.570796 1.570796" />
     <position name="right_finger1_ctrl" joint="openarm_right_finger_joint1" ctrlrange="0.0 0.044" />
     <position name="left_joint1_ctrl" joint="openarm_left_joint1" ctrlrange="-3.490659 1.396263" />
     <position name="left_joint2_ctrl" joint="openarm_left_joint2" ctrlrange="-3.3161253267948965 0.17453267320510335" />
     <position name="left_joint3_ctrl" joint="openarm_left_joint3" ctrlrange="-1.570796 1.570796" />
-    <position name="left_joint4_ctrl" joint="openarm_left_joint4" ctrlrange="0.0 2.443461" />
+    <position name="left_joint4_ctrl" joint="openarm_left_joint4" ctrlrange="-0.087266 2.443461" />
     <position name="left_joint5_ctrl" joint="openarm_left_joint5" ctrlrange="-1.570796 1.570796" />
-    <position name="left_joint6_ctrl" joint="openarm_left_joint6" ctrlrange="-0.785398 0.785398" />
+    <position name="left_joint6_ctrl" joint="openarm_left_joint6" ctrlrange="-0.872665 0.872665" />
     <position name="left_joint7_ctrl" joint="openarm_left_joint7" ctrlrange="-1.570796 1.570796" />
     <position name="left_finger1_ctrl" joint="openarm_left_finger_joint1" ctrlrange="0.0 0.044" />
   </actuator>

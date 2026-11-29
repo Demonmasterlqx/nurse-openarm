@@ -32,7 +32,7 @@ joint3:
     velocity: 5.4454
 joint4:
   limit:
-    lower: 0
+    lower: -0.087266
     upper: 2.4435
     effort: 27
     velocity: 5.4454
@@ -44,8 +44,8 @@ joint5:
     velocity: 20.944
 joint6:
   limit:
-    lower: -0.7854
-    upper: 0.7854
+    lower: -0.872665
+    upper: 0.872665
     effort: 7
     velocity: 20.944
 joint7:
