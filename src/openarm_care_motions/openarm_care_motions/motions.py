@@ -3,7 +3,7 @@ import numpy as np
 import yaml
 
 from .design import AMPLITUDE, CYCLES, HEIGHT, REACH, handover, wave
-from .trajectory import ACTION_PROFILES, MIRROR
+from .trajectory import ACTION_PROFILES, MIRROR, SIDED
 
 NAMES = tuple(ACTION_PROFILES)
 
@@ -18,7 +18,7 @@ def load(
         frames = handover(model, reach, height)
     if name == "wave" and (amplitude, cycles) != (AMPLITUDE, CYCLES):
         frames = wave(model, amplitude, cycles)
-    if side == "left" and name in ("handover", "salute"):
+    if side == "left" and name in SIDED:
         for f in frames:
             f["left"], f["right"] = (np.multiply(MIRROR, f[k]).tolist() for k in ("right", "left"))
             f["grippers"].reverse()

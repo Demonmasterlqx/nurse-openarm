@@ -16,7 +16,7 @@ from openarm_mit_bringup.motion_clients import ControlLease
 from .design import AMPLITUDE, CYCLES, HEIGHT, REACH
 from .executor import CareMotionExecutor
 from .motions import NAMES
-from .trajectory import SIDES
+from .trajectory import SIDED, SIDES
 
 Result = ExecuteCareMotion.Result
 
@@ -79,7 +79,7 @@ class MotionServer(Node):
     def run(self, handle):
         req = handle.request
         name = req.motion_name
-        sides = SIDES if name in ("salute", "handover") else ("",)
+        sides = SIDES if name in SIDED else ("",)
         if name not in NAMES or req.side not in sides or not 0 < req.speed_scale <= 1:
             return Result.INVALID_GOAL, "invalid motion, side or speed scale"
         reply = self.lease.acquire_after_parking()

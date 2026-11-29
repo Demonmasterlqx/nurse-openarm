@@ -4,6 +4,7 @@
 import argparse
 from pathlib import Path
 
+from ament_index_python.packages import get_package_share_path
 import matplotlib
 
 matplotlib.use("Agg")
@@ -15,13 +16,13 @@ from scipy.spatial import ConvexHull
 
 from openarm_care_motions.model import Model
 from openarm_care_motions.motions import NAMES, load
-from openarm_care_motions.safety import stl_triangles
 from openarm_care_motions.trajectory import SIDES, generate
+from openarm_mit_bringup.robot_model import stl_triangles
 
 COLORS = ("#007d79", "#ae471c")
 VIEWS = [("Front (from +X)", 1, 2), ("Side (from -Y)", 0, 2), ("Top (from +Z)", 1, 0)]
 AXES = ("X / front (m)", "Y / left (m)", "Z / up (m)")
-LIMITS = ((-0.18, 0.63), (-0.64, 0.64), (0, 1.02))
+LIMITS = ((-0.18, 0.63), (-0.70, 0.70), (0, 1.10))
 
 
 def skeleton(model, q):
@@ -142,7 +143,8 @@ if __name__ == "__main__":
     out.mkdir(parents=True, exist_ok=True)
     model = Model()
     body_mesh = model.root.find("link[@name='openarm_body_link0']/collision/geometry/mesh")
-    body = stl_triangles(model.share / body_mesh.get("filename").split("/", 3)[3]).reshape(-1, 3)
+    package, filename = body_mesh.get("filename").removeprefix("package://").split("/", 1)
+    body = stl_triangles(get_package_share_path(package) / filename).reshape(-1, 3)
     body = body * np.fromstring(body_mesh.get("scale"), sep=" ")
     for name in NAMES:
         render(model, name, out, body)

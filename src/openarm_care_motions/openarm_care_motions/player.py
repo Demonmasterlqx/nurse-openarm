@@ -11,7 +11,7 @@ from openarm_control_msgs.action import ExecuteCareMotion
 
 from openarm_mit_bringup.motion_clients import cancel_by_id, client, new_goal_id
 from .motions import NAMES
-from .trajectory import SIDES
+from .trajectory import SIDED, SIDES
 
 
 def play(node, name, speed, side):
@@ -57,10 +57,10 @@ def arguments():
     parser.add_argument("--speed-scale", type=float, default=1.0)
     parser.add_argument("--side", choices=SIDES)
     args = parser.parse_args()
-    if args.motion in ("handover", "salute"):
+    if args.motion in SIDED:
         args.side = args.side or "right"
     elif args.side:
-        parser.error("--side is only used by handover and salute")
+        parser.error(f"--side applies only to {', '.join(SIDED)}")
     else:
         args.side = ""
     return args

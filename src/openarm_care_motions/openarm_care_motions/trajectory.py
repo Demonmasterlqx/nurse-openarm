@@ -32,7 +32,9 @@ ACTION_PROFILES = {
     "handover": "near_person",
     "salute": "gesture",
     "wave": "gesture",
+    "overstep": "gesture",
 }
+SIDED = ("handover", "salute", "overstep")
 
 
 @dataclass

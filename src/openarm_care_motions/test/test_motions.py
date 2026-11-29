@@ -60,7 +60,7 @@ def test_complete_motion(name, model, check):
 
 
 def test_reproduce_checked_in_data(model):
-    assert design(model) == {name: load(name, model) for name in NAMES}
+    assert design(model) == {name: load(name, model) for name in NAMES if name != "overstep"}
 
 
 @pytest.mark.parametrize(
@@ -68,6 +68,7 @@ def test_reproduce_checked_in_data(model):
     [
         ("handover", dict(side="left", reach=0.47, height=0.68)),
         ("salute", dict(side="left")),
+        ("overstep", dict(side="left")),
         ("wave", dict(amplitude=0.35, cycles=8)),
     ],
 )
@@ -76,7 +77,7 @@ def test_motion_parameters(name, options, model, check):
     path = generate(frames)
     check.validate(path, name)
     q = path.spline(path.times)
-    if name != "wave":
+    if name in ("handover", "salute"):
         assert np.allclose(q[:, 7:14], REST)
     if name == "handover":
         tip = "openarm_left_hand_tcp"
@@ -94,6 +95,36 @@ def test_motion_parameters(name, options, model, check):
         swing = q[[f["label"] in ("in", "out") for f in frames], 10]
         assert len(swing) == 2 * options["cycles"]
         assert np.ptp(swing) == pytest.approx(2 * options["amplitude"])
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_overstep_shape(side, model):
+    frames = load("overstep", model, side=side)
+    path = generate(frames)
+    times = {f["label"]: f["time"] for f in frames}
+    assert path.times[-1] <= 14
+    assert times["hold_over"] - times["over"] == pytest.approx(2)
+
+    grid = path.grid()  # Includes every keyframe and the 20 ms samples.
+    q = path.spline(grid)
+    flat_side = "left" if side == "right" else "right"
+    tips = [f"openarm_{s}_hand_tcp" for s in (flat_side, side)]
+    flat, upright = model.fk(q, tips).values()
+    # At the two symmetric rest frames the TCPs have equal X.
+    assert np.all(upright[1:-1, 0, 3] < flat[1:-1, 0, 3])
+    under, over = np.searchsorted(grid, [times["under"], times["over"]])
+    assert flat[under, 2, 3] - upright[under, 2, 3] >= 0.06
+    assert upright[over, 2, 3] - flat[over, 2, 3] >= 0.06
+    hold_end = np.searchsorted(grid, times["hold_over"])
+    assert np.allclose(q[over : hold_end + 1], q[over])
+    push = upright[under : over + 1]
+    assert np.all(push[:, 2, 2] >= np.cos(np.deg2rad(10)))
+    assert np.all(push[:, 0, 0] >= np.cos(np.deg2rad(20)))
+    assert np.linalg.norm(push[:, :2, 3] - push[0, :2, 3], axis=1).max() <= 0.03
+
+    grippers = [OPEN, 0] if side == "left" else [0, OPEN]
+    for f in frames:
+        assert f["grippers"] == ([OPEN, OPEN] if f["label"] == "rest" else grippers)
 
 
 def test_entry_and_speed_scale(model, check):

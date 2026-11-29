@@ -3,8 +3,8 @@
 # Every well-formed goal is accepted at the ROS level; a goal that cannot run
 # is aborted at once with an error_code, so the client always learns why.
 
-string motion_name   # wave | salute | hug | handover
-string side          # left | right for salute/handover, "" for wave/hug
+string motion_name   # wave | salute | hug | handover | overstep
+string side          # left | right for salute/handover/overstep, "" for wave/hug
 float64 speed_scale  # (0, 1]
 string request_id
 ---

@@ -1,8 +1,8 @@
 # OpenArm v1 双臂关怀动作
 
-`care_motion_player` 将 `hug`、`handover`、`salute`、`wave` 请求发给 `/openarm/execute_care_motion`。`care_motion_server` 持有租约后，从实测姿态规划入口，经双臂 JTC 和夹爪 action 执行。两侧 MIT 均须处于阻抗模式。
+`care_motion_player` 将 `hug`、`handover`、`salute`、`wave`、`overstep` 请求发给 `/openarm/execute_care_motion`。`care_motion_server` 持有租约后，从实测姿态规划入口，经双臂 JTC 和夹爪 action 执行。两侧 MIT 均须处于阻抗模式。
 
-标称时长从到达 `rest` 起算，拥抱 20.0 s、递物 21.8 s、敬礼 8.8 s、挥手 12.56 s。
+标称时长从到达 `rest` 起算，拥抱 20.0 s、递物 21.8 s、敬礼 8.8 s、挥手 12.56 s、以下犯上 13.9 s。
 
 在工作区根目录构建并启动假硬件。
 
@@ -20,6 +20,7 @@ ros2 run openarm_care_motions care_motion_player hug --speed-scale 0.8
 ros2 run openarm_care_motions care_motion_player handover --side left
 ros2 run openarm_care_motions care_motion_player salute
 ros2 run openarm_care_motions care_motion_player wave
+ros2 run openarm_care_motions care_motion_player overstep --side left
 ```
 
 动作参数和 action 示例见[护理动作操作说明](../../docs/CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
