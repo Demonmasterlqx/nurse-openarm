@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenArm Mandarin speech synthesis
+
+[Service]
+WorkingDirectory=%h/openarm/voice_server/tts
+ExecStart=%h/openarm/voice_server/tts/start.sh
+Nice=5
+CPUQuota=200%
+Environment=TTS_DEVICE=CPU DOWNLOAD_MODEL=false HF_HUB_OFFLINE=1
+Environment=OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=2
+EnvironmentFile=-%h/voice_data/tts/opencl.env
+EnvironmentFile=-%h/voice_data/tts/runtime.env
+
+[Install]
+WantedBy=default.target

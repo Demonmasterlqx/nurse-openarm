@@ -1,0 +1,14 @@
+[project]
+name = "openarm-stt"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "funasr-onnx==0.4.11",
+    "onnxruntime-openvino==1.24.1",
+    "websockets==17.4",
+]
+
+[tool.uv]
+# onnxruntime-openvino provides the same onnxruntime Python module and its CPU EP.
+exclude-dependencies = ["onnxruntime"]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

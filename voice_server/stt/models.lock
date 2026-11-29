@@ -1,0 +1,4 @@
+online  iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-online-onnx  ec6a3c64e290b719409e8c06cc2ac504e747c8eb
+offline iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-onnx         7162433de474912574f9d03122263776db5b046a
+vad     iic/speech_fsmn_vad_zh-cn-16k-common-onnx                                  a158155ef9e81f405c052f40b6d1ad43b87e6215
+punc    iic/punc_ct-transformer_zh-cn-common-vad_realtime-vocab272727-onnx         d6096836258bf2beaf101b4fd0c7dcefb6d95e56
