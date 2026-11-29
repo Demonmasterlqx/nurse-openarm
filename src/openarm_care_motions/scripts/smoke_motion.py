@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Observe both simulated JTCs during a motion-manager action."""
+"""Observe both simulated JTCs during topic playback."""
 
 import json
 

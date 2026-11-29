@@ -20,12 +20,11 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 - [ ] 观察双臂与夹爪回零，等待 `Startup homing complete`。
 - [ ] `ros2 control list_controllers --chained-interfaces` 显示两侧 JTC active，且各自占用同侧 MIT 的参考接口。
 
-## 2. 护理动作服务（低速）
+## 2. 护理动作播放器（低速）
 
 另开终端，先把 `conversation_app/profiles/basic/profile.md` 的 `speed_scale` 临时改为 `0.3`（验证后改回 `0.8`）。
 
 ```bash
-ros2 launch openarm_care_motions care_motion_server.launch.py
 cd conversation_app && uv run nurse-conversation --backend scripted --profile basic --text
 ```
 
@@ -36,7 +35,6 @@ cd conversation_app && uv run nurse-conversation --backend scripted --profile ba
 - [ ] `/salute side=left`：左手敬礼。
 - [ ] `/wave`，挥手中途输入 `/cancel_motion`：手臂减速停住并保持，不下落；返回 `canceled`。
 - [ ] 停住后再输入 `/wave`，验证下一动作正常执行。
-- [ ] 执行中再输入 `/salute side=right`：返回 `rejected: busy`。
 
 ## 3. 技能服务（MoveIt）
 
@@ -45,7 +43,6 @@ cd conversation_app && uv run nurse-conversation --backend scripted --profile ba
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=false rviz:=false
 ros2 launch openarm_skills skill_server.launch.py
-ros2 launch openarm_care_motions care_motion_server.launch.py
 cd conversation_app && uv run nurse-conversation --backend scripted --profile demo --text
 ```
 
@@ -59,7 +56,7 @@ cd conversation_app && uv run nurse-conversation --backend scripted --profile de
 
 ## 4. 真实模型对话
 
-`conversation_app/.env` 已配置 `CHAT_*`。在第 2 步的护理动作服务运行时：
+`conversation_app/.env` 已配置 `CHAT_*`。在第 1 步的控制链运行时：
 
 ```bash
 cd conversation_app && uv run nurse-conversation --backend chat --profile basic --text

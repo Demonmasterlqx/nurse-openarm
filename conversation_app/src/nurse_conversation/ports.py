@@ -6,8 +6,8 @@ protocols in this file. Each protocol has exactly one kind of coupling behind it
     ConversationBackend  -> network (Realtime WebSocket / chat completions /
                             ASR-LLM-TTS services)
     AudioIO              -> sound card
-    MotionPort           -> ROS 2 action /openarm/execute_care_motion
-    RobotStatePort       -> ROS 2 topic  /openarm/motion_manager/state
+    MotionPort           -> local care player or /openarm/execute_skill
+    RobotStatePort       -> joint feedback, local care playback and skill state
     CameraPort           -> V4L2 device through ffmpeg
     MemoryPort           -> JSON file on disk
     CaregiverPort        -> HTTP webhook
@@ -157,22 +157,17 @@ class AudioIO(Protocol):
 
 # --- robot ----------------------------------------------------------------------
 
-# Mirrors ExecuteCareMotion.Result error codes.
-MOTION_ERRORS = {
+# Mirrors ExecuteSkill.Result error codes.
+SKILL_ERRORS = {
     0: "ok",
     1: "busy",
     3: "invalid_goal",
-    4: "safety_check_failed",
+    4: "planning_failed",
     5: "controller_failed",
     6: "canceled",
     7: "timeout",
 }
 
-# Mirrors ExecuteSkill.Result error codes (/openarm/execute_skill, MoveIt-planned).
-SKILL_ERRORS = {**MOTION_ERRORS, 4: "planning_failed"}
-
-# Goals are routed by name: care motions to /openarm/execute_care_motion,
-# skills to /openarm/execute_skill. Both servers share the MotionPort contract.
 CARE_MOTIONS = ("wave", "salute", "hug", "handover")
 SKILLS = ("pose_home", "pose_hands_up", "gripper_open", "gripper_close")
 
@@ -195,7 +190,7 @@ class MotionFeedback:
 @dataclass(frozen=True)
 class MotionResult:
     success: bool
-    error: str  # value of MOTION_ERRORS
+    error: str
     message: str
 
 
@@ -213,12 +208,7 @@ class MotionRefused(Exception):
 
 class MotionHandle(Protocol):
     async def started(self) -> MotionResult | None:
-        """Wait until the motion starts (None) or ends before starting (its result).
-
-        Motion Manager accepts every well-formed goal at the ROS level and then
-        aborts with an error code when it cannot run it, so a rejection arrives
-        here as an early result.
-        """
+        """Wait until the motion starts (None) or ends before starting (its result)."""
 
     async def result(self) -> MotionResult: ...
 

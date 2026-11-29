@@ -1,34 +1,27 @@
-"""ROS trajectory and gripper clients shared by the player and motion server."""
+"""Publish synchronized arm trajectories and timed finger references."""
 
-from threading import Event
+from time import sleep
 
 import numpy as np
-from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import JointTolerance
-from openarm_mit_bringup.robot_model import POSE_TOLERANCE, resting_positions
-from openarm_mit_bringup.motion_clients import ActionClients
+from openarm_mit_bringup.motion_clients import fresh
+from openarm_mit_bringup.robot_model import joint_values, positions
 from rclpy.duration import Duration
-from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
 from sensor_msgs.msg import JointState
-from std_msgs.msg import String
-from trajectory_msgs.msg import JointTrajectoryPoint
+from std_msgs.msg import Float64
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from .trajectory import JOINTS, MARGIN, SIDES
+from .trajectory import JOINTS, SIDES
 
-def arm_goals(trajectory):
+
+def arm_messages(trajectory, start):
     q, v, a = trajectory.sample(trajectory.times)
-    goals = []
     for k in (0, 7):
-        goal = FollowJointTrajectory.Goal()
-        goal.trajectory.joint_names = JOINTS[k : k + 7]
-        goal.path_tolerance = [
-            JointTolerance(name=n, position=MARGIN) for n in goal.trajectory.joint_names
-        ]
-        goal.goal_tolerance = [
-            JointTolerance(name=n, position=POSE_TOLERANCE) for n in goal.trajectory.joint_names
-        ]
+        msg = JointTrajectory(joint_names=JOINTS[k : k + 7])
+        msg.header.stamp = start.to_msg()
         for i, t in enumerate(trajectory.times):
-            goal.trajectory.points.append(
+            msg.points.append(
                 JointTrajectoryPoint(
                     positions=q[i, k : k + 7].tolist(),
                     velocities=v[i, k : k + 7].tolist(),
@@ -36,8 +29,7 @@ def arm_goals(trajectory):
                     time_from_start=Duration(seconds=t).to_msg(),
                 )
             )
-        goals.append(goal)
-    return goals
+        yield msg
 
 
 def finger_events(trajectory):
@@ -54,45 +46,57 @@ def finger_events(trajectory):
                 yield t, [(i, q[14 + i]) for i in moving]
 
 
-class Controllers(ActionClients):
-    def __init__(self, node):
-        self.node = node
-        super().__init__(node)
-        self.modes = {}
-        latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        for side in SIDES:
-            node.create_subscription(
-                String,
-                f"/{side}_mit_controller/control_mode",
-                lambda msg, s=side: self.modes.update({s: msg.data}),
-                latched,
+class Controllers:
+    def __init__(self, node, executor):
+        self.clock = node.get_clock()
+        self.executor = executor
+        self.arms = [
+            node.create_publisher(
+                JointTrajectory, f"/{s}_joint_trajectory_controller/joint_trajectory", 1
             )
-    def current_positions(self, *, check_fingers=False):
-        # Only planning and handover barriers need a joint sample.
-        ready = Event()
-        latest = None
-
-        def observe(sample):
-            nonlocal latest
-            latest = sample
-            ready.set()
-
-        sub = self.node.create_subscription(
-            JointState, "/joint_states", observe, qos_profile_sensor_data
+            for s in SIDES
+        ]
+        self.fingers = [
+            node.create_publisher(Float64, f"/{s}_gripper_controller/reference", 1)
+            for s in SIDES
+        ]
+        self.latest = None
+        self.feedback_problem = "no fresh /joint_states"
+        node.create_subscription(
+            JointState, "/joint_states", self.observe, qos_profile_sensor_data
         )
-        try:
-            if not ready.wait(5.0):
-                raise TimeoutError("missing /joint_states")
-        finally:
-            self.node.destroy_subscription(sub)
-        return resting_positions(latest, self.clock.now(), 0.0005 if check_fingers else None)
 
-    def require_impedance(self):
-        for side in SIDES:
-            if self.modes.get(side) != "impedance":
-                raise RuntimeError(
-                    f"{side} MIT requires impedance, got {self.modes.get(side, 'unknown')}"
-                )
+    def observe(self, msg):
+        self.latest = msg
+
+    def spin(self):
+        self.executor.spin_once(timeout_sec=0.01)
+        # Sample the 1 kHz broadcaster at playback rate. DDS keeps recent states.
+        sleep(0.005)
+
+    def observation(self, now):
+        msg = self.latest
+        if not fresh(msg, now):
+            self.feedback_problem = "no fresh /joint_states"
+            return None
+        try:
+            q = positions(msg)
+            v = joint_values(msg.name, msg.velocity, JOINTS)
+        except ValueError as exc:
+            self.feedback_problem = str(exc)
+            return None
+        return Time.from_msg(msg.header.stamp, now.clock_type), q, v
+
+    def missing_topics(self):
+        return [
+            p.topic_name
+            for p in self.arms + self.fingers
+            if not p.get_subscription_count()
+        ]
 
     def send_arms(self, path, start):
-        return self.send_arm_goals(arm_goals(path), start)
+        for pub, msg in zip(self.arms, arm_messages(path, start)):
+            pub.publish(msg)
+
+    def finger(self, side, value):
+        self.fingers[side].publish(Float64(data=float(value)))

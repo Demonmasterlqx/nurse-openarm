@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Served by openarm_skills/skill_server at /openarm/execute_skill.
-# Same contract as ExecuteCareMotion: every well-formed goal is accepted at the
+# Every well-formed goal is accepted at the
 # ROS level and a goal that cannot run is aborted at once with an error_code.
 #
 # Skills (V1, MoveIt-planned):

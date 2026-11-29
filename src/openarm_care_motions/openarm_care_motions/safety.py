@@ -5,17 +5,6 @@ from .trajectory import ACTION_PROFILES, HUG_GAP, LIMITS, MARGIN, OPEN, SIDES
 
 
 class SafetyCheck(CollisionCheck):
-    def check_stop_bounds(self, q, entry):
-        lo, hi = self.model.bounds.T
-        lower, upper = lo.copy(), hi.copy()
-        lower[:14] += MARGIN
-        upper[:14] -= MARGIN
-        if entry:
-            lower = np.maximum(lo, np.minimum(lower, q[0]))
-            upper = np.minimum(hi, np.maximum(upper, q[0]))
-        if np.any(q < lower - 1e-12) or np.any(q > upper + 1e-12):
-            raise ValueError("cancel stop exceeds joint clearance")
-
     def validate(self, trajectory, name, entry=False):
         t = trajectory.grid()
         q, v, a = trajectory.sample(t)

@@ -1,62 +1,22 @@
-"""Plan and execute one cancellable v1 care motion."""
+"""Execute two separately timed trajectories through the controller topics."""
 
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import count
+from time import monotonic
 
 import numpy as np
+from rclpy.duration import Duration
+from rclpy.time import Time
 from scipy.interpolate import BPoly
 
-from openarm_mit_bringup.robot_model import Model, online_model
-from .motions import load
-from .safety import SafetyCheck
-from .trajectory import ACTION_PROFILES, LIMITS, SIDES, Trajectory, generate
+from openarm_mit_bringup.motion_clients import common_start
+from openarm_mit_bringup.robot_model import POSE_TOLERANCE, STOPPED_SPEED
+from .motion_io import finger_events
+from .trajectory import ACTION_PROFILES, JOINTS, LIMITS, SIDES, Trajectory, generate
 
-
-@dataclass(frozen=True)
-class Plan:
-    name: str
-    path: Trajectory
-    segments: tuple[tuple[str, int, int], ...]
-
-
-def plan(
-    model: Model,
-    checker: SafetyCheck,
-    name: str,
-    side: str,
-    speed_scale: float,
-    current: np.ndarray,
-    options: dict,
-) -> Plan:
-    frames = load(name, model, side=side, **options)
-    nominal = generate(frames, current=current, profile=ACTION_PROFILES[name])
-    checker.validate(nominal, name, entry=True)
-    # The entry point precedes the named frames. At each handover boundary
-    # both arms are at rest; the following segment is not queued in the JTC.
-    starts = [("approach", 0)]
-    if name == "handover":
-        barriers = {"wait": "open", "release": "withdraw"}
-        starts.extend(
-            (barriers[f["label"]], i) for i, f in enumerate(frames, 1) if f["label"] in barriers
-        )
-    ends = [i for _, i in starts[1:]] + [len(frames)]
-    segments = tuple((stage, a, b) for (stage, a), b in zip(starts, ends))
-    path = nominal.slowed(speed_scale)
-    # Slowing preserves the spatial sampling grid; compute each stop at actual speed.
-    samples = nominal.grid() / speed_scale
-    for group in np.array_split(samples, (len(samples) + 31) // 32):
-        positions, stamps = [], []
-        for t in group:
-            stop = stop_segment(path, t, ACTION_PROFILES[name])
-            grid = stop.grid()
-            q = stop.spline(grid)
-            checker.check_stop_bounds(q, entry=t < path.times[1])
-            positions.append(q)
-            stamps.append(t + grid)
-        checker.check_collisions(np.concatenate(positions), np.concatenate(stamps))
-    return Plan(name, path, segments)
+ENTRY_POSITION = 0.1  # rad
+ENTRY_SPEED = 0.1  # rad/s
+ARRIVAL_GRACE = 1.0  # seconds after the scheduled endpoint
 
 
 def stop_segment(path: Trajectory, t: float, profile: str) -> Trajectory:
@@ -64,15 +24,12 @@ def stop_segment(path: Trajectory, t: float, profile: str) -> Trajectory:
 
     Match (q, v, a) at t for the 14 arm joints, ending at v = a = 0. Hold
     both fingers at their sampled positions and stop issuing finger targets.
-    Duration is the smallest multiple of 0.05 s, at least 0.3 s, that
-    keeps peak joint acceleration within LIMITS[profile]. The stop point is
-    whatever that segment reaches; it is not pulled back to a keyframe.
-    The segment starts at t, so it can replace the running goal seamlessly.
+    Choose the shortest 0.05 s increment (at least 0.3 s) that bounds peak
+    acceleration by the greater of the profile limit and initial acceleration.
     """
     q, v, a = path.sample(t)
     v[14:] = a[14:] = 0
-    if abs(a[:14]).max() > LIMITS[profile].acceleration:
-        raise ValueError("initial acceleration exceeds the stopping limit")
+    limit = max(LIMITS[profile].acceleration, abs(a[:14]).max())
     # Cubic velocity blends v and a to zero. Its quadratic acceleration
     # takes its extrema at the endpoints and at most one interior vertex.
     for steps in count(6):
@@ -80,197 +37,176 @@ def stop_segment(path: Trajectory, t: float, profile: str) -> Trajectory:
         linear = -6 * v / duration - 4 * a
         quadratic = 6 * v / duration + 3 * a
         vertex = np.clip(
-            np.divide(-linear, 2 * quadratic, out=np.zeros_like(v), where=quadratic != 0),
+            np.divide(
+                -linear, 2 * quadratic, out=np.zeros_like(v), where=quadratic != 0
+            ),
             0,
             1,
         )
         peak = abs(a + vertex * (linear + vertex * quadratic))
-        if peak[:14].max() <= LIMITS[profile].acceleration:
+        if peak[:14].max() <= limit:
             end = q + duration * v / 2 + duration**2 * a / 12
             zero = np.zeros_like(v)
             times = np.array([0.0, duration])
-            return Trajectory(times, BPoly.from_derivatives(times, [[q, v, a], [end, zero, zero]]))
+            return Trajectory(
+                times, BPoly.from_derivatives(times, [[q, v, a], [end, zero, zero]])
+            )
 
 
 @dataclass(frozen=True)
 class Progress:
-    phase: str  # entering | executing | stopping
+    phase: str
     progress: float
     elapsed: float
 
 
-class CareMotionExecutor:
-    def __init__(self, node) -> None:
-        from .motion_io import Controllers
+class PlaybackCanceled(Exception):
+    pass
 
-        self.node = node
-        self.model = online_model(node)
-        if "openarm_left_hand_tcp" not in self.model.chains:
-            raise ValueError("care motions require the v1 parallel grippers and hand TCPs")
-        self.controllers = Controllers(node)
-        self.checker = SafetyCheck(self.model)
 
-    def run(
-        self,
-        name: str,
-        side: str,
-        speed_scale: float,
-        options: dict,
-        on_progress: Callable[[Progress], None],
-        is_canceled: Callable[[], bool],
-    ) -> tuple[int, str]:
-        from openarm_control_msgs.action import ExecuteCareMotion
-        from openarm_mit_bringup.motion_clients import common_start
-        from openarm_mit_bringup.robot_model import FINGER_TOLERANCE, POSE_TOLERANCE
+class PlaybackUnconfirmed(TimeoutError):
+    pass
 
-        codes = ExecuteCareMotion.Result
-        try:
-            self.controllers.require_impedance()
-            current = self.controllers.current_positions(check_fingers=True)
-            try:
-                motion = plan(self.model, self.checker, name, side, speed_scale, current, options)
-            except RuntimeError as exc:
-                return codes.SAFETY_CHECK_FAILED, str(exc)
-            for stage, a, b in motion.segments:
-                times = motion.path.times[a : b + 1] - motion.path.times[a]
-                path = Trajectory(times, BPoly(motion.path.spline.c[:, a:b], times))
-                measured = self.controllers.current_positions(check_fingers=(stage == "approach"))
-                first = path.spline(0)
-                if max(abs(measured[:14] - first[:14])) > POSE_TOLERANCE:
-                    raise ValueError("measured arm pose differs from segment start")
-                if stage == "approach" and max(abs(measured[14:] - first[14:])) > FINGER_TOLERANCE:
-                    raise ValueError("measured finger pose differs from planned start")
-                if stage == "open":
-                    finger = SIDES.index(side) + 14
-                    coeff = path.spline.c.copy()
-                    target = path.spline(path.times[-1])[finger]
-                    if measured[finger] > target:
-                        raise ValueError("measured opening exceeds handover target")
-                    # At this barrier the hand is at rest. The release spline has zero
-                    # endpoint derivatives, so its Bernstein weights are monotone.
-                    coeff[:3, :, finger] = measured[finger]
-                    path = Trajectory(times, BPoly(coeff, times))
-                    grid = path.grid()
-                    self.checker.check_collisions(path.spline(grid), grid)
-                if stage == "withdraw":
-                    finger = SIDES.index(side) + 14
-                    if abs(measured[finger] - first[finger]) > FINGER_TOLERANCE:
-                        raise RuntimeError(f"{side} finger did not open at delivery pose")
-                self.controllers.require_impedance()
-                if is_canceled():
-                    return codes.CANCELED, "canceled before segment start"
-                start = common_start(self.node.get_clock())
-                if stage == "approach":
-                    origin = start
-                if self._play(
-                    path,
-                    motion,
-                    stage,
-                    motion.path.times[a],
-                    start,
-                    origin,
-                    on_progress,
-                    is_canceled,
-                    opening_finger=SIDES.index(side) if stage == "open" else None,
-                ):
-                    return codes.CANCELED, "motion stopped"
-            return codes.SUCCESS, ""
-        except ValueError as exc:
-            return codes.SAFETY_CHECK_FAILED, str(exc)
-        except TimeoutError as exc:
-            return codes.TIMEOUT, str(exc)
-        except RuntimeError as exc:
-            return codes.CONTROLLER_FAILED, str(exc)
 
-    def _play(
-        self, path, motion, stage, offset, start, origin, on_progress, is_canceled,
-        opening_finger=None
-    ):
-        from action_msgs.msg import GoalStatus
-        from control_msgs.action import FollowJointTrajectory
-        from .motion_io import POSE_TOLERANCE, finger_events
+def arrival_error(measured, velocity, target, position_limit, speed_limit):
+    error = abs(measured[:14] - target[:14])
+    joint = np.argmax(error)
+    if error[joint] > position_limit:
+        return f"{JOINTS[joint]} position error {error[joint]:.4f} rad"
+    joint = np.argmax(abs(velocity))
+    if abs(velocity[joint]) > speed_limit:
+        return f"{JOINTS[joint]} speed {velocity[joint]:.4f} rad/s"
+    return ""
 
-        now = self.node.get_clock().now
-        total = motion.path.times[-1]
-        arms = self.controllers.send_arms(path, start)
-        events = iter(finger_events(path))
-        if stage == "withdraw":
-            next(events)  # Opening has already been measured at the barrier.
-        event = next(events, None)
-        if opening_finger is not None:
-            event = (0., [event[1][opening_finger]])
-        grips = {}
-        deadline = time.monotonic() + path.times[-1] + 7.0
-        next_report = 0.0
-        stopping = False
+
+class Playback:
+    def __init__(self, controllers, on_progress, canceled):
+        self.io = controllers
+        self.report = on_progress
+        self.canceled = canceled
+
+    def run(self, frames, name, speed):
+        self.profile = ACTION_PROFILES[name]
+        body = generate(frames, speed)
+        deadline = monotonic() + 5.0
         while True:
-            clock = time.monotonic()
-            if clock > deadline:
-                raise TimeoutError("motion completion timed out")
-            self.controllers.require_impedance()
-            stamp = now()
-            elapsed = max(0.0, (stamp - start).nanoseconds * 1e-9)
-            since_start = max(0.0, (stamp - origin).nanoseconds * 1e-9)
-            t = min(elapsed, path.times[-1])
-            if is_canceled() and not stopping:
-                if stamp < start:
-                    return True
-                stopping = True
-                progress = (offset + t) / total
-                on_progress(Progress("stopping", progress, since_start))
-                stop = stop_segment(path, t, ACTION_PROFILES[motion.name])
-                for grip in grips.values():
-                    grip.cancel()
-                arms = self.controllers.send_arms(stop, None)
-                grips.clear()
-                deadline = clock + stop.times[-1] + 7.0
-                event = None
-            if clock >= next_report:
-                if stopping:
-                    label = "stopping"
-                else:
-                    progress = (offset + t) / total
-                    label = "entering" if offset + t < motion.path.times[1] else "executing"
-                on_progress(Progress(label, progress, since_start))
-                next_report = clock + 0.1
-            for i, ticket in enumerate(arms):
-                r = ticket.poll()
-                if r is not None:
-                    if (
-                        r.status != GoalStatus.STATUS_SUCCEEDED
-                        or r.result.error_code != FollowJointTrajectory.Result.SUCCESSFUL
-                    ):
-                        raise RuntimeError(
-                            f"{SIDES[i]} trajectory failed: {r.result.error_string}"
-                        )
-            for i, ticket in list(grips.items()):
-                r = ticket.poll()
-                if r is not None:
-                    if stage == "open" and r.result.stalled and not r.result.reached_goal:
-                        # A terminal stalled goal still drives its last target. Hold the
-                        # measured opening before returning control to the manager.
-                        grips[i] = self.controllers.finger(i, r.result.position)
-                        raise RuntimeError(f"{SIDES[i]} finger stalled while opening")
-                    if r.status != GoalStatus.STATUS_SUCCEEDED or not (
-                        r.result.reached_goal or r.result.stalled
-                    ):
-                        raise RuntimeError(f"{SIDES[i]} finger command failed: {r.result}")
-                    del grips[i]
-            if event and stamp >= start and t >= event[0] and all(i not in grips for i, _ in event[1]):
-                if stage == "open":
-                    measured = self.controllers.current_positions()
-                    if max(abs(measured[:14] - path.spline(t)[:14])) > POSE_TOLERANCE:
-                        raise RuntimeError("arms moved away from delivery pose")
-                for i, target in event[1]:
-                    if is_canceled():
-                        break
-                    grips[i] = self.controllers.finger(i, target)
-                else:
-                    event = next(events, None)
-            if not event and not grips and all(ticket.terminal() for ticket in arms):
-                if not stopping:
-                    on_progress(
-                        Progress("executing", (offset + path.times[-1]) / total, since_start)
+            if self.canceled():
+                raise PlaybackCanceled("canceled before playback")
+            missing = self.io.missing_topics()
+            sample = self.io.observation(self.io.clock.now())
+            if not missing and sample is not None:
+                break
+            if monotonic() >= deadline:
+                if missing:
+                    raise TimeoutError(f"no subscriber on {', '.join(missing)}")
+                raise TimeoutError(f"{self.io.feedback_problem} before playback")
+            self.io.spin()
+        _, current, velocity = sample
+        self.last_positions = current
+        first = body.spline(0)
+        entry = None
+        if arrival_error(current, velocity, first, ENTRY_POSITION, ENTRY_SPEED):
+            entry = generate(frames[:1], speed, current, self.profile)
+        self.total = body.times[-1] + (entry.times[-1] if entry is not None else 0.0)
+        self.origin = monotonic()
+        if entry is not None:
+            self.play_phase(entry, "entering", 0.0)
+        self.play_phase(body, "executing", self.total - body.times[-1])
+
+    def play_phase(self, path, phase, offset):
+        if self.canceled():
+            raise PlaybackCanceled("canceled before phase start")
+        io = self.io
+        start = common_start(io.clock)
+        duration = path.times[-1]
+        end = start + Duration(seconds=duration)
+        deadline = (
+            monotonic() + (end - io.clock.now()).nanoseconds * 1e-9 + ARRIVAL_GRACE
+        )
+        io.send_arms(path, start)
+        events = iter(finger_events(path))
+        event = next(events, None)
+        target = path.spline(duration)
+        # Every checked-in gesture returns to rest. Observe an excursion on each
+        # moving arm so an ignored body cannot succeed merely by staying at rest.
+        initial = path.spline(0)[:14].reshape(2, 7)
+        excursion = abs(
+            path.spline(path.times)[:, :14].reshape(-1, 2, 7) - initial
+        ).max(axis=(0, 2))
+        moved = (
+            excursion <= POSE_TOLERANCE
+            if phase == "executing"
+            else np.ones(2, dtype=bool)
+        )
+        limits = (
+            (ENTRY_POSITION, ENTRY_SPEED)
+            if phase == "entering"
+            else (POSE_TOLERANCE, STOPPED_SPEED)
+        )
+        next_report = 0.0
+        reason = "no fresh /joint_states after scheduled endpoint"
+        while monotonic() < deadline:
+            now = io.clock.now()
+            elapsed = (now - start).nanoseconds * 1e-9
+            t = min(max(elapsed, 0.0), duration)
+            progress = (offset + t) / self.total
+            if self.canceled():
+                self.stop(path, elapsed, progress)
+                raise PlaybackCanceled("motion stopped")
+            if monotonic() >= next_report:
+                self.report(Progress(phase, progress, monotonic() - self.origin))
+                next_report = monotonic() + 0.1
+            while event is not None and elapsed >= event[0]:
+                for side, value in event[1]:
+                    io.finger(side, value)
+                event = next(events, None)
+            sample = io.observation(now)
+            if sample is not None:
+                stamp, q, v = sample
+                self.last_positions = q
+                if stamp >= start:
+                    moved |= (
+                        abs(q[:14].reshape(2, 7) - initial).max(axis=1) >= excursion / 2
                     )
-                return stopping
-            time.sleep(0.01)
+                if stamp >= end and event is None:
+                    reason = arrival_error(q, v, target, *limits)
+                    if not reason and all(moved):
+                        return
+                    if not reason:
+                        reason = (
+                            f"no measured {SIDES[np.flatnonzero(~moved)[0]]} arm motion"
+                        )
+            elif now >= end:
+                reason = f"{io.feedback_problem} after scheduled endpoint"
+            io.spin()
+        raise PlaybackUnconfirmed(f"{phase} timed out: {reason}")
+
+    def stop(self, path, elapsed, progress):
+        io = self.io
+        sample = io.observation(io.clock.now())
+        q = self.last_positions if sample is None else sample[1]
+        if elapsed <= 0:
+            # Replace a future start with a hold at the actual pose.
+            times = np.array([0.0, 0.3])
+            stop = Trajectory(times, BPoly.from_derivatives(times, [[q], [q]]))
+        else:
+            stop = stop_segment(path, min(elapsed, path.times[-1]), self.profile)
+        start = io.clock.now()
+        # A zero ROS header stamp means start immediately, even for a short stop.
+        io.send_arms(stop, Time(clock_type=start.clock_type))
+        for i, value in enumerate(q[14:]):
+            io.finger(i, value)
+        self.report(Progress("stopping", progress, monotonic() - self.origin))
+        duration = stop.times[-1]
+        end = start + Duration(seconds=duration)
+        deadline = monotonic() + duration + ARRIVAL_GRACE
+        target = stop.spline(duration)
+        while monotonic() < deadline:
+            sample = io.observation(io.clock.now())
+            if sample is not None and sample[0] >= end:
+                if not arrival_error(
+                    sample[1], sample[2], target, POSE_TOLERANCE, STOPPED_SPEED
+                ):
+                    return
+            io.spin()
+        raise PlaybackUnconfirmed("stop sent; measured stop unconfirmed")

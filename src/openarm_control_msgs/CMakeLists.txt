@@ -11,7 +11,6 @@ find_package(action_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/EndEffectorTarget.msg"
   "srv/SetControlMode.srv"
-  "action/ExecuteCareMotion.action"
   "action/ExecuteSkill.action"
   "msg/MotionManagerState.msg"
   DEPENDENCIES action_msgs geometry_msgs std_msgs)

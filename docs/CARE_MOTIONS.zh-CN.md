@@ -1,6 +1,6 @@
 # OpenArm v1 双臂关怀动作
 
-五个动作都从同一双臂休息位出发并返回。下表的时长从到达 `rest` 起算，`speed_scale=1`。入口段从实测姿态走到休息位，至少 2 s。递物的实测到位确认和分段起步等待另计。
+五个动作都从同一双臂休息位出发并返回。下表的时长从到达 `rest` 起算，`speed_scale=1`。需要进场时，从实测姿态走到动作首帧，进场时长至少 2 s。
 
 | 动作 | 档位 | 时长 | 可调参数 |
 |---|---|---:|---|
@@ -102,9 +102,9 @@ v1 躯干碰撞网格顶部在 z=0.773 m，额前目标取 `(0.150, −0.090, 0.
 | under / hold_under · 4.9、5.5 | `-2.170 -0.045 0.280 0.140 1.450 0.720 -1.355` | `-1.340 2.460 1.380 1.700 -1.500 0.720 -1.510` | `0.369 -0.029 0.985` / `0.285 -0.086 0.915` | 0 / 0.044 |
 | over / hold_over · 6.9、8.9 | `-2.170 -0.045 0.280 0.140 1.450 0.720 -1.355` | `-0.890 2.820 1.260 1.200 -1.010 0.700 -1.500` | `0.369 -0.029 0.985` / `0.288 -0.080 1.059` | 0 / 0.044 |
 
-## 轨迹与安全校验
+## 轨迹生成与离线校验
 
-`overstep` 的关节关键帧直接写入 YAML，用 FK 核对。其余四个动作的设计脚本从 URDF 正运动学出发，以 TCP 位置、指向和掌面法线作有界最小二乘 IK，固定初值和姿态偏好。默认动作直接读取提交的 YAML。改变递交点时重新求解相关关键帧；改变挥手参数时由举手中位和前臂摆幅生成新关节帧。运行时按标称速度重新检查所选动作和实测入口，再下发同一路径的时间缩放版本。
+`overstep` 的关节关键帧直接写入 YAML，用 FK 核对。其余四个动作的设计脚本从 URDF 正运动学出发，以 TCP 位置、指向和掌面法线作有界最小二乘 IK，固定初值和姿态偏好。默认动作直接读取提交的 YAML。改变递交点时重新求解相关关键帧；改变挥手参数时由举手中位和前臂摆幅生成新关节帧。正文采用关键帧的时间缩放版本。
 
 每段使用五次 Hermite 多项式，以两端位置、速度、加速度确定。途经点用前后割线求共享导数，反向分量的速度为零。`speed_scale=s` 在 `(0,1]` 内，时间按 `1/s` 拉长，速度、加速度分别乘 `s`、`s²`。入口段由实测状态静止起步；以 2 s 为下限，按所选档位、七轴位移、五次曲线峰速和峰加速度以及各轴至 TCP 的最大力臂取满足限速的时长。
 
@@ -115,9 +115,9 @@ v1 躯干碰撞网格顶部在 z=0.773 m，额前目标取 `(0.150, −0.090, 0.
 
 两档均要求距硬限位至少 0.05 rad、无自碰撞、首末帧为 `rest`。拥抱时双手在身体前方，两 TCP 相距至少 0.25 m，抓指全程张开至 0.044 m。
 
-档位与限值集中在 `trajectory.py`。以 20 ms 间隔加全部关键帧，在样条上求解析关节导数，用几何雅可比求 TCP 线速度。FCL 检查 URDF 所有碰撞三角网格，对网格应用带符号缩放和局部位姿，指关节随动；排除同一刚体的网格及 SRDF 标为 `Adjacent` 的机构接触对。跨臂以及活动臂与躯干均在检查范围内。交叉前臂的已知反例可触发碰撞。放行前还在同一空间采样网格上按实际播放速度生成每条取消停止段，逐段核对关节裕量及自碰撞。结果是离散姿态检查，仅覆盖机器人自身几何。
+档位与限值集中在 `trajectory.py`。以 20 ms 间隔加全部关键帧，在样条上求解析关节导数，用几何雅可比求 TCP 线速度。FCL 检查 URDF 所有碰撞三角网格，对网格应用带符号缩放和局部位姿，指关节随动；排除同一刚体的网格及 SRDF 标为 `Adjacent` 的机构接触对。跨臂以及活动臂与躯干均在检查范围内。交叉前臂的已知反例可触发碰撞。这些检查在离线测试中执行。结果是离散姿态检查，仅覆盖机器人自身几何。
 
-假硬件开机时肘 J4 恰在 0 rad 硬下限。入口段允许从实测硬限位内的位置单调进入 `rest`，全程检查碰撞、速度和加速度；0.05 rad 裕量从 `rest` 首帧起对全动作执行。
+v1 假硬件开机时肘 J4 为 0 rad，URDF 下限为 −0.087266 rad。入口段允许从实测硬限位内的位置单调进入 `rest`，离线测试从 `rest` 首帧起检查 0.05 rad 裕量。
 
 ## 假硬件播放与预览
 
@@ -126,33 +126,25 @@ source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 ```
 
-第二个终端加载相同环境，两侧 JTC、夹爪均 active 后启动服务。服务从锁存的 `/robot_description` 建立 v1 运动学和碰撞模型并订阅两侧 MIT 的锁存 `control_mode`。
-
-```bash
-source setup.bash
-ros2 launch openarm_care_motions care_motion_server.launch.py
-```
-
-第三个终端可通过播放器或 action 请求同一服务。`salute`、`handover`、`overstep` 的 `side` 为 `left` 或 `right`，`wave`、`hug` 的 `side` 留空。在发送命令的终端按 Ctrl+C 可取消当前 goal。
+第二个终端加载相同环境，直接运行播放器。`salute`、`handover`、`overstep` 可指定侧别，默认右侧。挥手参数为 `wave.amplitude` 和 `wave.cycles`，递物参数为 `handover.reach` 和 `handover.height`（底座系，m）。
 
 ```bash
 source setup.bash
 ros2 run openarm_care_motions care_motion_player hug --speed-scale 0.8
-ros2 action send_goal --feedback /openarm/execute_care_motion openarm_control_msgs/action/ExecuteCareMotion \
-  '{motion_name: handover, side: left, speed_scale: 0.8, request_id: demo-1}'
+ros2 run openarm_care_motions care_motion_player handover --side left --ros-args -p handover.reach:=0.47
 ```
 
-`handover.reach`、`handover.height`（底座系 m）、`wave.amplitude`（rad）和 `wave.cycles`（往返次数）是 `/care_motion_server` 的参数。播放前可用 `ros2 param set /care_motion_server handover.reach 0.47` 设置。服务执行期间的新请求返回 `BUSY`。`/openarm/motion_manager/state` 的 `idle` 表示护理服务可接下一个目标。
+节点等待四个命令 topic 匹配订阅端，并从 `/joint_states` 读取两侧关节位置和臂速。进场轨迹和正文分别发布到 `/{side}_joint_trajectory_controller/joint_trajectory`。每段左右消息共用同一未来起始时间。夹爪按相同时间轴向 `/{side}_gripper_controller/reference` 发布主动指位置，递物按关键帧定时张爪和撤回。
 
-双臂须处于阻抗控制。规划和发送前的关节反馈须在 120 ms 内，臂速不超过 0.05 rad/s，入口处指速不超过 0.0005 m/s。发送前逐轴核对起点，手臂允许偏差 0.01 rad，入口指位允许偏差 0.003 m。两侧 JTC 使用同一未来起点，至少提前 250 ms 确认接受。逐轴路径容差取关节安全裕量 0.05 rad，终点容差取 MoveIt 起点容差 0.01 rad。
+起点按两臂共 14 轴判定，每轴位置误差 ≤ 0.1 rad 且速度绝对值 ≤ 0.1 rad/s。初始样本已满足时直接发布正文。否则只发布进场段，必须收到采样时间达到进场终点且距当前不超过 120 ms 的合格反馈，再下发正文。单调时钟从发布时计入起步延迟、按速度倍率缩放后的进场时长和 1 s 宽限。超时报告关节偏差或反馈缺失，两侧均结束等待。夹爪开度不参与起点判定。
 
-递物分段执行。双臂停稳并实测到达递交位后才从实测开度单调张爪；实测开度距目标不超过 0.003 m 才下发撤回段。张开堵转且未到位时报告失败，手臂留在递交位。播放器在请求接受前中断时按原 UUID 取消，等服务端明确拒绝或已接受目标进入终态才退出。取消或执行失败时服务端同时跟踪双臂和夹爪的接受及终态。5 s 内无法确认子目标接受或终态时返回 `TIMEOUT`。
+正文完成以动作期间的实测运动和双臂末帧到位为准。Ctrl+C 会替换双臂当前轨迹并保持夹爪，等实测停稳再退出。其他命令源可以覆盖同一控制器的轨迹；topic 没有接受和完成回执。
 
-离线预览可用 `/usr/bin/python3 src/openarm_care_motions/scripts/preview.py processing/care_motions/preview`；假硬件 `smoke_motion.py` 使用同一 action，检查实际关节运动并输出左右 JTC 逐轴峰值跟踪误差。
+`preview.py` 用于离线预览，`scripts/smoke_motion.py` 在假硬件上输出两侧跟踪误差。`test/smoke_player.py` 在独立 ROS 域内验证两侧正文发布晚于实测到位。
 
 ## 上机前检查
 
 - 拥抱接触阶段应另外标定较低 MIT 刚度及相应阻尼，验证接触力上限和可退出方向。当前动作只演示空载环抱空间。
-- 递物应以夹爪或关节力矩检测拉取，结合接取确认再松爪。当前实现核对递交位和开度，接取者是否已握住物体仍需人工确认。
+- 递物应以夹爪或关节力矩检测拉取，结合接取确认再松爪。当前播放按时间轴松爪与撤回，接取者是否已握住物体需人工确认。
 - 真机前核对型号、左右镜像、关节零位、夹爪米制行程、安装高度与坐姿目标；将椅背、扶手、携带物和外设纳入场景检查。
 - 首轮物理验证应在人员隔离条件下完成急停与撤回测试，逐侧低速确认 TCP、跟踪误差、力限、刚度和阻尼；经空载与软质替身验证后再评估接触条件。

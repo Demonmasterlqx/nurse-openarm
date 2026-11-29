@@ -170,7 +170,7 @@ ros2 run tf2_ros tf2_echo openarm_body_link0 vr_right_target
 
 ## 5. 护理动作
 
-v1 阻抗模式下运行 `ros2 launch openarm_care_motions care_motion_server.launch.py`。播放器与语音客户端共用 `/openarm/execute_care_motion`；参数、取消与递物到位条件见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
+v1 阻抗模式下运行 `ros2 run openarm_care_motions care_motion_player wave`。语音应用调用同一播放器，向两侧 JTC 和夹爪控制器发布指令。参数、进场与取消见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
 
 ## 6. 运行时检查
 

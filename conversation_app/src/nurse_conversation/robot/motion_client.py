@@ -1,4 +1,4 @@
-"""Jazzy action client shared by care motions and planned skills."""
+"""Jazzy action client for MoveIt-planned skills."""
 
 import asyncio
 from collections.abc import Callable, Mapping
@@ -9,10 +9,9 @@ from rclpy.action import ActionClient
 from rclpy.exceptions import InvalidHandle
 from rclpy.impl.implementation_singleton import rclpy_implementation
 
-from openarm_control_msgs.action import ExecuteCareMotion, ExecuteSkill
+from openarm_control_msgs.action import ExecuteSkill
 
 from ..ports import (
-    MOTION_ERRORS,
     SKILL_ERRORS,
     MotionFeedback,
     MotionGoal,
@@ -23,7 +22,6 @@ from ..ports import (
 )
 from .ros import RosBridge
 
-CARE_ACTION = (ExecuteCareMotion, "/openarm/execute_care_motion", "motion_name", MOTION_ERRORS)
 SKILL_ACTION = (ExecuteSkill, "/openarm/execute_skill", "skill_name", SKILL_ERRORS)
 REQUEST_TIMEOUT = 5.0
 # The N250 may need this long for planning and collision checks under full load.

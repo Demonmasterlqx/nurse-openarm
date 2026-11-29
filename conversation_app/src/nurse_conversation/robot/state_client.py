@@ -1,52 +1,71 @@
-"""Care motion and skill state subscriber.  Coupling: ROS 2 + openarm_control_msgs."""
+"""Merge local care playback with robot feedback and optional skill state."""
 
 import asyncio
 from collections.abc import Callable
+import time
 
-from rclpy.qos import DurabilityPolicy, QoSProfile
-
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
+from sensor_msgs.msg import JointState
 from openarm_control_msgs.msg import MotionManagerState
 
 from ..ports import RobotState
 from .ros import RosBridge
 
-CARE_STATE = "/openarm/motion_manager/state"
 SKILL_STATE = "/openarm/skill_server/state"
 STATE_TIMEOUT = 2.0
 
 
 class StateClient:
-    """Prefer a running service.
-
-    Each subscription expires after two seconds. Change callbacks run on the
-    asyncio loop and omit progress-only updates.
-    """
-
     def __init__(self, ros: RosBridge, enable_skills: bool = False) -> None:
         self.loop = asyncio.get_running_loop()
         self.offline = RobotState("offline", "", "", 0.0)
         self.state = self.offline
         self.callbacks = []
-        self.states: dict[str, RobotState] = {}  # In message arrival order.
+        self.states: dict[str, RobotState] = {}
         self.expiry: dict[str, asyncio.TimerHandle] = {}
-        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        next_report = 0.0
 
-        def subscribe(topic):
-            ros.node.create_subscription(
-                MotionManagerState, topic, lambda msg: ros.to_loop(self.update, topic, msg), qos
-            )
+        def joints(msg):
+            nonlocal next_report
+            now = time.monotonic()
+            if now >= next_report:
+                ros.to_loop(
+                    self.update, "/joint_states", RobotState("idle", "", "", 0.0)
+                )
+                next_report = now + 0.5
 
-        subscribe(CARE_STATE)
+        ros.node.create_subscription(
+            JointState, "/joint_states", joints, qos_profile_sensor_data
+        )
         if enable_skills:
-            subscribe(SKILL_STATE)
+            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
-    def update(self, source, msg):
+            def skill(msg):
+                ros.to_loop(
+                    self.update,
+                    SKILL_STATE,
+                    RobotState(
+                        msg.state, msg.motion_name, msg.request_id, msg.progress
+                    ),
+                )
+
+            ros.node.create_subscription(MotionManagerState, SKILL_STATE, skill, qos)
+
+    def playback(self, goal, update):
+        state = "stopping" if update.phase == "stopping" else "executing"
+        self.states[goal.request_id] = RobotState(
+            state, goal.motion, goal.request_id, update.progress
+        )
+        self.publish()
+
+    def finished(self, goal):
+        self.states.pop(goal.request_id, None)
+        self.publish()
+
+    def update(self, source, state):
         if source in self.expiry:
             self.expiry[source].cancel()
-            del self.states[source]
-        self.states[source] = RobotState(
-            msg.state, msg.motion_name, msg.request_id, msg.progress
-        )
+        self.states[source] = state
         self.expiry[source] = self.loop.call_later(STATE_TIMEOUT, self.expire, source)
         self.publish()
 
@@ -57,18 +76,22 @@ class StateClient:
     def publish(self):
         latest = next(reversed(self.states.values()), self.offline)
         active = next(
-            (s for s in reversed(self.states.values()) if s.state in {"executing", "stopping"}),
+            (
+                s
+                for s in reversed(self.states.values())
+                if s.state in {"executing", "stopping"}
+            ),
             latest,
         )
         old = self.state
-        state = self.state = active
+        self.state = active
         if (old.state, old.motion, old.request_id) != (
-            state.state,
-            state.motion,
-            state.request_id,
+            active.state,
+            active.motion,
+            active.request_id,
         ):
             for callback in self.callbacks:
-                callback(state)
+                callback(active)
 
     def latest(self) -> RobotState:
         return self.state

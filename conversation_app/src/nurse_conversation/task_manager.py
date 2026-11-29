@@ -158,7 +158,7 @@ class TaskManager:
                 task.message,
                 t=task.finished_at,
             )
-            text, respond = f"{task.motion} 安全检查失败：{task.message}", True
+            text, respond = f"{task.motion} 无法开始：{task.message}", True
         else:
             task.status = "unconfirmed" if result.error == "unconfirmed" else "failed"
             event = events.MotionFailed(task_id, task.reason, task.message)

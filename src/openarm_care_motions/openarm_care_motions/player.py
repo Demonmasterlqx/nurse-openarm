@@ -1,54 +1,39 @@
-"""Request a v1 care motion from the motion manager."""
+"""Play one v1 care motion through the arm and gripper command topics."""
 
 import argparse
-from uuid import uuid4
+from dataclasses import asdict
+import json
+import select
+import signal
+import sys
+from threading import Event
 
 import rclpy
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
-from action_msgs.srv import CancelGoal
+from rclpy.utilities import remove_ros_args
 
-from openarm_control_msgs.action import ExecuteCareMotion
-
-from openarm_mit_bringup.motion_clients import cancel_by_id, client, new_goal_id
-from .motions import NAMES
+from .design import AMPLITUDE, CYCLES, HEIGHT, REACH
+from .executor import Playback, PlaybackCanceled, PlaybackUnconfirmed
+from .motion_io import Controllers
+from .motions import NAMES, load
 from .trajectory import SIDED, SIDES
 
 
-def play(node, name, speed, side):
-    path = "/openarm/execute_care_motion"
-    action = client(node, ExecuteCareMotion, path)
-    cancel = node.create_client(CancelGoal, path + "/_action/cancel_goal")
-    goal = ExecuteCareMotion.Goal(
-        motion_name=name, speed_scale=speed, side=side, request_id=str(uuid4())
-    )
-    goal_id = new_goal_id()
-    request = action.send_goal_async(goal, goal_uuid=goal_id)
-    try:
-        rclpy.spin_until_future_complete(node, request, timeout_sec=5.0)
-        if not request.done():
-            raise TimeoutError("motion manager acceptance timed out")
-    except (KeyboardInterrupt, TimeoutError):
-        cancel_by_id(cancel, goal_id)
-        rclpy.spin_until_future_complete(node, request)
-        late = request.result()
-        if late.accepted:
-            late.cancel_goal_async()
-            rclpy.spin_until_future_complete(node, late.get_result_async())
-        raise
-    handle = request.result()
-    if not handle.accepted:
-        raise RuntimeError("motion manager rejected goal")
-    result = handle.get_result_async()
-    try:
-        rclpy.spin_until_future_complete(node, result)
-    except KeyboardInterrupt:
-        rclpy.spin_until_future_complete(node, handle.cancel_goal_async(), timeout_sec=5.0)
-        rclpy.spin_until_future_complete(node, result)
-        raise
-    outcome = result.result().result
-    if not outcome.success:
-        raise RuntimeError(f"{outcome.error_code}: {outcome.message}")
-    return outcome
+def play(node, name, speed, side, on_progress=lambda _: None, canceled=lambda: False):
+    options = {}
+    defaults = {
+        "wave": {"amplitude": AMPLITUDE, "cycles": CYCLES},
+        "handover": {"height": HEIGHT, "reach": REACH},
+    }
+    for key, default in defaults.get(name, {}).items():
+        options[key] = node.declare_parameter(f"{name}.{key}", default).value
+    frames = load(name, side=side, **options)
+    with SingleThreadedExecutor(context=node.context) as executor:
+        executor.add_node(node)
+        Playback(Controllers(node, executor), on_progress, canceled).run(
+            frames, name, speed
+        )
 
 
 def arguments():
@@ -56,7 +41,12 @@ def arguments():
     parser.add_argument("motion", choices=NAMES)
     parser.add_argument("--speed-scale", type=float, default=1.0)
     parser.add_argument("--side", choices=SIDES)
-    args = parser.parse_args()
+    parser.add_argument(
+        "--json", action="store_true", help="emit JSON lines; stdin EOF requests stop"
+    )
+    args = parser.parse_args(remove_ros_args(sys.argv)[1:])
+    if not 0 < args.speed_scale <= 1:
+        parser.error("--speed-scale must be in (0, 1]")
     if args.motion in SIDED:
         args.side = args.side or "right"
     elif args.side:
@@ -68,13 +58,37 @@ def arguments():
 
 def main():
     args = arguments()
+    stop = Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("care_motion_player")
+
+    def canceled():
+        return stop.is_set() or (
+            args.json and bool(select.select([sys.stdin], [], [], 0)[0])
+        )
+
+    def report(update):
+        if args.json:
+            print(json.dumps(asdict(update)), flush=True)
+
     try:
-        play(node, args.motion, args.speed_scale, args.side)
-        print(f"{args.motion} succeeded")
-    except (RuntimeError, TimeoutError) as exc:
-        raise SystemExit(f"{args.motion} failed: {exc}") from None
+        play(node, args.motion, args.speed_scale, args.side, report, canceled)
+        code, message = "ok", ""
+    except PlaybackCanceled as exc:
+        code, message = "canceled", str(exc)
+    except PlaybackUnconfirmed as exc:
+        code, message = "unconfirmed", str(exc)
+    except (TimeoutError, RuntimeError, ValueError) as exc:
+        code, message = "failed", str(exc)
     finally:
         node.destroy_node()
         rclpy.shutdown()
+    if args.json:
+        print(json.dumps(dict(result=code, message=message)), flush=True)
+    else:
+        print(
+            f"{args.motion}: {message or 'succeeded'}",
+            file=sys.stdout if code == "ok" else sys.stderr,
+        )
+    return 0 if code == "ok" else 1

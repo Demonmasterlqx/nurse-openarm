@@ -4,7 +4,7 @@ from unittest.mock import Mock
 from openarm_control_msgs.msg import MotionManagerState
 import pytest
 
-from nurse_conversation.ports import RobotState
+from nurse_conversation.ports import MotionFeedback, MotionGoal, RobotState
 from nurse_conversation.robot import state_client
 
 
@@ -22,11 +22,11 @@ async def test_merge_live_services_and_expire_independently(monkeypatch, enable_
     offline = client.latest()
     assert offline.state == "offline"
     assert set(subscriptions) == (
-        {state_client.CARE_STATE, state_client.SKILL_STATE}
+        {"/joint_states", state_client.SKILL_STATE}
         if enable_skills
-        else {state_client.CARE_STATE}
+        else {"/joint_states"}
     )
-    care = subscriptions[state_client.CARE_STATE]
+    care = subscriptions["/joint_states"]
     idle = MotionManagerState(state="idle")
     monkeypatch.setattr(state_client, "STATE_TIMEOUT", 0.04)
     async with asyncio.timeout(2):
@@ -43,13 +43,20 @@ async def test_merge_live_services_and_expire_independently(monkeypatch, enable_
             active.progress = 0.5
             skill(active)
             assert changes.empty() and client.latest().progress == 0.5
-        care(idle)
-        assert (await changes.get()).state == "idle"
-        assert await changes.get() == client.latest() == offline
-        care(MotionManagerState(state="executing", motion_name="wave", request_id="w"))
+        if enable_skills:
+            await asyncio.sleep(.06)
+            while not changes.empty():
+                changes.get_nowait()
+        else:
+            care(idle)
+            assert (await changes.get()).state == "idle"
+            assert await changes.get() == client.latest() == offline
+        goal = MotionGoal("wave", "", 1., "w")
+        client.playback(goal, MotionFeedback("executing", 0., 0.))
         assert (await changes.get()).motion == "wave"
         if enable_skills:
             skill(idle)
             assert changes.empty() and client.latest() == RobotState("executing", "wave", "w", 0.0)
+        client.finished(goal)
         while (await changes.get()).state != "offline":
             pass

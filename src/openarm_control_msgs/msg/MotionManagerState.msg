@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Published at 5 Hz and on every change on /openarm/motion_manager/state
+# Published at 5 Hz and on every change on /openarm/skill_server/state
 # (depth 1, transient local).
 
 std_msgs/Header header

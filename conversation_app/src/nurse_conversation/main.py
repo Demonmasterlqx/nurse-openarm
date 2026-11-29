@@ -64,7 +64,8 @@ async def run(config: Config) -> None:
     memory = JsonMemory(config.memory_path)
     from .camera.v4l2 import V4l2Camera
     from .caregiver.webhook import WebhookCaregiver
-    from .robot.motion_client import CARE_ACTION, SKILL_ACTION, MotionClient
+    from .robot.care_player import CarePlayer
+    from .robot.motion_client import SKILL_ACTION, MotionClient
     from .robot.ros import RosBridge
     from .robot.state_client import StateClient
     from .ui.server import UiServer
@@ -72,11 +73,13 @@ async def run(config: Config) -> None:
     async with AsyncExitStack() as resources:
         ros = RosBridge(asyncio.get_running_loop())
         resources.callback(ros.shutdown)
-        motion_ports = dict.fromkeys(CARE_MOTIONS, MotionClient(ros, *CARE_ACTION))
         enable_skills = bool({"move_arm", "gripper"}.intersection(profile.tools))
+        state = StateClient(ros, enable_skills)
+        care = CarePlayer(state)
+        resources.push_async_callback(care.close)
+        motion_ports = dict.fromkeys(CARE_MOTIONS, care)
         if enable_skills:
             motion_ports.update(dict.fromkeys(SKILLS, MotionClient(ros, *SKILL_ACTION)))
-        state = StateClient(ros, enable_skills)
         registry = ToolRegistry(profile.tools)
         session = SessionConfig(
             "\n\n".join(filter(None, (profile.instructions, facts_section(memory.facts())))),

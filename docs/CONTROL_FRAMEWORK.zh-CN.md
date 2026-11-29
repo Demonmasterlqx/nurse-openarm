@@ -4,7 +4,7 @@
 
 ## 上线控制链路
 
-`openarm_mit_bringup` 的双臂与 MoveIt 入口都使用每侧 JTC → 链式 MIT → OpenArmHW。VR 直接向 JTC 话题发轨迹，回零、护理和 MoveIt 使用 JTC action。夹爪由各侧专用控制器执行。各来源由操作者协调，进程退出后，JTC 中尚未结束的轨迹可能继续执行。
+`openarm_mit_bringup` 的双臂与 MoveIt 入口都使用每侧 JTC → 链式 MIT → OpenArmHW。VR 和护理播放器直接向 JTC 话题发轨迹，回零和 MoveIt 使用 JTC action。夹爪由各侧专用控制器执行。各来源由操作者协调，进程退出后，JTC 中尚未结束的轨迹可能继续执行。
 
 ## 带前馈的 MIT 控制链路
 

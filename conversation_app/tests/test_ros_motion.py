@@ -11,8 +11,7 @@ from action_msgs.msg import GoalStatus
 from rclpy.action import ActionServer, GoalResponse, CancelResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from openarm_control_msgs.action import ExecuteCareMotion as Action
-from rclpy.context import Context
+from openarm_control_msgs.action import ExecuteSkill as Action
 
 from nurse_conversation.config import load_config
 from nurse_conversation.main import run
@@ -78,7 +77,7 @@ class Stub:
 @pytest.fixture
 async def ros_action(request):
     name = f"/conversation_review_{uuid4().hex}/motion"
-    action_type, _, field, errors = getattr(request, "param", motion_client.CARE_ACTION)
+    action_type, _, field, errors = getattr(request, "param", motion_client.SKILL_ACTION)
     bridge = RosBridge(asyncio.get_running_loop())
     node = rclpy.create_node("conversation_test_server")
     executor = MultiThreadedExecutor(num_threads=3)
@@ -201,7 +200,7 @@ async def test_no_resubmit_after_lost_confirmation(ros_action, monkeypatch, loss
 def test_unknown_ros_result_and_integer_profile(tmp_path):
     resp = Action.Impl.GetResultService.Response(status=GoalStatus.STATUS_UNKNOWN)
     with pytest.raises(MotionUnconfirmed, match="未确认"):
-        motion_client.RosMotionHandle.decode(resp, motion_client.MOTION_ERRORS)
+        motion_client.RosMotionHandle.decode(resp, motion_client.SKILL_ERRORS)
     profile = tmp_path / "example"
     profile.mkdir()
     (profile / "profile.md").write_text(
@@ -246,7 +245,7 @@ async def test_discovery_loss_ends_wait_for_feedback():
         handle_accepted_callback=lambda handle: None,
     )
     try:
-        action_type, _, field, errors = motion_client.CARE_ACTION
+        action_type, _, field, errors = motion_client.SKILL_ACTION
         client = motion_client.MotionClient(bridge, action_type, name, field, errors)
         handle = await client.submit(
             MotionGoal("wave", "", 0.8, "discovery"), lambda feedback: None
@@ -283,7 +282,6 @@ async def test_cancel_after_terminal_result_and_after_goal_expiry(ros_action):
 @pytest.mark.parametrize(
     "ros_action,target,field,reason",
     [
-        (motion_client.CARE_ACTION, "salute", "motion_name", "safety_check_failed"),
         (motion_client.SKILL_ACTION, "pose_home", "skill_name", "planning_failed"),
     ],
     indirect=["ros_action"],
@@ -322,22 +320,9 @@ async def test_action_contract(ros_action, target, field, reason, outcome):
 
 async def test_demo_requires_skill_server(tmp_path, monkeypatch):
     # A private action name keeps this test independent of other ROS processes.
-    context = Context()
-    rclpy.init(context=context)
-    node = rclpy.create_node("care_only_test", context=context)
-    care, _, field, errors = motion_client.CARE_ACTION
-    name = f"/conversation_review_{uuid4().hex}/care"
-    server = ActionServer(node, care, name, lambda handle: care.Result())
-    monkeypatch.setattr(motion_client, "CARE_ACTION", (care, name, field, errors))
-    skill, _, skill_field, skill_errors = motion_client.SKILL_ACTION
-    monkeypatch.setattr(
-        motion_client, "SKILL_ACTION", (skill, name + "/skill", skill_field, skill_errors)
-    )
+    name = f"/conversation_review_{uuid4().hex}/skill"
+    skill, _, field, errors = motion_client.SKILL_ACTION
+    monkeypatch.setattr(motion_client, "SKILL_ACTION", (skill, name, field, errors))
     monkeypatch.setenv("MEMORY_PATH", str(tmp_path / "facts.json"))
-    try:
-        with pytest.raises(RuntimeError, match=f"action server unavailable: {name}/skill"):
-            await run(load_config(["--profile", "demo", "--backend", "scripted", "--text"]))
-    finally:
-        server.destroy()
-        node.destroy_node()
-        context.shutdown()
+    with pytest.raises(RuntimeError, match=f"action server unavailable: {name}"):
+        await run(load_config(["--profile", "demo", "--backend", "scripted", "--text"]))

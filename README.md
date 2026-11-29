@@ -21,14 +21,14 @@ flowchart LR
         ik -->|开度| gripper[夹爪控制器]
     end
     home[启动回零] -->|FollowJointTrajectory| jtc
-    care[护理动作] -->|FollowJointTrajectory| jtc
+    care[护理动作] -->|JointTrajectory| jtc
     skills[技能服务] --> moveit
     moveit[MoveIt] -->|FollowJointTrajectory| jtc
     mit --> hw[OpenArmHW]
     gripper --> hw
 ```
 
-每侧七轴的上线入口是 JTC。VR IK 直接发布 `JointTrajectory`，回零、护理和 MoveIt 使用 `FollowJointTrajectory`。JTC 在 1 kHz 控制循环中向同侧 MIT 写入位置、速度和加速度参考。夹爪使用独立控制器。各来源可同时向控制器提交命令，操作者负责协调。发起进程异常退出后，已提交的长轨迹可能继续执行。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
+每侧七轴的上线入口是 JTC。VR IK 与护理播放器直接发布 `JointTrajectory`，回零和 MoveIt 使用 `FollowJointTrajectory`。JTC 在 1 kHz 控制循环中向同侧 MIT 写入位置、速度和加速度参考。夹爪使用独立控制器。各来源可同时向控制器提交命令，操作者负责协调。发起进程异常退出后，已提交的长轨迹可能继续执行。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
 
 ## 文档
 
@@ -117,11 +117,11 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 | 路径 | 内容 |
 | --- | --- |
 | `src/openarm_mit_controller/` | 可链式的 MIT 前馈控制器插件 |
-| `src/openarm_control_msgs/` | `ExecuteCareMotion` action、模式切换服务、运动状态与 VR 目标消息 |
+| `src/openarm_control_msgs/` | `ExecuteSkill` action、模式切换服务、运动状态与 VR 目标消息 |
 | [`src/openarm_vr_ik/`](src/openarm_vr_ik/README.md) | 随 bringup 启动的双臂 IK、模型参数与可单独启动的脚本目标节点 |
 | `src/openarm_gripper_controller/` | 单关节夹爪：action、流式参考、限速、力限钳位 |
 | `src/openarm_mit_bringup/` | 控制器配置、控制链与 IK 的两个 launch 入口（可加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
-| `src/openarm_care_motions/` | 护理动作服务、播放器与离线预览 |
+| `src/openarm_care_motions/` | 护理动作 topic 播放器与离线预览 |
 | `src/openarm_ros2/` | 上游代码：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
 | `src/openarm_description/` | 上游代码：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
 | `src/openarm_mit_controller/third_party/openarm_teleop/` | 上游代码：只用其中的 `Dynamics` 类，补丁改为预分配缓冲区 |
