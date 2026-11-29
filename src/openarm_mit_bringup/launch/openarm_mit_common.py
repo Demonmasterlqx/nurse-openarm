@@ -57,18 +57,26 @@ def launch_description(nodes, rviz_default, calibration=False):
         else:
             options["after_home"] = [IncludeLaunchDescription(
                 str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
-                launch_arguments={"arm": f"v{version}"}.items(),
+                launch_arguments={"arm": f"v{version}", "input_source": LaunchConfiguration("input_source")}.items(),
                 condition=IfCondition(LaunchConfiguration("vr_ik")),
             )]
-        actions = nodes(
+        return nodes(
             version,
             DESCRIPTION / "urdf/openarm.urdf.xacro",
             mappings,
             LaunchConfiguration("control_mode").perform(context),
             **options,
         )
-        return actions
 
+    if calibration:
+        input_arguments = [DeclareLaunchArgument(
+            "grippers", default_value="none", choices=["none", "left", "right", "both"]
+        )]
+    else:
+        input_arguments = [
+            DeclareLaunchArgument("vr_ik", default_value="true", choices=["true", "false"]),
+            DeclareLaunchArgument("input_source", default_value="webxr", choices=["webxr", "scripted"]),
+        ]
     return LaunchDescription(
         [
             DeclareLaunchArgument(
@@ -90,8 +98,7 @@ def launch_description(nodes, rviz_default, calibration=False):
                 default_value="stop",
                 choices=["warn", "stop"],
             ),
-            (DeclareLaunchArgument("grippers", default_value="none", choices=["none", "left", "right", "both"])
-             if calibration else DeclareLaunchArgument("vr_ik", default_value="true", choices=["true", "false"])),
+            *input_arguments,
             DeclareLaunchArgument("rviz", default_value=rviz_default),
             OpaqueFunction(function=setup),
         ]
@@ -147,12 +154,6 @@ def control_nodes(version, robot_description, control_mode, home, grippers=(), a
             on_exit=on_success("hardware activation", [spawner]))))
     return [
         *handlers,
-        Node(
-            package="openarm_command_gateway",
-            executable="command_gateway",
-            parameters=[{"reserve_for": "bringup"}] if home else [],
-            output="screen",
-        ),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",

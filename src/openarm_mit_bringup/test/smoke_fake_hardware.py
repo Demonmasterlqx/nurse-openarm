@@ -4,7 +4,6 @@
 """Launch and exercise both arms on GenericSystem in a private ROS domain."""
 
 import subprocess
-import time
 from xml.etree import ElementTree as ET
 
 from action_msgs.msg import GoalStatus
@@ -12,12 +11,9 @@ from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from controller_manager_msgs.srv import SwitchController
-from openarm_control_msgs.msg import ControlOwner
-from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from rclpy.wait_for_message import wait_for_message
-from openarm_mit_bringup.openarm_mode import switch_mode
+from openarm_mit_bringup.openarm_mode import switch_debug_route, switch_mode
 from rclpy.action import ActionClient
-from rclpy.time import Time
 from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
@@ -25,7 +21,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64, String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from smoke_common import wait_for_idle, controllers, result, run_smoke, service, until, wait_for_chain
+from smoke_common import controllers, result, run_smoke, service, until, wait_for_chain
 
 
 MIT = 'left_mit_controller'
@@ -35,7 +31,8 @@ JOINTS = [f'openarm_left_joint{i}' for i in range(1, 8)]
 
 def check(node, arm_type):
     listing = wait_for_chain(node)
-    switch_mode(node, 'trajectory')  # idempotent
+    for side in ('left', 'right'):
+        assert not node.get_publishers_info_by_topic(f'/{side}_mit_controller/reference')
     switching = service(node, SwitchController, '/controller_manager/switch_controller')
 
     def switch(start=(), stop=()):
@@ -155,33 +152,14 @@ def check(node, arm_type):
     assert lower - 1e-6 <= min(samples) < lower + 0.01, (lower, min(samples))
     print(f'JTC requested {lower-0.2:.4f}; minimum measured J4 {min(samples):.6f} rad', flush=True)
 
-    acquire = service(node, AcquireControl, '/openarm/control/acquire')
-    release = service(node, ReleaseControl, '/openarm/control/release')
-    lease = result(node, acquire.call_async(AcquireControl.Request(owner='care_motion', lease_s=1.)))
-    assert lease.granted
-    goal.trajectory.points[0].positions[3] = 1.
+    goal.trajectory.points[0].positions[3] = 1.0
     goal.trajectory.points[0].time_from_start = Duration(sec=4)
     handle = result(node, client.send_goal_async(goal))
     assert handle.accepted
-    until(node, 'trajectory moving before expiry', lambda: measured[JOINTS[3]] > lower + 0.01)
-    def take_lease():
-        nonlocal lease
-        lease = result(node, acquire.call_async(AcquireControl.Request(owner='vr', lease_s=2.)))
-        return lease.granted
-    until(node, 'lease transferred after expiry', take_lease)
-    held_time = time.monotonic()
-    until(node, 'hold applied', lambda: time.monotonic() > held_time + 0.15)
-    held = measured[JOINTS[3]]
-    until(node, 'observe expired lease hold', lambda: time.monotonic() > held_time + 0.65)
-    assert held < 0.95 and abs(measured[JOINTS[3]] - held) < 1e-5, (held, measured[JOINTS[3]])
-    release_sent = node.get_clock().now()
-    assert result(node, release.call_async(ReleaseControl.Request(owner='vr', token=lease.token))).released
+    until(node, 'trajectory moving before cancellation', lambda: measured[JOINTS[3]] > lower + 0.01)
+    assert result(node, handle.cancel_goal_async()).goals_canceling
+    assert result(node, handle.get_result_async()).status == GoalStatus.STATUS_CANCELED
 
-    owners = []
-    node.create_subscription(ControlOwner, '/openarm/control/owner', owners.append,
-                             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    until(node, 'VR release parking complete', lambda: owners and not owners[-1].owner and not owners[-1].parking
-          and Time.from_msg(owners[-1].header.stamp, release_sent.clock_type) >= release_sent)
     gripper = '/right_gripper_controller'
     state_fields = {}
     node.create_subscription(DynamicJointState, gripper + '/controller_state',
@@ -216,20 +194,15 @@ def check(node, arm_type):
           and abs(measured[fingers[0]] - left_endpoint) < 1e-5
           and abs(measured[fingers[1]] - endpoint) < 1e-5)
     initial = {j: measured[j] for j in (JOINTS[3], 'openarm_right_joint4', *fingers)}
-    with subprocess.Popen(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home']) as homing:
-        until(node, 'bringup owns homing lease', lambda: any(m.owner == 'bringup' for m in owners), timeout=20)
-        assert not result(node, acquire.call_async(AcquireControl.Request(owner='vr', lease_s=1.))).granted
-        assert homing.wait(timeout=30) == 0
-    until(node, 'homing release parking complete', lambda: not owners[-1].owner and not owners[-1].parking)
+    subprocess.run(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home'], check=True, timeout=30)
     ok, sample = wait_for_message(JointState, node, '/joint_states', time_to_wait=2., qos_profile=qos_profile_sensor_data)
-    assert ok, 'Missing measured pose after homing parking'
-    parked = dict(zip(sample.name, sample.position))
+    assert ok, 'Missing measured pose after homing'
+    homed = dict(zip(sample.name, sample.position))
     for joint, position in initial.items():
-        assert abs(parked[joint]) < abs(position), (joint, position, parked[joint])
-    print('PASS: both arms and grippers moved toward zero while VR was excluded', flush=True)
+        assert abs(homed[joint]) < abs(position), (joint, position, homed[joint])
+    print('PASS: both arms and grippers moved toward zero', flush=True)
 
-    switch_mode(node, 'teleop')
-    wait_for_idle(node)
+    switch_debug_route(node, 'direct')
     teleop = controllers(node, listing)
     for side in ('left', 'right'):
         mit = teleop[side + '_mit_controller']
@@ -268,7 +241,7 @@ def check(node, arm_type):
     switch_mode(node, 'impedance')
     until(node, 'reactivated hold survives switching back', lambda: field('mode') == [0.0] * 7
           and field('reference/position') == target)
-    switch_mode(node, 'trajectory')
+    switch_debug_route(node, 'chained')
     wait_for_chain(node)
     print('PASS: reactivation holds the measured pose and discards the inactive reference.')
 

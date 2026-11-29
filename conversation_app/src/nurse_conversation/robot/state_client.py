@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import replace
 
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
@@ -17,7 +16,7 @@ STATE_TIMEOUT = 2.0
 
 
 class StateClient:
-    """Prefer a running service and take control_owner from the latest message.
+    """Prefer a running service.
 
     Each subscription expires after two seconds. Change callbacks run on the
     asyncio loop and omit progress-only updates.
@@ -25,7 +24,7 @@ class StateClient:
 
     def __init__(self, ros: RosBridge, enable_skills: bool = False) -> None:
         self.loop = asyncio.get_running_loop()
-        self.offline = RobotState("offline", "", "", "", 0.0)
+        self.offline = RobotState("offline", "", "", 0.0)
         self.state = self.offline
         self.callbacks = []
         self.states: dict[str, RobotState] = {}  # In message arrival order.
@@ -46,7 +45,7 @@ class StateClient:
             self.expiry[source].cancel()
             del self.states[source]
         self.states[source] = RobotState(
-            msg.state, msg.motion_name, msg.request_id, msg.control_owner, msg.progress
+            msg.state, msg.motion_name, msg.request_id, msg.progress
         )
         self.expiry[source] = self.loop.call_later(STATE_TIMEOUT, self.expire, source)
         self.publish()
@@ -62,12 +61,11 @@ class StateClient:
             latest,
         )
         old = self.state
-        state = self.state = replace(active, control_owner=latest.control_owner)
-        if (old.state, old.motion, old.request_id, old.control_owner) != (
+        state = self.state = active
+        if (old.state, old.motion, old.request_id) != (
             state.state,
             state.motion,
             state.request_id,
-            state.control_owner,
         ):
             for callback in self.callbacks:
                 callback(state)

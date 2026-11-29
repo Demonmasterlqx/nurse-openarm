@@ -87,7 +87,7 @@ async def run(config: Config) -> None:
         )
         bus = EventBus()
         state.on_change(
-            lambda s: bus.publish(RobotStateChanged(s.state, s.motion, s.control_owner))
+            lambda s: bus.publish(RobotStateChanged(s.state, s.motion))
         )
         backend = make_backend(config)
         resources.push_async_callback(backend.close)

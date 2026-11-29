@@ -152,7 +152,7 @@ function applyEvent(e) {
       addNote("system", `安全层介入：${e.message}`, e.t);
       break;
     case "RobotStateChanged":
-      setRobot({ ...(state.robot || {}), state: e.state, motion: e.motion, control_owner: e.control_owner });
+      setRobot({ ...(state.robot || {}), state: e.state, motion: e.motion });
       break;
     case "CameraCaptured":
       addCapture(e.capture_id, e.note, e.t);
@@ -322,7 +322,6 @@ function setBackend(connected, detail) {
 function setRobot(r) {
   state.robot = r;
   $("robot-state").textContent = ROBOT_TEXT[r.state] || r.state;
-  $("robot-owner").textContent = r.control_owner || "空闲";
   $("robot-motion").textContent = r.motion || "—";
   const cls = r.state === "offline" ? "bad" : r.state === "idle" ? "ok" : r.state === "stopping" ? "warn" : "live";
   chip("chip-robot", cls, `机器人 ${ROBOT_TEXT[r.state] || r.state}`);

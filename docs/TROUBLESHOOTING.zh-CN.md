@@ -66,7 +66,7 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 ### 进入 VR 之后机械臂不动
 
-先读取锁存的 `/vr/enable`、`/vr/active` 和 `/openarm/control/owner`（`ros2 topic echo <话题> --qos-durability transient_local --once`）。启动默认暂停，按右手 B 请求使能。两侧 MIT 须为 `impedance`，JTC 须为 active。`parking=true` 时等网关停车完成，其他持有者释放后再接管。若上述条件已满足，继续检查手柄和反馈。
+检查锁存的 `/vr/enable` 和 `/vr/active`，可执行 `ros2 topic echo <话题> --qos-durability transient_local --once`。默认暂停，用右手 B 使能。`ros2 control list_controllers --chained-interfaces` 应显示两侧 JTC active、MIT 链式。检查两侧 MIT 为 `impedance`，所选源的双手目标、关节测量和 JTC 参考持续更新。
 
 1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了 `vr_teleop/third_party/dora-openarm-webxr` 的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
 2. **IK 或关节反馈缺失**。用 `ros2 node list` 确认 bringup 已启动 `/openarm_vr_ik`，再用 `ros2 topic echo /joint_states --once` 检查是否收到双臂和夹爪的实测关节位置。
@@ -150,6 +150,10 @@ sudo modprobe -r xe && sudo modprobe xe force_probe=46d3
 - 再查看主机上同时还在运行哪些高负载进程，例如视频编码、编译、压测。
 - 延迟的基线和优化方向见 [RT_KERNEL.zh-CN.md](RT_KERNEL.zh-CN.md)。
 
+### 关闭 MoveIt 后 `move_group` 以 `-11` 退出
+
+本机 Jazzy 的 MoveIt 2.12.4 在双臂假硬件上复现过退出时的段错误，回溯位于 `TrajectoryExecutionManager` 析构过程。验收时分别核对运行中的 action 结果与关停阶段的子进程退出码。冒烟脚本仅将关停期间的 `move_group -11` 记为已知问题。
+
 ### 遥操作退出后，MoveIt 无法执行
 
-确认两侧 `/vr/{side}/target` 已停止更新、IK 发出零速度终点后停止发布，且两侧 JTC 为 active、MIT 为 chained。随后再发送轨迹 action。见[停止与恢复](OPERATION.zh-CN.md#停止与恢复)。
+暂停 VR，确认 `/vr/enable` 和 `/vr/active` 均为 `false`。IK 的最后一个保持点生效后，两侧 JTC 轨迹话题应停止收到 IK 命令。确认两侧 JTC 为 active、MIT 为 chained 后再发送 MoveIt 目标。见[停止与恢复](OPERATION.zh-CN.md#停止与恢复)。

@@ -57,7 +57,7 @@ class FakeMotion:
 
 class FakeState:
     def latest(self):
-        return ports.RobotState("idle", "", "", "", 0.0)
+        return ports.RobotState("idle", "", "", 0.0)
 
 
 class FakeBackend:
@@ -156,7 +156,7 @@ async def test_schema_errors():
         assert "error" in await registry.call(None, name, args)
 
 
-@pytest.mark.parametrize("error", ["busy", "not_owner", "safety_check_failed"])
+@pytest.mark.parametrize("error", ["busy", "safety_check_failed"])
 async def test_early_result(error):
     bus = EventBus()
     queue = bus.subscribe()

@@ -116,6 +116,8 @@ colcon test --base-paths src --packages-select openarm_mit_controller openarm_gr
 - **编译只用两个并行任务。** 主机只有 4 核，开满容易耗尽内存。
 - **`setup.bash` 已写入 `~/.bashrc`。** 新开的交互式终端会自动加载 ROS 和本工作区。非交互的 SSH 命令不会加载 `~/.bashrc`，需要手动 `source setup.bash`。
 
+从旧版控制链升级时，在停机维护窗口备份原 `build/`、`install/`，从只加载 `/opt/ros/jazzy` 的新 shell 按上面的命令全量重建。所有机器人节点和对话应用都应加载同一份新安装，避免旧 ROS 接口和可执行文件被继续发现。
+
 ## 4. 分支
 
 主仓库的工作分支是 `doctor-openarm`。`openarm_ros2`、`openarm_description`、`openarm_teleop`、`dora-openarm-webxr` 这四个上游项目已经并入主仓库，不再是子模块，普通 `git clone` 就能拿到全部代码。相对上游的补丁见[根 README](../README.md#上游代码的本地补丁)。

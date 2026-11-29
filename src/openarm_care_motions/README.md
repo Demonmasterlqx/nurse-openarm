@@ -1,6 +1,6 @@
 # OpenArm v1 双臂关怀动作
 
-`care_motion_player` 将 `hug`、`handover`、`salute`、`wave`、`overstep` 请求发给 `/openarm/execute_care_motion`。`care_motion_server` 持有租约后，从实测姿态规划入口，经双臂 JTC 和夹爪 action 执行。两侧 MIT 均须处于阻抗模式。
+`care_motion_player` 将 `hug`、`handover`、`salute`、`wave`、`overstep` 请求发给 `/openarm/execute_care_motion`。`care_motion_server` 从实测姿态规划入口，经双臂 JTC 和夹爪 action 执行。两侧 MIT 均须处于阻抗模式。
 
 标称时长从到达 `rest` 起算，拥抱 20.0 s、递物 21.8 s、敬礼 8.8 s、挥手 12.56 s、以下犯上 13.9 s。
 

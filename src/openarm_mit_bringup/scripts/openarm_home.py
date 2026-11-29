@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Return both arms and grippers to zero under the bringup lease."""
+"""Return both arms and grippers to zero."""
 
 import argparse
 from threading import Thread
@@ -16,10 +16,9 @@ from rclpy.wait_for_message import wait_for_message
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
 
-from openarm_command_gateway.gateway import measured_holds
 from openarm_mit_bringup.motion_clients import (
     ActionClients,
-    ControlLease,
+    measured_holds,
     SIDES,
     common_start,
     wait,
@@ -46,11 +45,9 @@ def home_goals(holds):
     return goals, duration
 
 
-def await_goals(tickets, lease, timeout):
+def await_goals(tickets, timeout):
     deadline = time.monotonic() + timeout
     while tickets:
-        if not lease.owns_control():
-            raise RuntimeError("Homing lease lost")
         if time.monotonic() >= deadline:
             raise TimeoutError("Homing action result timed out")
         tickets = [ticket for ticket in tickets if ticket.poll() is None]
@@ -58,8 +55,8 @@ def await_goals(tickets, lease, timeout):
             time.sleep(0.01)
 
 
-def move_home(node, actions, lease):
-    switch_mode(node, "impedance", lease)
+def move_home(node, actions):
+    switch_mode(node, "impedance")
     ok, msg = wait_for_message(
         JointState, node, "/joint_states", qos_profile=qos_profile_sensor_data, time_to_wait=2.0
     )
@@ -71,13 +68,11 @@ def move_home(node, actions, lease):
     goals, duration = home_goals(holds)
     node.get_logger().info(f"Homing both arms in {duration:.2f} s, then closing grippers")
     start = common_start(node.get_clock())
-    arms = actions.send_arm_goals(goals, start, lease.owns_control)
-    await_goals(arms, lease, duration + 6.0)
+    arms = actions.send_arm_goals(goals, start)
+    await_goals(arms, duration + 6.0)
     for i in range(len(SIDES)):
-        if not lease.owns_control():
-            raise RuntimeError("Homing lease lost")
         ticket = actions.finger(i, 0.0)
-        await_goals([ticket], lease, 6.0)
+        await_goals([ticket], 6.0)
 
 
 def home(node, final_mode):
@@ -85,7 +80,10 @@ def home(node, final_mode):
     if not manager.wait_for_service(timeout_sec=5.0):
         raise RuntimeError("Controller manager unavailable")
     listing = wait(manager.call_async(ListControllers.Request()))
-    active = {c.name for c in listing.controller if c.state == "active"}
+    active = {
+        c.name for c in listing.controller
+        if c.state == "active" and (not c.name.endswith("_mit_controller") or c.is_chained)
+    }
     required = {
         "joint_state_broadcaster",
         *(
@@ -101,29 +99,14 @@ def home(node, final_mode):
     if required - active:
         raise RuntimeError(f"Homing requires active controllers: {sorted(required - active)}")
     actions = ActionClients(node)
-    lease = ControlLease(node, "bringup")
-    if not lease.acquire_client.wait_for_service(timeout_sec=5.0):
-        raise RuntimeError("Control gateway unavailable")
     mode_node = rclpy.create_node("openarm_home_mode")
     try:
-        reply = lease.acquire_after_parking()
-        if not reply.granted:
-            raise RuntimeError(f"Homing refused: control held by {reply.current_owner}")
         try:
-            move_home(mode_node, actions, lease)
+            move_home(mode_node, actions)
             if final_mode == "gravity":
-                if not lease.owns_control():
-                    raise RuntimeError("Homing lease lost before restoring gravity")
-                switch_mode(mode_node, "gravity", lease)
-        except (ValueError, RuntimeError, TimeoutError, KeyboardInterrupt):
-            try:
-                if not actions.finish(lease):
-                    node.get_logger().error("Homing cleanup or release unconfirmed")
-            except (TimeoutError, RuntimeError) as exc:
-                node.get_logger().error(f"Homing release unconfirmed: {exc}")
-            raise
-        if not actions.finish(lease):
-            raise RuntimeError("Homing cleanup or release unconfirmed")
+                switch_mode(mode_node, "gravity")
+        finally:
+            actions.finish()
     finally:
         mode_node.destroy_node()
     node.get_logger().info("Startup homing complete")

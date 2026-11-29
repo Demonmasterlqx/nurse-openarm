@@ -142,7 +142,6 @@ class SafetyTriggered(Event):
 class RobotStateChanged(Event):
     state: str  # "idle" | "executing" | "stopping" | "offline"
     motion: str
-    control_owner: str
 
 
 # --- perception, memory, people ---------------------------------------------

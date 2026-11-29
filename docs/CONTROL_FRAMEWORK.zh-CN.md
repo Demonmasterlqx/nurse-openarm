@@ -1,8 +1,37 @@
 # openarm_ros2 控制框架梳理
 
-梳理日期：2026-11-26。上游入口基于 `openarm_ros2` 提交 `5fd1268`，硬件生命周期与 MIT 入口按工作区补丁更新。以下源码路径以 `/home/minipc/openarm` 为根；前半部分记录上游入口，末两节说明本工作区的 1 kHz MIT 入口。
+工作区的上线入口为 `openarm_mit_bringup`。文末记录的上游调试入口基于 `openarm_ros2` 提交 `5fd1268`，文件路径相对仓库根目录。
 
-## 控制链路
+## 上线控制链路
+
+`openarm_mit_bringup` 的双臂与 MoveIt 入口都使用每侧 JTC → 链式 MIT → OpenArmHW。VR 直接向 JTC 话题发轨迹，回零、护理和 MoveIt 使用 JTC action。夹爪由各侧专用控制器执行。各来源由操作者协调，进程退出后，JTC 中尚未结束的轨迹可能继续执行。
+
+## 带前馈的 MIT 控制链路
+
+`openarm_mit_bringup/openarm_mit.bimanual.launch.py` 是独立的双臂入口。每侧保留原有 `FollowJointTrajectory` action 名称，由标准 JTC 做样条插值。JTC 的 `joints` 对应物理关节反馈，`command_joints` 依次指向 `<mit_controller>/<joint>`，将期望位置、速度、加速度写给下游 MIT 控制器。每侧另有一个始终 active 的 `openarm_gripper_controller/GripperController`，读取主动指关节的 position，写入 position、kp、kd、effort。`~/controller_state` 的 `goal`、`target`、`command` 分别是行程限幅目标、限速目标和误差限幅后的位置命令。`feedback/position` 为实测位置，`kp`、`kd` 为增益，`allowed_error` 为当拍允许位置误差，`effort` 为关节侧摩擦前馈命令。
+
+每个 MIT 控制器读取七轴测量位置和速度，按当拍非零 scale 用 KDL 计算重力、科氏力和质量矩阵对角项，阻抗模式的摩擦补偿分别使用测量速度和位置误差。v1、v2 的动力学模型都将零开度手指的惯量合并至末端。控制器将各项加权后逐轴限幅，并向 OpenArmHW 写入期望位置、期望速度、前馈力矩、kp、kd。七个臂关节的增益命令缓冲由 URDF 增益初始化，原有 position 控制器可继续直接使用硬件。新的调试话题 `/{left,right}_mit_controller/controller_state` 同时给出参考值、反馈和前馈及增益命令。
+
+`control_mode:=gravity` 在配置时指定两侧 MIT 的初始示教模式。停用和重新激活 MIT 会保留运行时控制律，包括进出 JTC 链式模式。实时回路采用实测位置、零期望速度、零 kp 和示教阻尼，前馈保留重力与速度摩擦。`~/set_control_mode` 仅在 active 时接受请求，支持两种参考来源，`~/control_mode` 发布已生效的控制律。恢复 impedance 会重新跟踪 JTC 的保持点或最后一个直接参考。[切换注意事项](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
+
+```bash
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
+ros2 control list_controllers --chained-interfaces
+```
+
+在直发调试或摩擦标定时，`openarm_debug_route direct` 停用两个 JTC，MIT 通过各侧 `~/reference` 接收七轴 `JointTrajectoryPoint`。`openarm_debug_route chained` 恢复两侧 JTC。MIT 入口控制频率为 1 kHz，重力和摩擦补偿开启。假硬件已覆盖 v1、v2 的轨迹、直接话题与在线增益切换。公式、限幅、末端参数与调试命令见 [MIT 控制器说明](../src/openarm_mit_controller/README.md)。
+
+`openarm_mit_bringup/openarm_mit_moveit.launch.py` 在同一条控制链上启动 `move_group`，默认开启 RViz。v1、v2 各自的双臂 preset 生成一份 URDF，规划与控制共用该模型。MoveIt 复用上游对应版本的 SRDF、运动学和限位，以 OMPL 规划。左右臂轨迹经 JTC 插值后进入 MIT。MoveIt 将夹爪轨迹的终点通过 `/{left,right}_gripper_controller/gripper_cmd` 交给 `GripperCommand` action。本接口的 `command.position` 采用主动关节单位（v1 为 m，v2 为 rad），正 `max_effort` 限制电机侧位置反馈与摩擦前馈合计力矩（N·m）。标准 `GripperCommand` 使用开口米数和夹力牛顿，接入时需按夹爪模型换算。feedback 和 result 返回实测关节位置，`effort` 固定为 0。到位或持续堵转均成功，结果分别置 `reached_goal` 或 `stalled`。完整参数和验证命令见[双臂启动包说明](../src/openarm_mit_bringup/README.md)。
+
+## VR 双臂遥操作
+
+`vr_teleop/` 通过 WebRTC 接收手柄目标并发布到 `/vr/webxr/{side}/target`。两个上线入口默认都在可选回零完成后启动对应臂型的 `openarm_vr_ik`。`vr_ik:=false` 可关闭它。
+
+IK 在每次双手接管时使用实测关节和夹爪值同步 IK，在 `arm_origin` 坐标系求解双臂目标。限幅后的七轴参考通过轨迹话题发送给两侧 JTC，夹爪参考按当前 URDF 行程换算后发送到 `/{side}_gripper_controller/reference`。ROS 控制循环保持 1 kHz。
+
+JTC 在 MoveIt 和遥操作期间持续 active，MIT 保持链式模式。按 B 键或双手目标均超时后，IK 发出零速度终点并转为空闲，MoveIt 可继续执行。默认 v1 MJCF 的控制点对应 `hand`，两版夹爪的换算见[坐标与接管约定](../vr_teleop/docs/conventions.md)，画圆的误差阈值和运行命令见[假硬件验收](../vr_teleop/docs/validation.md)。
+
+## 上游参考入口（调试）
 
 ```mermaid
 flowchart TD
@@ -34,7 +63,7 @@ flowchart TD
 
 普通 bringup 不启动 MoveIt。`demo.launch.py` 自行启动控制管理器、控制器、move_group 和 RViz，因此不要在同一命名空间同时启动两套入口。
 
-## 两套实际使用的控制配置
+## 上游入口的两套控制配置
 
 | 入口 | 默认读取的配置（位于 `openarm_bringup/config/controllers/`） | 管理器频率 | 轨迹插值 |
 | --- | --- | --- | --- |
@@ -70,7 +99,7 @@ flowchart TD
 1. `on_init()` 注册七轴和可选夹爪，保存驱动 `MotorLinkStats` 的引用。ros2_control xacro 参数 `feedback_timeout_ms` 默认 20 ms，可在每个系统的 preset 中覆盖。
 2. 配置时查询各轴状态，`INACTIVE` 期间以反馈时限的一半为间隔继续查询，间隔最长 10 ms。`on_activate()` 非阻塞地读取已到达的反馈。所有轴的样本均新鲜且状态可用时，锁存实测位置并发送使能。缺轴或反馈过期时当次激活失败，日志列出轴名。
 3. 激活后，各轴须在 300 ms 内回报 `ENABLED`。周期 `read()` 按帧的内核接收时间检查逐轴超时。默认 `stop` 在使能确认超时、反馈过期或电机故障时撤销整侧命令权。`warn` 用于诊断，反馈中断后控制器仍可读到旧值。
-4. MIT bringup 将真机两侧硬件的初始状态设为 `INACTIVE`。在管理器周期查询反馈后，`activate_hardware` 调用 `set_hardware_component_state`，每 50 ms 重试尚未成功的一侧，激活总预算 2 s。两侧均激活后保持实测姿态，再由 spawner 激活七个控制器。超时则关闭 launch，驱动日志给出缺轴名。GenericSystem 直接启动 spawner。默认 `home:=true` 时，`openarm_home` 持 `bringup` 租约从实测关节位置同步回零。`home:=false` 跳过此步。控制器在 `update()` 中计算目标和增益，由硬件 `write()` 发送 MIT 命令。
+4. MIT bringup 将真机两侧硬件的初始状态设为 `INACTIVE`。在管理器周期查询反馈后，`activate_hardware` 调用 `set_hardware_component_state`，每 50 ms 重试尚未成功的一侧，激活总预算 2 s。两侧均激活后保持实测姿态，再由 spawner 激活七个控制器。超时则关闭 launch，驱动日志给出缺轴名。GenericSystem 直接启动 spawner。默认 `home:=true` 时，`openarm_home` 从实测关节位置同步回零。`home:=false` 跳过此步。控制器在 `update()` 中计算目标和增益，由硬件 `write()` 发送 MIT 命令。
 5. `stop`、停用和关机都先撤销整侧命令权并向各轴发送失能帧。后台每 10 ms 向未确认轴重试，最多 300 ms，逐轴记录 `DISABLED confirmed` 或 `DISABLED unconfirmed`。
 
 MIT 命令包含位置目标、速度目标、前馈力矩和 PD 增益；`write()` 本身不实现机械臂逆动力学或重力补偿，也没有在该函数内计算最终电机力矩。默认位置控制器只更新 `q_des`；其余命令缓冲初始化为零。
@@ -99,35 +128,10 @@ MoveIt 生成轨迹并调用 action，ros2_control 负责周期执行，CAN 库�
 ## 上游入口需要注意的实际问题
 
 1. **MoveIt 夹爪 action 不匹配。** 两个版本的 `moveit_controllers.yaml` 指向 `GripperCommand` / `gripper_cmd`，但 demo 实际读取的 bringup YAML 将夹爪加载为 `JointTrajectoryController`，提供的是 `FollowJointTrajectory` / `follow_joint_trajectory`。直接发送夹爪轨迹与 MoveIt 夹爪执行不是同一条接口。应统一两侧接口后再验证 MoveIt 夹爪执行。
-2. **硬件激活只建立实测保持。** 回零程序持 `bringup` 租约，等待两侧 JTC 返回，再依次发送左右夹爪目标并等待结果。各 action 返回后，程序按配置切换最终模式并释放租约，随后报告 `Startup homing complete`。JTC 因容差中止或夹爪堵转时流程继续，等待超时或丢失租约时启动失败。
+2. **硬件激活只建立实测保持。** 回零程序等待两侧 JTC 返回，再依次发送左右夹爪目标并等待结果。各 action 返回后，程序按配置切换最终模式，随后报告 `Startup homing complete`。JTC 因容差中止或夹爪堵转时流程继续，等待超时时启动失败。
 3. **模型版本不等于电机型号切换。** launch 支持 v1/v2，URDF 也传递 `arm_type`，但当前硬件 `parse_config()` 不读取该参数，始终使用头文件固定的电机型号与 CAN ID；实际硬件需单独核对。
 4. **反馈超时的覆盖范围。** 逐轴超时检测只监测回包时效。电机故障码、指尖夹持力和机械到位误差仍需单独检查。
 5. **命名空间支持不一致。** 普通 bringup 使用 `arm_prefix` 设置节点命名空间，默认 YAML 用 `/**/` 匹配；它不会改 URDF 的左右关节名或 TF frame ID。MoveIt demo 虽声明 `arm_prefix`，节点和 spawner 仍使用根命名空间。
 6. **部分入口参数没有生效。** 普通 bringup 的 `description_file` 被传递但未用于选择实际 xacro，文件名由 `arm_type` 决定。独立 MoveIt 入口默认读取 `config/openarm_v1.0/`，传入 `arm_type:=v2.0` 可加载 v2 配置。
 
 上述为源码审阅结论，安装工作没有自动改动这些控制行为。安装与启动见同目录的 [SETUP.zh-CN.md](SETUP.zh-CN.md) 和 [OPERATION.zh-CN.md](OPERATION.zh-CN.md)。
-
-## 带前馈的 MIT 控制链路
-
-`openarm_mit_bringup/openarm_mit.bimanual.launch.py` 是独立的双臂入口。每侧保留原有 `FollowJointTrajectory` action 名称，由标准 JTC 做样条插值。JTC 的 `joints` 对应物理关节反馈，`command_joints` 依次指向 `<mit_controller>/<joint>`，将期望位置、速度、加速度写给下游 MIT 控制器。每侧另有一个始终 active 的 `openarm_gripper_controller/GripperController`，读取主动指关节的 position，写入 position、kp、kd、effort。`~/controller_state` 的 `goal`、`target`、`command` 分别是行程限幅目标、限速目标和误差限幅后的位置命令。`feedback/position` 为实测位置，`kp`、`kd` 为增益，`allowed_error` 为当拍允许位置误差，`effort` 为关节侧摩擦前馈命令。
-
-每个 MIT 控制器读取七轴测量位置和速度，按当拍非零 scale 用 KDL 计算重力、科氏力和质量矩阵对角项，阻抗模式的摩擦补偿分别使用测量速度和位置误差。v1、v2 的动力学模型都将零开度手指的惯量合并至末端。控制器将各项加权后逐轴限幅，并向 OpenArmHW 写入期望位置、期望速度、前馈力矩、kp、kd。七个臂关节的增益命令缓冲由 URDF 增益初始化，原有 position 控制器可继续直接使用硬件。新的调试话题 `/{left,right}_mit_controller/controller_state` 同时给出参考值、反馈和前馈及增益命令。
-
-`control_mode:=gravity` 在配置时指定两侧 MIT 的初始示教模式。停用和重新激活 MIT 会保留运行时控制律，包括进出 JTC 链式模式。实时回路采用实测位置、零期望速度、零 kp 和示教阻尼，前馈保留重力与速度摩擦。`~/set_control_mode` 仅在 active 时接受请求，支持两种参考来源，`~/control_mode` 发布已生效的控制律。恢复 impedance 会重新跟踪 JTC 的保持点或最后一个直接参考。[切换注意事项](../src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
-
-```bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
-ros2 control list_controllers --chained-interfaces
-```
-
-停用一侧 JTC 后，激活的 MIT 控制器通过该侧 `~/reference` 接收七轴 `JointTrajectoryPoint`。MIT 入口控制频率为 1 kHz，重力和摩擦补偿开启。假硬件已覆盖 v1、v2 的轨迹、直接话题与在线增益切换。公式、限幅、末端参数与调试命令见 [MIT 控制器说明](../src/openarm_mit_controller/README.md)。
-
-`openarm_mit_bringup/openarm_mit_moveit.launch.py` 在同一条控制链上启动 `move_group`，默认开启 RViz。v1、v2 各自的双臂 preset 生成一份 URDF，规划与控制共用该模型。MoveIt 复用上游对应版本的 SRDF、运动学和限位，以 OMPL 规划。左右臂轨迹经 JTC 插值后进入 MIT。MoveIt 将夹爪轨迹的终点通过 `/{left,right}_gripper_controller/gripper_cmd` 交给 `GripperCommand` action。本接口的 `command.position` 采用主动关节单位（v1 为 m，v2 为 rad），正 `max_effort` 限制电机侧位置反馈与摩擦前馈合计力矩（N·m）。标准 `GripperCommand` 使用开口米数和夹力牛顿，接入时需按夹爪模型换算。feedback 和 result 返回实测关节位置，`effort` 固定为 0。到位或持续堵转均成功，结果分别置 `reached_goal` 或 `stalled`。完整参数和验证命令见[双臂启动包说明](../src/openarm_mit_bringup/README.md)。
-
-## VR 双臂遥操作
-
-`vr_teleop/` 的 dora dataflow 通过 WebRTC 接收手柄目标，转发到 `/vr/{side}/target`。MIT 双臂和 MoveIt 两个入口默认都启动对应臂型的 `openarm_vr_ik`（`vr_ik:=false` 可关闭）。两个入口始终启动 `command_gateway`。VR 接管和护理动作共用一份双臂及夹爪租约，护理动作持权时 VR 保持空闲，VR 持权时护理动作返回 `NOT_OWNER`。
-
-IK 在每次双手接管时使用实测关节和夹爪值同步 IK，在 `arm_origin` 坐标系求解双臂目标。限幅后的七轴参考通过轨迹话题发送给两侧 JTC，夹爪参考按当前 URDF 行程换算后发送到 `/{side}_gripper_controller/reference`。ROS 控制循环保持 1 kHz。
-
-JTC 在 MoveIt 和遥操作期间持续 active，MIT 保持链式模式。按 B 键或双手目标均超时后，IK 发出零速度终点并转为空闲，MoveIt 可继续执行。默认 v1 MJCF 的控制点对应 `hand`，两版夹爪的换算见[坐标与接管约定](../vr_teleop/docs/conventions.md)，画圆的误差阈值和运行命令见[假硬件验收](../vr_teleop/docs/validation.md)。

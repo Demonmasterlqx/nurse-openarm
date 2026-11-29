@@ -32,7 +32,7 @@ def check(node, arm_type):
         switch_mode(node, "impedance")
         smoke = get_package_share_path(package) / "scripts/smoke_motion.py"
         subprocess.run([sys.executable, str(smoke), "handover"], check=True, timeout=120.0)
-        # Issue the second goal from the first result, before parking completes.
+        # Submit consecutive requests as soon as the previous goal finishes.
         for _ in range(2):
             handle = result(node, action.send_goal_async(goal))
             follow = result(node, handle.get_result_async(), timeout=60.)

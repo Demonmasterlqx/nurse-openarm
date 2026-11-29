@@ -24,71 +24,6 @@ from openarm_vr_ik.feedback import ArmNode
 from openarm_vr_ik.mapping import JOINTS, SIDES, target_message
 
 
-def contract_gateway(node, now, *, startup=False):
-    """A v2 peer with fresh feedback at rest, hence a 10 ms parking point."""
-    owner = token = ""
-    reservation = "bringup" if startup else ""
-    until = now() + 5.0 if startup else now()
-    deadline = 0.0
-    generation = 0
-    parks = []
-
-    def park(duration):
-        nonlocal owner, token, until
-        owner = token = ""
-        until = now() + duration
-        parks.append(("right_arm", "left_arm", "right_gripper", "left_gripper"))
-
-    def acquire(req):
-        nonlocal owner, token, deadline, generation
-        if owner and now() >= deadline:
-            park(0.31)
-        eligible = (
-            req.owner in ("bringup", "vr", "care_motion", "moveit")
-            and 0 < req.lease_s <= 5
-        )
-        granted = (
-            eligible
-            and now() >= until
-            and (
-                (
-                    not owner
-                    and not req.token
-                    and (not reservation or req.owner == reservation)
-                )
-                or (owner == req.owner and token == req.token)
-            )
-        )
-        if granted:
-            if not owner:
-                generation += 1
-                token = f"lease-{generation}"
-            owner, deadline = req.owner, now() + req.lease_s
-        return SimpleNamespace(granted=granted, token=token if granted else "")
-
-    def release(req):
-        nonlocal reservation
-        if owner and now() >= deadline:
-            park(0.31)
-        if not owner or (req.owner, req.token) != (owner, token):
-            return SimpleNamespace(released=False)
-        if reservation == owner:
-            reservation = ""
-        park(0.31)
-        return SimpleNamespace(released=True)
-
-    def completed(response):
-        future = Mock()
-        future.done.return_value = True
-        future.result.return_value = response
-        return future
-
-    node.acquire.call_async.side_effect = lambda req: completed(acquire(req))
-    node.release.call_async.side_effect = lambda req: completed(release(req))
-
-    return SimpleNamespace(acquire=acquire, release=release, park=park, parks=parks)
-
-
 @pytest.fixture
 def ik(monkeypatch, request):
     params = {"enabled": True, **getattr(request, "param", {})}
@@ -128,11 +63,6 @@ def ik(monkeypatch, request):
     monkeypatch.setattr(feedback_module, "setup_from_args", Mock(return_value=kin.setup))
     kin.solve.return_value = np.tile([10.0] * 7 + [0.044], 2)
     monkeypatch.setattr(feedback_module, "Kinematics", Mock(return_value=kin))
-    acquire, release = Mock(), Mock()
-    acquire.call_async.return_value.done.return_value = True
-    acquire.call_async.return_value.result.return_value.granted = True
-    acquire.call_async.return_value.result.return_value.token = "lease-1"
-    release.call_async.return_value.done.return_value = True
     listing = Mock()
     listing.call_async.return_value.result.return_value.controller = [
         ControllerState(
@@ -142,10 +72,9 @@ def ik(monkeypatch, request):
         for kind in ("joint_trajectory", "mit")
     ]
     monkeypatch.setattr(
-        ArmNode, "create_client", Mock(side_effect=[listing, acquire, release])
+        ArmNode, "create_client", Mock(side_effect=[listing])
     )
     node = ik_node.IkNode()
-    contract_gateway(node, now)
     joints = "".join(
         f'<joint name="{name}"><limit lower="0" upper="0.08"/></joint>'
         for side in SIDES for name in JOINTS[side]
@@ -226,7 +155,6 @@ def test_takeover_reseeds_and_limits_first_successful_frame(ik):
             start = measured if side == "right" else -measured
             np.testing.assert_allclose(point.positions, start + limits * node.period)
             assert node.arm[side].publish.call_count == i * 2
-        now.return_value += 0.32  # Gateway parking after release.
 
 
 def engage(ik, position=0.1):
@@ -284,7 +212,7 @@ def test_one_hand_holds_last_reference_and_measured_gripper_then_reseeds(ik):
 @pytest.mark.parametrize(
     "cause", ["feedback_timeout", "nonfinite", "mode", "disable", "targets"]
 )
-def test_voluntary_stop_holds_both_fingers_releases_token_and_reseeds(ik, cause):
+def test_voluntary_stop_holds_both_fingers_and_reseeds(ik, cause):
     node, sub, now = ik
     engage(ik)
     previous = {s: last_point(node, s).positions for s in SIDES}
@@ -302,8 +230,7 @@ def test_voluntary_stop_holds_both_fingers_releases_token_and_reseeds(ik, cause)
         else:
             feedback(sub, 0.1)
         node.tick()
-    release = node.release.call_async.call_args.args[0]
-    assert (release.owner, release.token) == ("vr", "lease-1")
+    assert node.previous is None
     for side, opening in zip(SIDES, (0.04, 0.0)):
         assert last_point(node, side).positions == previous[side]
         assert node.finger[side].publish.call_args.args[0].data == pytest.approx(
@@ -335,10 +262,10 @@ def test_acquisition_requires_recent_complete_measurement(ik):
         send_target(sub, side)
     sub["/joint_states"](JointState(name=JOINTS["right"], position=[0.0] * 8))
     node.tick()
-    node.acquire.call_async.assert_not_called()
+    node.kin.sync.assert_not_called()
     feedback(sub, 0.1, stamp=Time())  # Complete but already stale at delivery.
     node.tick()
-    node.acquire.call_async.assert_not_called()
+    node.kin.sync.assert_not_called()
     node.tick()  # Renew the chain snapshot after the simulated 120-second pause.
     engage(ik, 0.8)
     np.testing.assert_allclose(node.kin.seeds[-1][:7], 0.8)
@@ -356,50 +283,6 @@ def test_start_disabled_waits_for_enable(ik):
     node.kin.sync.assert_called_once()
 
 
-@pytest.mark.parametrize("cause", ["denied", "expired", "slow_solve"])
-def test_lost_lease_never_writes_hold_or_motion(ik, cause):
-    node, sub, now = ik
-    engage(ik)
-    assert node.acquire.call_async.call_args.args[0].token == ""
-    # Keep input and output alive while advancing to the scheduled renewal.
-    for _ in range(5):
-        now.return_value += 0.05
-        engage(ik)
-    now.return_value += 0.06
-    node.acquire.call_async.side_effect = None
-    req = node.acquire.call_async.return_value
-    if cause == "denied":
-        req.result.return_value.granted = False
-    elif cause == "expired":
-        now.return_value += 1
-    else:
-        req.done.return_value = False
-
-        def slow_solve():
-            now.return_value += 1
-            return np.zeros(16)
-
-        node.kin.solve.side_effect = slow_solve
-    feedback(sub, 0.1)
-    for s in SIDES:
-        send_target(sub, s)
-    node.tick()
-    if cause != "expired":
-        assert node.acquire.call_async.call_args.args[0].token == "lease-1"
-    for s in SIDES:
-        assert node.arm[s].publish.call_count == node.finger[s].publish.call_count == 6
-    assert not node.token and node.previous is None
-    node.release.call_async.assert_not_called()
-
-
-def test_denied_initial_grant_does_not_start_tracking(ik):
-    node, _, _ = ik
-    node.acquire.call_async.side_effect = None
-    node.acquire.call_async.return_value.result.return_value.granted = False
-    engage(ik)
-    node.kin.solve.assert_not_called()
-
-
 def test_unsolved_timeout_with_live_feedback_and_targets(ik):
     node, _, now = ik
     engage(ik)
@@ -408,8 +291,7 @@ def test_unsolved_timeout_with_live_feedback_and_targets(ik):
         now.return_value += dt
         engage(ik)
     assert node.arm["right"].publish.call_count == 2
-    assert not node.token
-    node.release.call_async.assert_called_once()
+    assert node.previous is None
 
 
 @pytest.mark.parametrize(
@@ -445,49 +327,6 @@ def test_velocity_limits_rejected_at_parameter_boundary(monkeypatch, limits):
     monkeypatch.setattr(ArmNode, "parameter", lambda self, name, default: limits)
     with pytest.raises(ValueError, match="velocity_limits"):
         ik_node.IkNode()
-
-
-@pytest.mark.parametrize("reply", ["same", "changed", "denied"])
-def test_renewal_and_pause(ik, reply):
-    node, sub, now = ik
-    engage(ik)
-    for _ in range(6):
-        now.return_value += 0.05
-        engage(ik)
-    node.acquire.call_async.side_effect = None
-    renewal = node.acquire.call_async.return_value
-    renewal.done.return_value = False
-    now.return_value += 0.02
-    node.next_acquire = now()
-    engage(ik)
-    assert node.acquire.call_async.call_args.args[0].token == "lease-1"
-    count = node.arm["right"].publish.call_count
-    renewal.done.return_value = True
-    renewal.result.return_value.token = "changed" if reply == "changed" else "lease-1"
-    renewal.result.return_value.granted = reply != "denied"
-    sub["/vr/enable_request"](Bool(data=False))
-    if reply == "same":
-        assert node.release.call_async.call_args.args[0].token == "lease-1"
-        assert node.arm["right"].publish.call_count == count + 1
-    else:
-        assert node.arm["right"].publish.call_count == count
-        node.release.call_async.assert_not_called()
-
-
-def test_pause_before_first_grant_releases_it_without_writing(ik):
-    node, sub, _ = ik
-    node.acquire.call_async.side_effect = None
-    grant = node.acquire.call_async.return_value
-    grant.done.return_value = False
-    engage(ik)
-    sub["/vr/enable_request"](Bool(data=False))
-    grant.done.return_value = True
-    (callback,) = grant.add_done_callback.call_args.args
-    callback(grant)
-    assert node.release.call_async.call_args.args[0].token == "lease-1"
-    for s in SIDES:
-        node.arm[s].publish.assert_not_called()
-        node.finger[s].publish.assert_not_called()
 
 
 def test_takeover_and_pause_start_at_actual_jtc_reference(ik):
@@ -556,7 +395,7 @@ def test_feedback_age_includes_callback_preemption(ik, monkeypatch):
     monkeypatch.setattr(ArmNode, "get_clock", lambda self: SimpleNamespace(now=ros_now))
     engage(ik)
     assert node.measured_at == 1.0
-    node.acquire.call_async.assert_not_called()
+    node.kin.sync.assert_not_called()
 
 
 def test_feedback_expiry_holds_latest_gripper_measurement(ik, monkeypatch):
@@ -615,7 +454,7 @@ def test_only_selected_input_can_target_or_toggle(ik):
 
 
 @pytest.mark.parametrize("which", ["jtc", "chain"])
-def test_wrong_controller_path_blocks_takeover_and_releases(ik, which):
+def test_wrong_controller_path_blocks_takeover_and_stops_tracking(ik, which):
     node, sub, now = ik
     controllers = node.listing.call_async.return_value.result.return_value.controller
     state = next(
@@ -632,59 +471,23 @@ def test_wrong_controller_path_blocks_takeover_and_releases(ik, which):
         ("inactive", False) if which == "jtc" else ("active", False)
     )
     engage(ik)
-    node.acquire.call_async.assert_not_called()
+    node.kin.sync.assert_not_called()
     state.state = "active"
     state.is_chained = True
     now.return_value += 0.5
     engage(ik)
     engage(ik)
-    assert node.token
+    assert node.previous is not None
     state.is_chained = False
     if which == "jtc":
         state.state = "inactive"
     for _ in range(12):
         now.return_value += 0.05
         engage(ik)
-    assert not node.token
-    node.release.call_async.assert_called_once()
+    assert node.previous is None
 
 
-def test_reserved_startup_and_gateway_restart_with_contract_peer(ik):
-    node, _, now = ik
-    peer = contract_gateway(node, now, startup=True)
-
-    def request(who, key=""):
-        return SimpleNamespace(owner=who, token=key, lease_s=1.0)
-
-    engage(ik)
-    assert not node.token
-    now.return_value += 5.01
-    engage(ik)
-    engage(ik)
-    assert not node.token
-    home = peer.acquire(request("bringup"))
-    assert home.granted
-    peer.release(request("bringup", home.token))
-    assert not peer.acquire(request("vr")).granted
-    now.return_value += 0.32
-    engage(ik)
-    assert node.token and not peer.acquire(request("moveit")).granted
-    old = node.token
-    count = node.arm["right"].publish.call_count
-    peer.park(5.0)  # Gateway restart invalidates both endpoints' old session.
-    node.next_acquire = now()
-    engage(ik)
-    assert not node.token and node.arm["right"].publish.call_count == count
-    assert not peer.acquire(request("care_motion")).granted
-    now.return_value += 5.01
-    assert not peer.acquire(request("vr", old)).granted
-    assert peer.acquire(request("care_motion")).granted
-    now.return_value += 1.01
-    assert not peer.acquire(request("vr")).granted
-    assert len(peer.parks) == 3
-
-
-def test_shutdown_parks_four_actuators_before_release(ik):
+def test_shutdown_sends_final_holds(ik):
     node, _, _ = ik
     engage(ik)
     writes = []
@@ -695,48 +498,13 @@ def test_shutdown_parks_four_actuators_before_release(ik):
         node.finger[side].publish.side_effect = lambda msg, s=side: writes.append(
             (s, "gripper")
         )
-    future = node.release.call_async.return_value
-    node.release.call_async.side_effect = (
-        lambda req: writes.append((req.owner, req.token)) or future
-    )
-    node.shutdown(Mock())
+    node.shutdown()
     assert writes == [
         ("right", "arm"),
         ("right", "gripper"),
         ("left", "arm"),
         ("left", "gripper"),
-        ("vr", "lease-1"),
     ]
-
-
-def test_late_initial_grant_while_paused_still_uses_granted_token(ik):
-    node, sub, now = ik
-    node.acquire.call_async.side_effect = None
-    grant = node.acquire.call_async.return_value
-    grant.done.return_value = False
-    engage(ik)
-    sub["/vr/enable_request"](Bool(data=False))
-    # Losing discovery does not retract the first request or its queued response.
-    node.acquire.service_is_ready.return_value = False
-    now.return_value += 1.2
-    node.tick()
-    grant.done.return_value = True
-    node.tick()
-    assert node.release.call_async.call_args.args[0].token == "lease-1"
-    node.arm["right"].publish.assert_not_called()
-
-
-def test_unanswered_initial_request_can_retry(ik):
-    node, _, now = ik
-    node.acquire.call_async.side_effect = None
-    node.acquire.call_async.return_value.done.return_value = False
-    engage(ik)
-    now.return_value += 1.01
-    engage(ik)
-    # The controller snapshot also expired and needs a new query.
-    node.acquire.call_async.return_value.done.return_value = True
-    engage(ik)
-    assert node.token and node.acquire.call_async.call_count == 2
 
 
 def test_broadcast_stamp_cannot_reveal_one_frozen_finger(ik, monkeypatch):
@@ -756,26 +524,3 @@ def test_broadcast_stamp_cannot_reveal_one_frozen_finger(ik, monkeypatch):
     feedback(sub, 0.3, stamp=Time(sec=1, nanosec=300_000_000))
     assert node.measured_at == now() and node.measured[0, 7] == finger
     np.testing.assert_allclose(node.measured[0, :7], 0.3)
-
-
-def test_resume_can_request_again_if_withdrawn_server_never_answered(ik):
-    node, sub, now = ik
-    late, current = Mock(), Mock()
-    late.done.return_value = False
-    current.done.return_value = True
-    current.result.return_value.granted = True
-    current.result.return_value.token = "new-session"
-    node.acquire.call_async.side_effect = [late, current]
-    engage(ik)
-    sub["/vr/enable_request"](Bool(data=False))
-    now.return_value += 1.2
-    sub["/vr/enable_request"](Bool(data=True))
-    engage(ik)
-    engage(ik)
-    assert node.token == "new-session"
-    late.result.return_value.granted = True
-    late.result.return_value.token = "old-session"
-    for registration in late.add_done_callback.call_args_list:
-        registration.args[0](late)
-    assert node.release.call_async.call_args.args[0].token == "old-session"
-    assert node.token == "new-session" and node.releasing is None

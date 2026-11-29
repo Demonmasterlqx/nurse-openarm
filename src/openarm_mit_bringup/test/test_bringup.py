@@ -123,11 +123,10 @@ def test_homing_trajectory_from_measured_pose(offset, seconds):
         )
 
 
-@pytest.mark.parametrize("cleanup_error", [TimeoutError, RuntimeError])
-def test_homing_failure_releases_bringup_lease(monkeypatch, cleanup_error):
+def test_homing_failure_cancels_submitted_goals(monkeypatch):
     import openarm_home
 
-    node, lease = Mock(), Mock()
+    node = Mock()
     required = [
         "joint_state_broadcaster",
         *(
@@ -140,11 +139,10 @@ def test_homing_failure_releases_bringup_lease(monkeypatch, cleanup_error):
             )
         ),
     ]
-    controllers = [SimpleNamespace(name=name, state="active") for name in required]
+    controllers = [SimpleNamespace(name=name, state="active", is_chained=True) for name in required]
     monkeypatch.setattr(
         openarm_home, "wait", lambda _: SimpleNamespace(controller=controllers)
     )
-    monkeypatch.setattr(openarm_home, "ControlLease", Mock(return_value=lease))
     monkeypatch.setattr(openarm_home, "ActionClients", Mock())
     monkeypatch.setattr(openarm_home.rclpy, "create_node", Mock())
     switch = Mock()
@@ -154,18 +152,11 @@ def test_homing_failure_releases_bringup_lease(monkeypatch, cleanup_error):
     controllers[-1].state = "inactive"
     with pytest.raises(RuntimeError, match="right_gripper_controller"):
         openarm_home.home(node, "gravity")
-    lease.acquire_after_parking.assert_not_called()
-    controllers[-1].state = "active"
-    lease.acquire_after_parking.return_value = SimpleNamespace(granted=False, current_owner="vr")
-    with pytest.raises(RuntimeError, match="held by vr"):
-        openarm_home.home(node, "gravity")
     move.assert_not_called()
-    lease.release.assert_not_called()
-    openarm_home.ActionClients.return_value.finish.side_effect = cleanup_error("no release reply")
-    lease.acquire_after_parking.return_value.granted = True
+    controllers[-1].state = "active"
     with pytest.raises(TimeoutError, match="Homing action result timed out"):
         openarm_home.home(node, "gravity")
-    openarm_home.ActionClients.return_value.finish.assert_called_once_with(lease)
+    openarm_home.ActionClients.return_value.finish.assert_called_once_with()
     switch.assert_not_called()
 
 
@@ -182,7 +173,7 @@ def test_home_requires_positions_for_both_arms(monkeypatch):
     monkeypatch.setattr(openarm_home, "wait_for_message", Mock(return_value=(True, sample)))
     monkeypatch.setattr(openarm_home, "switch_mode", Mock())
     with pytest.raises(ValueError, match="complete arm positions"):
-        openarm_home.move_home(node, actions, Mock())
+        openarm_home.move_home(node, actions)
     actions.send_arm_goals.assert_not_called()
 
 
@@ -194,7 +185,7 @@ def test_home_continues_after_arm_tolerance_abort_and_gripper_stall(monkeypatch)
     from openarm_mit_bringup.robot_model import JOINTS
     import openarm_home
 
-    node, actions, lease = Mock(), Mock(), Mock()
+    node, actions = Mock(), Mock()
     node.get_clock.return_value.now.return_value = Time(seconds=1)
     start = JointState(name=JOINTS, position=[0.0] * 14)
     start.header.stamp.sec = 1
@@ -223,7 +214,7 @@ def test_home_continues_after_arm_tolerance_abort_and_gripper_stall(monkeypatch)
         return right_gripper
 
     actions.finger.side_effect = finger
-    openarm_home.move_home(node, actions, lease)
+    openarm_home.move_home(node, actions)
     right = actions.send_arm_goals.call_args.args[0][1].trajectory
     assert right.points[0].positions[1] == -0.136
     left_arm.poll.assert_called_once_with()
@@ -231,18 +222,16 @@ def test_home_continues_after_arm_tolerance_abort_and_gripper_stall(monkeypatch)
     right_gripper.poll.assert_called_once_with()
 
 
-@pytest.mark.parametrize("owns_control, error", [(True, TimeoutError), (False, RuntimeError)])
-def test_homing_wait_stops_on_timeout_or_lease_loss(monkeypatch, owns_control, error):
+def test_homing_wait_stops_on_timeout(monkeypatch):
     import openarm_home
 
-    ticket, lease = Mock(), Mock()
+    ticket = Mock()
     ticket.poll.return_value = None
-    lease.owns_control.side_effect = [True, owns_control]
     clock = Mock()
     clock.monotonic.side_effect = [0.0, 0.0, 6.0]
     monkeypatch.setattr(openarm_home, "time", clock)
-    with pytest.raises(error):
-        openarm_home.await_goals([ticket], lease, 6.0)
+    with pytest.raises(TimeoutError):
+        openarm_home.await_goals([ticket], 6.0)
     ticket.poll.assert_called_once_with()
 
 
@@ -264,13 +253,13 @@ def test_launch_home_flag_orders_startup(monkeypatch):
     context = SimpleNamespace(is_shutdown=False)
     direct = common.control_nodes(1, robot_description("mock_components/GenericSystem"), "gravity", False, after_home=[follower])
     spawner, ready = direct[0]
-    assert spawner in direct and "hardware_components_initial_state.inactive" not in direct[3].parameters[-1]
+    assert spawner in direct and "hardware_components_initial_state.inactive" not in direct[2].parameters[-1]
     assert ready(SimpleNamespace(returncode=0), context) == [follower]
     assert follower not in direct
     with pytest.raises(RuntimeError, match="activation"):
         ready(SimpleNamespace(returncode=1), context)
     assert (
-        direct[3].parameters[-1]["left_mit_controller.node_options_args"][-1]
+        direct[2].parameters[-1]["left_mit_controller.node_options_args"][-1]
         == "initial_control_mode:=gravity"
     )
     staged = common.control_nodes(1, robot_description("mock_components/GenericSystem"), "gravity", True, after_home=[follower])
@@ -305,35 +294,8 @@ def test_move_group_shutdown_exception_is_narrow():
     smoke_common.check_exits(before + crash, len(before), 0)
     with pytest.raises(AssertionError, match='move_group'):
         smoke_common.check_exits(before + crash, len(before + crash), 0)
-    with pytest.raises(AssertionError, match='command_gateway'):
-        smoke_common.check_exits(before + crash + crash.replace('move_group', 'command_gateway'), len(before), 0)
-
-
-def test_mode_refuses_to_switch_when_vr_owns(monkeypatch):
-    node = Mock()
-    lease = Mock()
-    lease.acquire_after_parking.return_value = SimpleNamespace(granted=False, current_owner='vr')
-    monkeypatch.setattr(openarm_mode, 'ControlLease', Mock(return_value=lease))
-    monkeypatch.setattr(openarm_mode.rclpy, 'create_node', Mock())
-    monkeypatch.setattr(openarm_mode, 'SingleThreadedExecutor', Mock())
-    services = Mock()
-    monkeypatch.setattr(openarm_mode, 'service_caller', services)
-    with pytest.raises(RuntimeError, match='vr'):
-        openarm_mode.switch_mode(node, 'teleop')
-    services.assert_not_called()
-    lease.release.assert_not_called()
-
-
-def test_lost_acquire_reply_is_removed(monkeypatch):
-    from openarm_mit_bringup import motion_clients
-    node = Mock()
-    lease = motion_clients.ControlLease(node, 'bringup')
-    future = lease.acquire_client.call_async.return_value
-    monkeypatch.setattr(motion_clients, 'wait', Mock(side_effect=TimeoutError()))
-    with pytest.raises(TimeoutError):
-        lease.acquire()
-    lease.acquire_client.remove_pending_request.assert_called_once_with(future)
-    assert not lease.owns_control()
+    with pytest.raises(AssertionError, match='robot_state_publisher'):
+        smoke_common.check_exits(before + crash + crash.replace('move_group', 'robot_state_publisher'), len(before), 0)
 
 
 @pytest.mark.parametrize('home', ['true', 'false'])
@@ -414,52 +376,76 @@ def test_hardware_retries_only_inactive_side(monkeypatch, missing):
     assert attempts.count(components[0]) == 1
 
 
-def test_parking_refusal_waits_for_idle_and_retries_once():
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from openarm_control_msgs.msg import ControlOwner
-    from openarm_control_msgs.srv import AcquireControl
-    from openarm_mit_bringup.motion_clients import ControlLease
+@pytest.mark.parametrize('outcome', ['late terminal', 'unconfirmed acceptance', 'unconfirmed terminal'])
+def test_arm_admission_deadline_and_cleanup(monkeypatch, outcome):
+    from concurrent.futures import Future
+    from threading import Timer
+    from time import monotonic_ns
+    from rclpy.duration import Duration
+    from rclpy.time import Time
+    from openarm_mit_bringup import motion_clients
 
-    lease = ControlLease(Mock(), 'care_motion')
-    waiting = Event()
-    wait_for = lease.changed.wait_for
-    def observe_wait(predicate, timeout):
-        if not predicate():
-            waiting.set()
-        return wait_for(predicate, timeout)
-    lease.changed.wait_for = observe_wait
+    def completed(value):
+        f = Future()
+        f.set_result(value)
+        return f
 
-    def acquire():
-        if lease.observed is None:
-            lease.observe(ControlOwner(parking=True))
-            return AcquireControl.Response()
-        assert not lease.observed.parking
-        return AcquireControl.Response(granted=True, token='second')
-    lease.acquire = Mock(side_effect=acquire)
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        result = executor.submit(lease.acquire_after_parking)
-        assert waiting.wait(1.)
-        assert not result.done() and lease.acquire.call_count == 1
-        lease.observe(ControlOwner())
-        assert result.result(timeout=1.).granted and lease.acquire.call_count == 2
+    ctl = motion_clients.ActionClients.__new__(motion_clients.ActionClients)
+    ctl.goals = []
+    ctl.clock = Mock()
+    ctl.clock.now.side_effect = lambda: Time(nanoseconds=monotonic_ns())
+    canceled = SimpleNamespace(status=5)
+    late, terminal = Future(), Future()
+    left, right = Mock(accepted=True), Mock(accepted=True)
+    left.get_result_async.return_value = Future()
+    right.get_result_async.return_value = terminal
+    left.cancel_goal_async.side_effect = lambda: left.get_result_async.return_value.set_result(canceled)
+    ctl.arms = [Mock(), Mock()]
+    ctl.arm_cancels = [Mock(), Mock()]
+    ctl.arms[0].send_goal_async.return_value = completed(left)
+    ctl.arms[1].send_goal_async.return_value = late
+    with pytest.raises(TimeoutError):
+        ctl.send_arm_goals([Mock(), Mock()], ctl.clock.now() + Duration(seconds=.35))
+
+    def cancel_uuid(_):
+        if outcome != 'unconfirmed acceptance':
+            Timer(.02, lambda: late.set_result(right)).start()
+        return completed(None)
+
+    ctl.arm_cancels[1].call_async.side_effect = cancel_uuid
+    if outcome == 'late terminal':
+        right.cancel_goal_async.side_effect = lambda: Timer(.03, lambda: terminal.set_result(canceled)).start()
+    wait = motion_clients.wait
+    monkeypatch.setattr(motion_clients, 'wait', lambda f, timeout: wait(f, min(timeout, .18)))
+    if outcome == 'late terminal':
+        ctl.finish()
+        assert terminal.done()
+    else:
+        with pytest.raises(TimeoutError):
+            ctl.finish()
+    left.cancel_goal_async.assert_called_once()
+    goal_id = ctl.arm_cancels[1].call_async.call_args.args[0].goal_info.goal_id
+    assert goal_id == ctl.arms[1].send_goal_async.call_args.kwargs['goal_uuid']
+    if late.done():
+        right.cancel_goal_async.assert_called_once()
 
 
-@pytest.mark.parametrize('parking_ended', [False, True])
-def test_empty_denial_retries_only_after_observed_parking(parking_ended):
-    from openarm_control_msgs.msg import ControlOwner
-    from openarm_control_msgs.srv import AcquireControl
-    from openarm_mit_bringup.motion_clients import ControlLease
+def test_unanswered_fingers_do_not_block_four_way_cancel(monkeypatch):
+    from concurrent.futures import Future
+    from openarm_mit_bringup import motion_clients
 
-    lease = ControlLease(Mock(), 'care_motion')
-    replies = iter([False, True])
-    def acquire():
-        granted = next(replies)
-        if not granted:
-            if parking_ended:
-                lease.observe(ControlOwner(parking=True))
-            lease.observe(ControlOwner())
-        return AcquireControl.Response(granted=granted)
-    lease.acquire = Mock(side_effect=acquire)
-    assert lease.acquire_after_parking().granted == parking_ended
-    assert lease.acquire.call_count == (2 if parking_ended else 1)
+    ctl = motion_clients.ActionClients.__new__(motion_clients.ActionClients)
+    ctl.goals = []
+    destinations = [Mock() for _ in range(4)]
+    for cancel in destinations:
+        action = Mock()
+        action.send_goal_async.return_value = Future()
+        ctl.submit(action, cancel, Mock())
+
+    def timeout(_, seconds):
+        assert all(cancel.call_async.called for cancel in destinations)
+        raise TimeoutError('no acceptance')
+
+    monkeypatch.setattr(motion_clients, 'wait', timeout)
+    with pytest.raises(TimeoutError, match='no acceptance'):
+        ctl.finish()

@@ -19,6 +19,7 @@ install(FILES test/smoke_common.py scripts/friction_analysis.py scripts/motion_c
 install(PROGRAMS scripts/friction_calibration.py DESTINATION lib/${PROJECT_NAME} RENAME friction_calibration)
 install(PROGRAMS scripts/activate_hardware.py DESTINATION lib/${PROJECT_NAME} RENAME activate_hardware)
 install(PROGRAMS scripts/openarm_home.py DESTINATION lib/${PROJECT_NAME} RENAME openarm_home)
+install(PROGRAMS scripts/openarm_debug_route.py DESTINATION lib/${PROJECT_NAME} RENAME openarm_debug_route)
 install(PROGRAMS scripts/openarm_mode.py DESTINATION lib/${PROJECT_NAME} RENAME openarm_mode)
 install(DIRECTORY config launch test DESTINATION share/${PROJECT_NAME}
   PATTERN "*.pyc" EXCLUDE)

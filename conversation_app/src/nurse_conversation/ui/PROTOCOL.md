@@ -22,7 +22,7 @@
   "backend": {"name": "realtime", "connected": true, "detail": ""},
   "text_mode": false,
   "speech": {"user": false, "assistant": false},
-  "robot": {"state": "idle", "motion": "", "request_id": "", "control_owner": "", "progress": 0.0},
+  "robot": {"state": "idle", "motion": "", "request_id": "", "progress": 0.0},
   "tasks": [
     {"task_id": "…", "motion": "wave", "side": "", "status": "succeeded",
      "phase": "", "progress": 1.0, "reason": "", "message": "", "started_at": 1764260000.0, "finished_at": 1764260012.6}

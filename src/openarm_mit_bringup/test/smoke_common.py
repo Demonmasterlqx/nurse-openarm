@@ -9,9 +9,6 @@ import signal
 import subprocess
 import time
 
-from openarm_control_msgs.msg import ControlOwner
-from rclpy.time import Time
-from rclpy.qos import DurabilityPolicy, QoSProfile
 from controller_manager_msgs.srv import ListControllers, ListHardwareComponents
 import rclpy
 
@@ -30,18 +27,6 @@ def until(node, description, condition, timeout=10):
             return
         rclpy.spin_once(node, timeout_sec=0.05)
     raise AssertionError(description)
-
-
-def wait_for_idle(node):
-    after = node.get_clock().now()
-    owners = []
-    sub = node.create_subscription(ControlOwner, '/openarm/control/owner', owners.append,
-        QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    try:
-        until(node, 'mode switch release completed parking', lambda: owners and not owners[-1].owner
-              and not owners[-1].parking and Time.from_msg(owners[-1].header.stamp, after.clock_type) >= after)
-    finally:
-        node.destroy_subscription(sub)
 
 
 def service(node, service_type, name, timeout=30):
@@ -138,17 +123,13 @@ def run_smoke(launch_file, domain, description, check, control_mode="impedance",
                 env={**os.environ, 'RCUTILS_COLORIZED_OUTPUT': '0'})
             try:
                 if 'home:=false' not in launch_args:
-                    owners = []
-                    sub = node.create_subscription(ControlOwner, '/openarm/control/owner',
-                        owners.append, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
                     def homed():
                         if launch.poll() is not None:
                             raise RuntimeError(f'launch exited during startup: {launch.returncode}')
-                        return (any(m.owner == 'bringup' for m in owners) and not owners[-1].owner
-                                and not owners[-1].parking)
+                        size = os.fstat(output.fileno()).st_size
+                        return b'Startup homing complete' in os.pread(output.fileno(), size, 0)
 
-                    until(node, 'startup homing lease and completed parking', homed, timeout=150)
-                    node.destroy_subscription(sub)
+                    until(node, 'startup homing complete', homed, timeout=150)
                 check(node, args.arm_type)
             finally:
                 shutdown_offset = os.fstat(output.fileno()).st_size

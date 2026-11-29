@@ -118,10 +118,9 @@ class CareMotionExecutor:
         options: dict,
         on_progress: Callable[[Progress], None],
         is_canceled: Callable[[], bool],
-        owns_control: Callable[[], bool],
     ) -> tuple[int, str]:
         from openarm_control_msgs.action import ExecuteCareMotion
-        from openarm_mit_bringup.motion_clients import common_start, LeaseLost
+        from openarm_mit_bringup.motion_clients import common_start
         from openarm_mit_bringup.robot_model import FINGER_TOLERANCE, POSE_TOLERANCE
 
         codes = ExecuteCareMotion.Result
@@ -158,8 +157,6 @@ class CareMotionExecutor:
                     if abs(measured[finger] - first[finger]) > FINGER_TOLERANCE:
                         raise RuntimeError(f"{side} finger did not open at delivery pose")
                 self.controllers.require_impedance()
-                if not owns_control():
-                    return codes.NOT_OWNER, "control lease lost"
                 if is_canceled():
                     return codes.CANCELED, "canceled before segment start"
                 start = common_start(self.node.get_clock())
@@ -174,7 +171,6 @@ class CareMotionExecutor:
                     origin,
                     on_progress,
                     is_canceled,
-                    owns_control,
                     opening_finger=SIDES.index(side) if stage == "open" else None,
                 ):
                     return codes.CANCELED, "motion stopped"
@@ -183,23 +179,20 @@ class CareMotionExecutor:
             return codes.SAFETY_CHECK_FAILED, str(exc)
         except TimeoutError as exc:
             return codes.TIMEOUT, str(exc)
-        except LeaseLost as exc:
-            return codes.NOT_OWNER, str(exc)
         except RuntimeError as exc:
             return codes.CONTROLLER_FAILED, str(exc)
 
     def _play(
-        self, path, motion, stage, offset, start, origin, on_progress, is_canceled, owns_control,
+        self, path, motion, stage, offset, start, origin, on_progress, is_canceled,
         opening_finger=None
     ):
         from action_msgs.msg import GoalStatus
         from control_msgs.action import FollowJointTrajectory
-        from openarm_mit_bringup.motion_clients import LeaseLost
         from .motion_io import POSE_TOLERANCE, finger_events
 
         now = self.node.get_clock().now
         total = motion.path.times[-1]
-        arms = self.controllers.send_arms(path, start, owns_control)
+        arms = self.controllers.send_arms(path, start)
         events = iter(finger_events(path))
         if stage == "withdraw":
             next(events)  # Opening has already been measured at the barrier.
@@ -214,8 +207,6 @@ class CareMotionExecutor:
             clock = time.monotonic()
             if clock > deadline:
                 raise TimeoutError("motion completion timed out")
-            if not owns_control():
-                raise LeaseLost("control lease lost")
             self.controllers.require_impedance()
             stamp = now()
             elapsed = max(0.0, (stamp - start).nanoseconds * 1e-9)
@@ -230,7 +221,7 @@ class CareMotionExecutor:
                 stop = stop_segment(path, t, ACTION_PROFILES[motion.name])
                 for grip in grips.values():
                     grip.cancel()
-                arms = self.controllers.send_arms(stop, None, owns_control)
+                arms = self.controllers.send_arms(stop, None)
                 grips.clear()
                 deadline = clock + stop.times[-1] + 7.0
                 event = None
@@ -258,8 +249,7 @@ class CareMotionExecutor:
                     if stage == "open" and r.result.stalled and not r.result.reached_goal:
                         # A terminal stalled goal still drives its last target. Hold the
                         # measured opening before returning control to the manager.
-                        if owns_control():
-                            grips[i] = self.controllers.finger(i, r.result.position)
+                        grips[i] = self.controllers.finger(i, r.result.position)
                         raise RuntimeError(f"{SIDES[i]} finger stalled while opening")
                     if r.status != GoalStatus.STATUS_SUCCEEDED or not (
                         r.result.reached_goal or r.result.stalled
@@ -272,7 +262,7 @@ class CareMotionExecutor:
                     if max(abs(measured[:14] - path.spline(t)[:14])) > POSE_TOLERANCE:
                         raise RuntimeError("arms moved away from delivery pose")
                 for i, target in event[1]:
-                    if is_canceled() or not owns_control():
+                    if is_canceled():
                         break
                     grips[i] = self.controllers.finger(i, target)
                 else:

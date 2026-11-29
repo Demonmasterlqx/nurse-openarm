@@ -32,11 +32,11 @@ scripted_target ─────┘                                      ├→ J
 
 ## 接管、跟踪与退出
 
-bringup 在 `home:=true` 时预留 `bringup` 租约，回零成功后启动 IK。IK 默认暂停。接管需要两侧 JTC active、MIT active 且链式、控制律为 `impedance`、新鲜的关节测量和 JTC 参考、双手有效目标及 `vr` 租约。Jazzy 的锁存 `/controller_manager/activity` 通知生命周期变化，`/controller_manager/list_controllers` 每 0.5 s 核实链式状态，结果最多使用 1 s。
+`home:=true` 时，bringup 在回零流程完成后启动 IK。IK 默认暂停。接管需要两侧 JTC active、MIT active 且链式、控制律为 `impedance`、新鲜的关节测量和 JTC 参考、双手有效目标。Jazzy 的锁存 `/controller_manager/activity` 通知生命周期变化，`/controller_manager/list_controllers` 每 0.5 s 核实链式状态，结果最多使用 1 s。
 
 - `header.frame_id` 为 `vr_arm_origin`。IK 按 `header.stamp` 的采样年龄核验目标，拒绝零戳、未来戳、过期戳和无效位姿。WebXR 使用头显与控制主机共同的 Unix 时间基准，设备须校时。平滑重发沿用原戳。
 - 首次接管从实测同步求解器，从 JTC 当前参考限速输出。单手失联时保持最后发送的七轴参考和最近实测开度。该侧恢复时用实测重同步求解器，从保持参考限步衔接。
-- 主动暂停、控制链变化、双手失联、反馈或有效输出超时、SIGINT/SIGTERM 均在有效租期内先停两臂两爪，再 release。夹爪使用完整关节帧和夹爪控制器两者中更新的有效测量。到达本地期限、续租被拒或 token 改变后立即停止写入。网关在 release、到期和重启时停车，停车期间拒绝申请。`/vr/active=false` 只表示 IK 已退出跟踪。下一持有者须获自己的租约。
+- 主动暂停、控制链变化、双手失联、反馈或有效输出超时及正常退出时，正在跟踪的 IK 向两臂发最后参考，并用最近的有效测量保持两爪，随后发布 `/vr/active=false` 并停止输出。
 - VR 依赖硬件默认 `feedback_timeout_action=stop`。`warn` 下 `/joint_states` 的整帧时间戳可能掩盖某一轴的旧采样，IK 无法据此判定逐轴新鲜度。
 - 每侧首步采用 `1 / tick_hz`，后续位置步长受实际输出间隔、轨迹到达时间和 10 ms 上限约束。JTC 对只含位置的点在一个定时器周期内作线性插值，并在到达端点后保持零速度。
 - 夹爪从所选 MJCF 和实际 URDF 的主动指关节分别读取带符号全开端点，按开度比例互换。零表示闭合。v1 两侧全开均为 0.044 m，v2 左侧为 +π/4 rad、右侧为 −π/4 rad。

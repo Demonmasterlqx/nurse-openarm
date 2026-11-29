@@ -17,7 +17,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
 
 链式模式下，MoveIt 或其他客户端向 `/{left,right}_joint_trajectory_controller/follow_joint_trajectory` 发送七轴轨迹。标准 JTC 根据时间戳做样条插值，使用物理关节名读取反馈，并把插值结果写入同侧 MIT 控制器的 21 个 reference 接口。MIT 控制器据此写入 35 个硬件命令接口。可用 `ros2 control list_controllers --chained-interfaces` 检查连接。
 
-独立模式的输入话题是 `/{side}_mit_controller/reference`。双臂的链式切换由持有 `bringup` 租约的 `openarm_mode` 执行，直接参考发布者也须遵守本地租期。JTC 停用时网关停车所需的反馈条件见[双臂启动包说明](../openarm_mit_bringup/README.md)。
+仅在调试或标定时通过 `openarm_debug_route direct` 停用两侧 JTC，使用 `/{side}_mit_controller/reference`。完成后用 `openarm_debug_route chained` 恢复。[调试步骤](../openarm_mit_bringup/README.md#调试用-mit-直发)
 
 直接输入按 `joints` 顺序填写，`positions` 需要七个有限值，`velocities` 和 `accelerations` 各自可省略，省略的一组按零处理。每个点在控制拍读到时生效，`time_from_start` 不参与调度。最后一个直接参考超时后，锁存该拍实测位置并将两阶导数清零。MIT 控制器每次激活时从测量位置开始保持，速度、加速度参考清零。`~/reference` 订阅和输入缓冲在配置时创建，停用期间保留。每次激活时只采纳此后收到的新点。只有非链式模式会在更新时读取该缓冲。
 

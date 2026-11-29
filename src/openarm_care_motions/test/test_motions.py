@@ -232,7 +232,7 @@ def test_playback_preconditions(condition, expected, model, check):
     if condition == "moving_finger":
         msg.velocity[15] = 0.001
     if condition == "cancel":
-        cancel.set()  # cancellation during acquisition, before run() starts
+        cancel.set()  # cancellation before planning, before run() starts
     ctl.node = Mock()
 
     def receive(kind, topic, callback, qos):
@@ -243,7 +243,7 @@ def test_playback_preconditions(condition, expected, model, check):
 
     ctl.node.create_subscription.side_effect = receive
     code, message = motion.run(
-        "salute", "right", 1.0, {}, lambda _: None, cancel.is_set, lambda: True
+        "salute", "right", 1.0, {}, lambda _: None, cancel.is_set
     )
     assert code != ExecuteCareMotion.Result.SUCCESS and expected in message
     ctl.send_arms.assert_not_called()
@@ -278,7 +278,7 @@ def test_arm_admission_deadline_and_cleanup(model, monkeypatch, outcome):
     ctl.arms[1].send_goal_async.return_value = late
     start = ctl.clock.now() + Duration(seconds=0.35)
     with pytest.raises(TimeoutError):
-        ctl.send_arms(path, start, lambda: True)
+        ctl.send_arms(path, start)
     # First UUID cancel sees UNKNOWN. Deliver acceptance only after that service call.
     def cancel_uuid(_):
         if outcome != "unconfirmed acceptance":
@@ -289,11 +289,12 @@ def test_arm_admission_deadline_and_cleanup(model, monkeypatch, outcome):
         right.cancel_goal_async.side_effect = lambda: Timer(.03, lambda: terminal.set_result(canceled_result)).start()
     wait = motion_clients.wait
     monkeypatch.setattr(motion_clients, 'wait', lambda f, timeout: wait(f, min(timeout, .18)))
-    lease = Mock()
-    lease.release.side_effect = lambda: terminal.done()
-    assert ctl.finish(lease) == (outcome == 'late terminal')
-    assert lease.release.called == (outcome == 'late terminal')
-    assert lease.abandon.called == (outcome != 'late terminal')
+    if outcome == 'late terminal':
+        ctl.finish()
+        assert terminal.done()
+    else:
+        with pytest.raises(TimeoutError):
+            ctl.finish()
     left.cancel_goal_async.assert_called_once()
     canceled = ctl.arm_cancels[1].call_async.call_args.args[0].goal_info.goal_id
     assert canceled == ctl.arms[1].send_goal_async.call_args.kwargs['goal_uuid']
@@ -334,7 +335,7 @@ def test_handover_release_gates_withdrawal(fault, segments, model, check):
 
     motion.node.get_clock.return_value.now.side_effect = now
 
-    def send(path, start, owns_control):
+    def send(path, start):
         q[:] = path.spline(path.times[-1])
         if fault == "missed_offer":
             q[8] += 0.1
@@ -364,7 +365,7 @@ def test_handover_release_gates_withdrawal(fault, segments, model, check):
         )
 
     ctl.finger.side_effect = finger
-    code, _ = motion.run("handover", "right", 0.8, {}, lambda _: None, Event().is_set, lambda: True)
+    code, _ = motion.run("handover", "right", 0.8, {}, lambda _: None, Event().is_set)
     if fault == "object":
         assert len(opening) > 1 and min(opening) >= .018 and opening[-1] == OPEN
         assert np.all(np.diff(opening) >= 0) and code == ExecuteCareMotion.Result.SUCCESS
@@ -380,13 +381,12 @@ def test_handover_release_gates_withdrawal(fault, segments, model, check):
         assert not any(c.args[0] == 1 and c.args[1] > 0.003 for c in ctl.finger.call_args_list)
 
 
-def test_motion_terminal_result_survives_release_timeout(monkeypatch):
+def test_motion_reports_unconfirmed_controller_cleanup():
     from threading import RLock
     from unittest.mock import Mock
     from openarm_care_motions import action_server
     from openarm_control_msgs.action import ExecuteCareMotion
     from openarm_control_msgs.msg import MotionManagerState
-    from openarm_control_msgs.srv import AcquireControl
 
     server = action_server.MotionServer.__new__(action_server.MotionServer)
     server.active = None
@@ -395,32 +395,18 @@ def test_motion_terminal_result_survives_release_timeout(monkeypatch):
     states = []
     server.publish = lambda: states.append((server.state.state, server.active))
     server.get_parameters_by_prefix = Mock(return_value={})
-    from openarm_mit_bringup import motion_clients
-
     server.motion = Mock()
-    server.lease = motion_clients.ControlLease(Mock(), "care_motion")
-    server.lease.request = Mock(
-        return_value=completed(AcquireControl.Response(granted=True, token="lease"))
-    )
-    server.motion.controllers.finish.side_effect = lambda lease: lease.release()
+    server.motion.controllers.finish.side_effect = TimeoutError("missing terminal reply")
     server.motion.run.return_value = (ExecuteCareMotion.Result.SUCCESS, "")
     handle = Mock(
         is_cancel_requested=False,
         request=ExecuteCareMotion.Goal(motion_name="hug", speed_scale=1.0),
     )
 
-    def wait(f, _):
-        if f is server.lease.release_client.call_async.return_value:
-            assert states[-1] == ("executing", handle)
-            raise TimeoutError("no release reply")
-        return f.result()
-
-    monkeypatch.setattr(motion_clients, "wait", wait)
     outcome = server.execute(handle)
-    assert outcome.success and outcome.error_code == 0
+    assert outcome.error_code == ExecuteCareMotion.Result.TIMEOUT
     assert states[-1] == ("idle", None)
-    assert server.lease.release_client.call_async.call_args.args[0].token == "lease"
-    handle.succeed.assert_called_once()
+    handle.abort.assert_called_once()
 
 
 def test_cancel_with_active_finger(model):
@@ -466,7 +452,6 @@ def test_cancel_with_active_finger(model):
         Time(),
         lambda _: None,
         cancel.is_set,
-        lambda: True,
     )
     assert handles and all(h.cancel.called for h in handles)
 
@@ -483,10 +468,10 @@ def test_player_reports_manager_refusal(monkeypatch):
     monkeypatch.setattr(player.rclpy, "spin_until_future_complete", Mock())
     action.send_goal_async.return_value = completed(handle)
     reply = ExecuteCareMotion.Result(
-        success=False, error_code=ExecuteCareMotion.Result.NOT_OWNER, message="held by vr"
+        success=False, error_code=ExecuteCareMotion.Result.BUSY, message="another motion is executing"
     )
     handle.get_result_async.return_value = completed(SimpleNamespace(result=reply))
-    with pytest.raises(RuntimeError, match="held by vr"):
+    with pytest.raises(RuntimeError, match="another motion"):
         player.play(node, "salute", 0.5, "left")
     client.assert_called_once_with(node, ExecuteCareMotion, "/openarm/execute_care_motion")
     (goal,) = action.send_goal_async.call_args.args
@@ -584,21 +569,5 @@ def test_unanswered_fingers_do_not_block_four_way_cancel(monkeypatch):
         assert all(cancel.call_async.called for cancel in destinations)
         raise TimeoutError('no acceptance')
     monkeypatch.setattr(motion_clients, 'wait', timeout)
-    lease = Mock()
-    assert not ctl.finish(lease)
-    lease.abandon.assert_called_once()
-    lease.release.assert_not_called()
-
-
-@pytest.mark.parametrize('owner, expected', [('vr', 'NOT_OWNER'), ('', 'BUSY')])
-def test_lease_refusal_distinguishes_owner_and_reservation(owner, expected):
-    from types import SimpleNamespace
-    from unittest.mock import Mock
-    from openarm_care_motions.action_server import MotionServer, Result
-
-    server = Mock()
-    server.lease.acquire_after_parking.return_value = SimpleNamespace(granted=False, current_owner=owner)
-    request = SimpleNamespace(motion_name='salute', side='right', speed_scale=1.)
-    code, _ = MotionServer.run(server, SimpleNamespace(request=request))
-    assert code == getattr(Result, expected)
-    server.motion.run.assert_not_called()
+    with pytest.raises(TimeoutError, match='no acceptance'):
+        ctl.finish()

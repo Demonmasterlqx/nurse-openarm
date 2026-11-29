@@ -1,8 +1,8 @@
 # OpenArm Bringup
 
-This package provides launch files to bring up the OpenArm robot system.
+This workspace keeps the upstream controllers in this package for hardware diagnostics. Production launches use `openarm_mit_bringup`, where each arm’s Joint Trajectory Controller feeds the chained MIT controller and each gripper has a dedicated controller. [Production bringup](../../openarm_mit_bringup/README.md)
 
-## Quick Start
+## Diagnostic bringup
 
 Launch the OpenArm with v1.0 configuration and fake hardware:
 

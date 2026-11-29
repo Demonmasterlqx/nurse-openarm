@@ -12,7 +12,7 @@
 - [模块](#模块)
 - [运行时模型](#运行时模型)
 - [Tool 调用与动作闭环](#tool-调用与动作闭环)
-- [Motion Manager 与控制权](#motion-manager-与控制权)
+- [Motion Manager 与执行接口](#motion-manager-与执行接口)
 - [Profile](#profile)
 - [Web UI](#web-ui)
 - [安全边界](#安全边界)
@@ -31,8 +31,7 @@
 | LLM Function Calling | ✓ | Tool Registry 生成 schema，参数按 schema 校验 |
 | 预置护理动作 | ✓ | `wave` / `salute`；`hug` / `handover` 仅 `demo` Profile |
 | 动作查询与取消 | ✓ | 对话与动作并行，动作期间可继续说话 |
-| 控制权仲裁 | ✓ | 护理动作、MoveIt 技能、VR 遥操作、启动回零互斥；RViz 中直接执行的 MoveIt 规划不经过租约 |
-| MoveIt 技能 | ✓ | `move_arm` / `gripper` 经 `/openarm/execute_skill`，持 `moveit` 租约执行 |
+| MoveIt 技能 | ✓ | `move_arm` / `gripper` 经 `/openarm/execute_skill`，通过 MoveIt 执行 |
 | Web UI | ✓ | 对话记录、动作进度、取消、事件流、文本输入 |
 | 无模型仿真 | ✓ | `scripted` 后端 + 假硬件 |
 | 纯文本对接普通 LLM | ✓ | `chat` 后端，任意 OpenAI 兼容 chat completions |
@@ -44,7 +43,23 @@
 
 ## 架构
 
-![架构](docs/architecture.png)
+```mermaid
+flowchart TD
+    Human[操作者] <--> IO[麦克风 / 扬声器 / 相机 / Web UI]
+    IO <--> App[对话应用 · Profile / 工具 / 任务管理]
+    App <--> AI[语音与模型后端]
+    App --> Care[护理动作服务]
+    App --> Skill[技能服务]
+    Skill --> MoveIt[MoveIt]
+    Care --> JTC[各侧 JTC]
+    MoveIt --> JTC
+    VR[VR IK] --> JTC
+    JTC --> MIT[各侧 MIT 控制器] --> HW[OpenArmHW]
+    Care --> Gripper[各侧夹爪控制器]
+    MoveIt --> Gripper
+    VR --> Gripper
+    Gripper --> HW
+```
 
 系统分为四个相互独立的子系统：
 
@@ -52,7 +67,7 @@
 |---|---|---|---|
 | Conversation App | 人机交互、会话、工具调用 | Python + asyncio | 本目录 |
 | Realtime AI Backend | ASR、LLM、TTS | 本地模型或远程 API | 外部服务 |
-| Motion Manager | 动作执行、调度、控制权、安全检查 | ROS 2 Action Server | `src/openarm_care_motions`、`src/openarm_command_gateway` |
+| Motion Manager | 动作执行、调度、安全检查 | ROS 2 Action Server | `src/openarm_care_motions` |
 | OpenArm Control System | 实时轨迹跟踪、电机控制 | 现有 C++ 控制链 | `src/openarm_mit_*` 等 |
 
 子系统之间只有三条接口：
@@ -61,7 +76,7 @@
 |---|---|---|
 | 语音会话 | Conversation App ↔ AI Backend | `ConversationBackend`（WebSocket / HTTP） |
 | 动作请求 | Conversation App ↔ Motion Manager | ROS 2 Action `/openarm/execute_care_motion` + 状态话题 |
-| 机器人命令 | Motion Manager / VR → 控制链 | 先向 `/openarm/control/acquire` 取得控制权，再发 JTC 与夹爪 action |
+| 机器人命令 | Motion Manager / VR → 控制链 | 手臂轨迹发给 JTC，夹爪开度发给夹爪控制器 |
 
 ## 耦合边界
 
@@ -111,7 +126,7 @@ flowchart LR
 | 装配 | `main.py` | 全部 | — |
 | 前端 | `ui/static/*` | 仅 [`ui/PROTOCOL.md`](src/nurse_conversation/ui/PROTOCOL.md) | 浏览器 |
 | 机器人侧 | `openarm_care_motions.executor` 的 `plan()` / `stop_segment()` | numpy、FCL | ✓ |
-| | `CareMotionExecutor` `action_server` `gateway` | rclpy、JTC、夹爪 | 需假硬件 bringup |
+| | `CareMotionExecutor` `action_server` | rclpy、JTC、夹爪 | 需假硬件 bringup |
 
 规则：
 
@@ -186,7 +201,7 @@ flowchart LR
 
 远端为 Ubuntu 24.04 + ROS 2 Jazzy，系统 Python 3.12 与 `rclpy` ABI 一致，因此用 `--system-site-packages` 的 uv 虚拟环境直接导入 ROS 包，不需要单独的 ROS Bridge 进程。
 
-1 kHz 控制链运行在 PREEMPT_RT 下的独立进程中。Conversation App、Motion Manager、Gateway 都是普通优先级进程，不设置实时调度。
+1 kHz 控制链运行在 PREEMPT_RT 下的独立进程中。Conversation App、Motion Manager 都是普通优先级进程，不设置实时调度。
 
 ### 事件
 
@@ -203,7 +218,7 @@ flowchart LR
 | `MotionProgress` | Task Manager | Motion feedback，10 Hz |
 | `MotionCompleted` / `MotionFailed` / `MotionCanceled` | Task Manager | 动作结果 |
 | `SafetyTriggered` | Task Manager | 安全层介入 |
-| `RobotStateChanged` | StateClient | Motion Manager 状态或控制权变化 |
+| `RobotStateChanged` | StateClient | Motion Manager 执行状态变化 |
 
 ### 打断
 
@@ -249,7 +264,7 @@ sequenceDiagram
 | `salute` | 敬礼，参数 `side` | ✓ | ✓ | ✓ |
 | `hug` | 预置环抱动作，仅无人接触演示 | | ✓ | |
 | `handover` | 提示定时松爪，用户按提示确认左／右手后提交 | | ✓ | |
-| `get_robot_state` | 空闲/执行、当前动作、控制权 | ✓ | ✓ | ✓ |
+| `get_robot_state` | 空闲/执行、当前动作、进度 | ✓ | ✓ | ✓ |
 | `get_task_status` | 动作任务的阶段和进度 | ✓ | ✓ | ✓ |
 | `cancel_motion` | 取消本会话的待决动作，报告终态或未确认 | ✓ | ✓ | ✓ |
 | `camera` | 头部相机拍一帧，连同用户的问题交给模型 | ✓ | | |
@@ -290,7 +305,7 @@ sequenceDiagram
 | 情况 | 返回 |
 |---|---|
 | 动作开始 | `{"status": "accepted", "task_id": "..."}` |
-| 动作被拒绝 | `{"status": "rejected", "reason": "busy" \| "not_owner" \| "invalid_goal" \| "safety_check_failed" \| ..., "message": "..."}` |
+| 动作被拒绝 | `{"status": "rejected", "reason": "busy" \| "invalid_goal" \| "safety_check_failed" \| ..., "message": "..."}` |
 | 取消 | 本会话无目标时返回 `idle`。有目标时返回实际终态、`cancel_rejected` 或 `unconfirmed`。同时有多个待决目标时按 `results` 逐个报告 |
 | 查询 | 数据本身 |
 
@@ -309,13 +324,13 @@ sequenceDiagram
 
 | 类别 | 示例 | 调度 |
 |---|---|---|
-| Functional | 递物、抓取 | 独占双臂，需要控制权 |
+| Functional | 递物、抓取 | 需要协调双臂与夹爪 |
 | Expressive | 挥手、敬礼 | 仅在空闲时执行 |
 | Idle | 说话时的小幅姿态调整 | V1 不实现 |
 
 Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：叠加会破坏预置轨迹已通过的碰撞与限速检查。
 
-## Motion Manager 与控制权
+## Motion Manager 与执行接口
 
 ### ExecuteCareMotion
 
@@ -325,9 +340,8 @@ Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：�
 |---|---|---|
 | 1 | 已有动作在执行 | `BUSY` |
 | 2 | 动作名、侧别、`speed_scale ∈ (0, 1]` | `INVALID_GOAL` |
-| 3 | 申请控制权 `care_motion` | `NOT_OWNER` |
-| 4 | 规划与安全检查 | `SAFETY_CHECK_FAILED` |
-| 5 | 两侧 JTC 与夹爪执行 | `CONTROLLER_FAILED` / `TIMEOUT` |
+| 3 | 规划与安全检查 | `SAFETY_CHECK_FAILED` |
+| 4 | 两侧 JTC 与夹爪执行 | `CONTROLLER_FAILED` / `TIMEOUT` |
 
 启动和取消请求应答限时 5 秒。取得目标句柄前的停止请求会锁存。执行期间监测动作服务及反馈，失联、查无目标或 5 秒无反馈时报告 `unconfirmed`。取消获应答后最多等 5 秒确认停稳，之后仍跟踪到达的结果。应用不会自动重发运动目标。状态以 5 Hz 发布在 `/openarm/motion_manager/state`。
 
@@ -346,32 +360,15 @@ Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：�
 
 ### ExecuteSkill（MoveIt 技能）
 
-[`ExecuteSkill.action`](../src/openarm_control_msgs/action/ExecuteSkill.action) 由 [`openarm_skills`](../src/openarm_skills/README.md) 的 `skill_server` 提供，契约与 `ExecuteCareMotion` 相同，第 4 位错误码为 `PLANNING_FAILED`，反馈阶段为 `planning` / `executing` / `stopping`。服务持 `moveit` 租约，通过 `move_group` 的 `/move_action` 规划并执行到 SRDF 姿态；`side=both` 时两侧在同一租约内依次执行。它需要 `openarm_mit_moveit.launch.py` 提供的 `move_group`。
+[`ExecuteSkill.action`](../src/openarm_control_msgs/action/ExecuteSkill.action) 由 [`openarm_skills`](../src/openarm_skills/README.md) 的 `skill_server` 提供，契约与 `ExecuteCareMotion` 相同，第 4 位错误码为 `PLANNING_FAILED`，反馈阶段为 `planning` / `executing` / `stopping`。服务通过 `move_group` 的 `/move_action` 规划并执行到 SRDF 姿态；`side=both` 时两侧依次执行。它需要 `openarm_mit_moveit.launch.py` 提供的 `move_group`。
 
 App 侧 Task Manager 按目标名路由：`ports.CARE_MOTIONS` 发往护理动作服务，`ports.SKILLS` 发往技能服务。两者共享 `MotionPort` 契约，取消、未确认和结果回报规则完全一致。机器人状态合并两个服务的状态话题。
 
-OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能名）接入，App 与租约规则不变。
+OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能名）接入。
 
-### 控制权
+### 命令来源
 
-`openarm_command_gateway` 按租约管理双臂控制权，交接规则见 `processing/fix_r2/CONTRACT.md`（控制权交接契约 v2）：
-
-| 接口 | 类型 |
-|---|---|
-| `/openarm/control/acquire` | `AcquireControl.srv`：空 token 只在空闲时授予新租约；非空 token 只能续同一有效租约 |
-| `/openarm/control/release` | `ReleaseControl.srv`：owner 与 token 匹配时释放并进入停车 |
-| `/openarm/control/owner` | `ControlOwner.msg`，transient local，含 `parking` |
-
-| 参与方 | 行为 |
-|---|---|
-| `bringup` | 启动回零持租；回零完成前只授予 `bringup` |
-| `care_motion` | 每次动作前申请，执行中每 0.3 s 续约 1 s 租约，结束释放 |
-| `moveit` | 技能服务每个技能前申请，执行中续约，结束释放 |
-| `vr` | `openarm_vr_ik` 接管双手前申请，被拒绝时保持空闲；活动中续约；进入空闲时释放 |
-
-租约过期、显式释放或 Gateway 重启时，Gateway 进入停车：以实测位置保持两侧 JTC 与夹爪并取消所有 JTC 目标，停车期间拒绝任何申请（释放或过期后约 0.3 s，重启后 5 s）。护理动作与技能服务在申请被拒且 Gateway 正在停车、无持有者时，等待停车结束后再申请一次，因此连续的两个动作不会因交接间隙被拒。
-
-仲裁是协作式的：Gateway 不拦截命令，依赖各命令方遵守；RViz 中直接执行的 MoveIt 规划不经过租约。
+护理动作、MoveIt 技能、RViz 和 VR 可独立发起命令。双臂轨迹交给各侧 JTC，经链式接口驱动 MIT。夹爪命令交给专用控制器。切换来源时，由操作者决定何时暂停 VR 或结束当前动作。状态面板显示护理和技能服务的执行情况。
 
 ## Profile
 
@@ -394,7 +391,7 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 浏览器打开 `http://<机器人 IP>:7860/`。
 
 - 对话记录：用户、机器人、Tool 调用与结果。
-- 机器人状态、控制权持有者。
+- 动作名称和执行状态。
 - 本会话的启动中、运行中任务可按 ID 取消。页面保留活动任务与最近 50 条终态记录。
 - Profile、可用工具、后端连接状态。
 - 护理人员呼叫：页面顶部醒目横幅（紧急呼叫闪烁），未送达时提示现场人员，点“已响应”确认。
@@ -414,7 +411,6 @@ Conversation App 只能提出动作请求，不能绕过机器人侧检查。
 | Profile | 决定模型能看到哪些动作 |
 | Tool Registry | 按 schema 校验模型参数 |
 | Motion Manager | 动作白名单、自碰撞与限速检查、单动作占用、受控停止 |
-| Command Gateway | 护理动作与 VR 互斥 |
 | 控制链与硬件 | 关节限位、力矩限制、硬件急停 |
 
 已知限制：
@@ -422,7 +418,6 @@ Conversation App 只能提出动作请求，不能绕过机器人侧检查。
 - FCL 检查只覆盖机器人自身几何，不代表可以在患者附近运行。
 - `hug` 只允许无人接触的演示。
 - `handover` 按固定时间松爪，接取检测实现前只在 `demo` Profile 开放。
-- 经技能服务的 MoveIt 执行持 `moveit` 租约；在 RViz 中直接点击执行的规划不经过租约，演示时不要同时使用。
 - AI 后端断线时，正在执行的动作照常完成，不依赖 App 在线。
 
 ## 部署
@@ -430,7 +425,7 @@ Conversation App 只能提出动作请求，不能绕过机器人侧检查。
 ```
 ┌──────────── Intel N250 · 机器人控制主机 ────────────┐      ┌──── AI 推理服务器 ────┐
 │ Conversation App + Web UI  (普通优先级)             │      │ ASR / LLM / TTS       │
-│ Motion Manager + Gateway   (普通优先级)             │◄────►│ 本地 GPU 或远程 API    │
+│ Motion Manager             (普通优先级)             │◄────►│ 本地 GPU 或远程 API    │
 │ 1 kHz ros2_control         (PREEMPT_RT)             │ WS   └───────────────────────┘
 └──────────────────────────────────────────────────────┘
 ```
@@ -492,7 +487,7 @@ N250 上的实测（假硬件，DeepSeek）：说完 → 识别终稿 0.1–0.8 
 三个终端都先 `source setup.bash`：
 
 ```bash
-# 1. 假硬件控制链（含 VR IK 与 Command Gateway）
+# 1. 假硬件控制链（含 VR IK）
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 # 2. Motion Manager
 ros2 launch openarm_care_motions care_motion_server.launch.py
@@ -505,7 +500,7 @@ cd conversation_app && uv run nurse-conversation --profile basic --backend scrip
 - 动作开始后立即返回 `accepted`，进度事件持续到 `MotionCompleted`。
 - 执行中再发 `/wave` 得到 `rejected: busy`。
 - 执行中 `/cancel_motion` 在停稳后返回 `canceled`，关节速度归零且无跳变。
-- 发布 VR 目标使 `openarm_vr_ik` 接管时，护理动作得到 `rejected: not_owner`；反之亦然。
+- 暂停 VR 后发 `/wave`，验证护理服务返回结果。
 
 真机上的逐项检查见 [真机验证清单](docs/REAL_ROBOT_CHECKLIST.md)。
 
@@ -516,7 +511,6 @@ conversation_app/
 ├── Readme.md
 ├── pyproject.toml
 ├── .env.example
-├── docs/architecture.png
 ├── profiles/{nurse,demo,basic}/profile.md
 ├── src/nurse_conversation/
 │   ├── main.py                  # 装配：唯一同时导入核心与适配器
@@ -548,16 +542,14 @@ conversation_app/
 ```
 src/openarm_control_msgs/
     action/ExecuteCareMotion.action
-    msg/MotionManagerState.msg  msg/ControlOwner.msg
-    srv/AcquireControl.srv      srv/ReleaseControl.srv
+    msg/MotionManagerState.msg
 src/openarm_care_motions/openarm_care_motions/
     executor.py        # plan / stop_segment / CareMotionExecutor
     action_server.py   # care_motion_server
     player.py          # 改为 executor 的 CLI 前端
-src/openarm_command_gateway/   # 控制权仲裁
 src/openarm_skills/            # MoveIt 技能服务 /openarm/execute_skill
 src/openarm_control_msgs/action/ExecuteSkill.action
-src/openarm_vr_ik/             # 接入控制权申请
+src/openarm_vr_ik/             # 向双臂 JTC 发布轨迹
 ```
 
 ## 添加 Tool
@@ -574,11 +566,11 @@ src/openarm_vr_ik/             # 接入控制权申请
 
 | 阶段 | 内容 | 完成标准 |
 |---|---|---|
-| 1. Motion Server | Action Server、执行器、Gateway、VR 接入控制权 | 假硬件上执行、取消、忙碌拒绝、控制权互斥通过 |
+| 1. Motion Server | 护理动作 Action Server 与执行器 | 假硬件上验证执行、取消与服务内忙碌拒绝 |
 | 2. Text Agent | 核心、`scripted` / `realtime` 后端、Web UI 后端 | `--text` 与 Web UI 下动作请求、查询、取消闭环 |
 | 3. Voice Agent | 声卡、VAD、打断；`chat` 与 `pipeline` 后端 | 实时语音、打断、动作期间持续对话；普通 LLM 文本对话与本地语音链路 |
 | 4. Multimodal Agent | 相机、记忆、人工协助 | `camera`、`call_caregiver`、长期记忆 |
-| 5. Manipulation Agent | MoveIt 技能服务、`move_arm` / `gripper` 工具 | 技能持 `moveit` 租约执行，取消与互斥在假硬件上通过；OpenPI 等学习策略可实现同一 `ExecuteSkill` 契约后接入 |
+| 5. Manipulation Agent | MoveIt 技能服务、`move_arm` / `gripper` 工具 | 通过 MoveIt 执行命名姿态和夹爪动作 |
 
 ## 参考
 

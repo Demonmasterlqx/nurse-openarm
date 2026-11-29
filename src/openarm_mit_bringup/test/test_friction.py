@@ -146,33 +146,30 @@ def test_lost_restore_reply_requires_readback(matches):
     node.arm_params.get_parameters.assert_called_once_with(['friction_scale', 'friction_static_scale'])
 
 
-def test_calibration_distinguishes_standby_and_parking_gateway():
+def test_calibration_requires_sole_reference_publisher():
     from types import SimpleNamespace
     from unittest.mock import Mock
     node = Mock()
     node.get_name.return_value = 'friction_calibration'
     node.get_namespace.return_value = '/'
     node.topic = '/left_gripper_controller/reference'
-    node.gateway = SimpleNamespace(parking=False, owner='')
-    node.get_publishers_info_by_topic.return_value = [SimpleNamespace(node_namespace='/', node_name=n)
-        for n in ('friction_calibration', 'command_gateway')]
+    peers = [SimpleNamespace(node_namespace='/', node_name='friction_calibration')]
+    node.get_publishers_info_by_topic.return_value = peers
     Calibration.check_publishers(node, node.topic)
-    node.gateway.parking = True
-    with pytest.raises(RuntimeError, match='parking'):
+    peers.append(SimpleNamespace(node_namespace='/', node_name='other'))
+    with pytest.raises(RuntimeError, match='publisher conflict'):
         Calibration.check_publishers(node, node.topic)
 
 
-def test_calibration_waits_for_gateway_endpoint_identity_only_before_motion(monkeypatch):
+def test_calibration_waits_for_endpoint_discovery_only_before_motion(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
     import friction_calibration as calibration
     node = Mock()
-    node.gateway = SimpleNamespace(parking=False, owner='')
     node.topic = '/right_gripper_controller/reference'
     topic = '/left_mit_controller/reference'
     unknown = [SimpleNamespace(node_name='unknown', node_namespace='unknown')]
-    gateway = [SimpleNamespace(node_name='command_gateway', node_namespace='/')]
-    node.get_publishers_info_by_topic.side_effect = [unknown, gateway, unknown]
+    node.get_publishers_info_by_topic.side_effect = [unknown, [], unknown]
     spin = Mock()
     monkeypatch.setattr(calibration.rclpy, 'spin_once', spin)
     Calibration.check_publishers(node, topic, wait_until=calibration.time.monotonic() + 1.)

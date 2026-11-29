@@ -11,8 +11,7 @@ from scipy.spatial.transform import Rotation
 from std_msgs.msg import String
 from _openarm_collision import CollisionMeshes
 
-from openarm_command_gateway.gateway import fresh
-from .motion_clients import SIDES
+from .motion_clients import SIDES, fresh
 
 JOINTS = [f"openarm_{s}_joint{i}" for s in SIDES for i in range(1, 8)]
 FINGERS = [f"openarm_{s}_finger_joint1" for s in SIDES]

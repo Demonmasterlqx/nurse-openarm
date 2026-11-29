@@ -13,19 +13,22 @@ flowchart LR
     camera[头部相机] -->|H264| webxr[WebXR]
     quest[Quest] <--> webxr
     webxr --> pub[vr-ros2-pub]
-    pub -->|"/vr/{side}/target"| ik[openarm_vr_ik]
+    pub -->|"/vr/webxr/{side}/target"| ik[openarm_vr_ik]
     states["/joint_states"] --> ik
     subgraph bringup [MIT bringup 默认启动]
         ik -->|关节轨迹| jtc[JTC]
         jtc --> mit[MIT]
         ik -->|开度| gripper[夹爪控制器]
     end
+    home[启动回零] -->|FollowJointTrajectory| jtc
+    care[护理动作] -->|FollowJointTrajectory| jtc
+    skills[技能服务] --> moveit
     moveit[MoveIt] -->|FollowJointTrajectory| jtc
     mit --> hw[OpenArmHW]
     gripper --> hw
 ```
 
-双臂的 VR 目标由 ROS 2 包 `openarm_vr_ik` 求解，结果通过轨迹话题发送给 JTC，夹爪开度直接发给夹爪控制器。直接 MoveIt 执行经 action 驱动同一对 JTC，会绕过运动租约。两种输入都使用 1 kHz 的 JTC → MIT 控制链。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
+每侧七轴的上线入口是 JTC。VR IK 直接发布 `JointTrajectory`，回零、护理和 MoveIt 使用 `FollowJointTrajectory`。JTC 在 1 kHz 控制循环中向同侧 MIT 写入位置、速度和加速度参考。夹爪使用独立控制器。各来源可同时向控制器提交命令，操作者负责协调。发起进程异常退出后，已提交的长轨迹可能继续执行。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
 
 ## 文档
 
@@ -46,7 +49,7 @@ flowchart LR
 ```bash
 # 终端 1 启动控制链和常驻 IK
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true input_source:=scripted
 ```
 
 ```bash
@@ -70,14 +73,14 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    openarm-can-health can0 3 8
    ```
 
-2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认持启动预留租约向双臂和夹爪发送归零目标。回零程序等待各 action 返回，不判定实际到位，也不检查路径碰撞，先清空双臂运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
+2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认向双臂和夹爪发送归零目标。回零程序等待各 action 返回，不判定实际到位，也不检查路径碰撞，先清空双臂运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
 
    ```bash
    source setup.bash
    ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
    ```
 
-3. 等 `openarm_home` 输出 `Startup homing complete`，在终端 2 确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，保持默认的 trajectory 模式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
+3. 等 `openarm_home` 输出 `Startup homing complete`，在终端 2 确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，确认两侧 MIT 均为链式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
 
    ```bash
    source setup.bash
@@ -104,24 +107,21 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 
 | 模式 | 双臂 | 双夹爪 |
 | --- | --- | --- |
-| `trajectory`（默认） | MoveIt 和 VR 共用 JTC，经链式接口驱动 MIT | 常驻控制器接收 `~/gripper_cmd` 与 `~/reference` |
-| `teleop` | MIT 直接订阅 `/{side}_mit_controller/reference` | 同一个控制器接收 `~/reference` |
 | `impedance`（默认控制律） | 跟踪当前参考，开启阻抗和各项前馈 | 不变 |
 | `gravity`（拖动示教） | kp=0，小阻尼，只保留重力和速度摩擦前馈 | 不变 |
 
-`trajectory` 和 `teleop` 之间以 `bringup` 持租，用一次 STRICT 请求切换两侧 JTC。`gravity` 和 `impedance` 分别向两侧 MIT 发服务请求。从 gravity 切回 impedance 前，链式 JTC 由 CLI 对齐，独立 MIT 在控制器内对齐实测姿态，并分别报告两侧实际控制律。遥操作期间先暂停参考发布。[切换步骤](src/openarm_mit_bringup/README.md#拖动示教与恢复阻抗)
+从 gravity 切回 impedance 时，CLI 将链式 JTC 对齐到实测姿态。直发 MIT 只供调试和标定使用。[调试入口与示教](src/openarm_mit_bringup/README.md#调试用-mit-直发)
 
 ## 目录
 
 | 路径 | 内容 |
 | --- | --- |
 | `src/openarm_mit_controller/` | 可链式的 MIT 前馈控制器插件 |
-| `src/openarm_control_msgs/` | `ExecuteCareMotion` action、控制权申请与释放、模式切换服务、运动状态与 VR 目标消息 |
+| `src/openarm_control_msgs/` | `ExecuteCareMotion` action、模式切换服务、运动状态与 VR 目标消息 |
 | [`src/openarm_vr_ik/`](src/openarm_vr_ik/README.md) | 随 bringup 启动的双臂 IK、模型参数与可单独启动的脚本目标节点 |
 | `src/openarm_gripper_controller/` | 单关节夹爪：action、流式参考、限速、力限钳位 |
 | `src/openarm_mit_bringup/` | 控制器配置、控制链与 IK 的两个 launch 入口（可加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
 | `src/openarm_care_motions/` | 护理动作服务、播放器与离线预览 |
-| `src/openarm_command_gateway/` | VR 与护理动作共享的双臂租约 |
 | `src/openarm_ros2/` | 上游代码：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
 | `src/openarm_description/` | 上游代码：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
 | `src/openarm_mit_controller/third_party/openarm_teleop/` | 上游代码：只用其中的 `Dynamics` 类，补丁改为预分配缓冲区 |

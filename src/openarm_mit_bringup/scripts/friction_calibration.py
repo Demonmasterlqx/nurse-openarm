@@ -18,7 +18,6 @@ from xml.etree import ElementTree as ET
 from control_msgs.msg import DynamicJointState
 from controller_manager.controller_manager_services import service_caller
 from controller_manager_msgs.srv import ListControllers, ListHardwareComponents
-from openarm_control_msgs.msg import ControlOwner
 from openarm_mit_bringup.friction_analysis import fit_velocity, plot_results, summarize_static
 import rclpy
 from rclpy.node import Node
@@ -70,11 +69,8 @@ class Calibration(Node):
         self.js = self.mit = self.model = None
         self.last_stamp = 0.
         self.other_mode = None
-        self.gateway = None
         other = 'right' if args.side == 'left' else 'left'
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(ControlOwner, '/openarm/control/owner',
-                                 lambda m: setattr(self, 'gateway', m), latched)
         self.create_subscription(String, f'/{other}_mit_controller/control_mode',
                                  lambda m: setattr(self, 'other_mode', m.data), latched)
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -98,9 +94,9 @@ class Calibration(Node):
         for side in ('left', 'right'):
             mit = controllers[f'{side}_mit_controller']
             if mit.state != 'active' or mit.is_chained or controllers[f'{side}_gripper_controller'].state != 'active':
-                raise RuntimeError('Select teleop with both MIT and gripper controllers active')
+                raise RuntimeError('Select the direct debug route with both MIT and gripper controllers active')
         deadline = time.monotonic() + 5.
-        while None in (self.model, self.js, self.mit, self.other_mode, self.gateway) or not self.pub.get_subscription_count():
+        while None in (self.model, self.js, self.mit, self.other_mode) or not self.pub.get_subscription_count():
             if time.monotonic() >= deadline:
                 raise TimeoutError('Waiting for robot description, feedback and reference subscriber')
             rclpy.spin_once(self, timeout_sec=0.05)
@@ -163,12 +159,9 @@ class Calibration(Node):
 
     def check_publishers(self, topic, wait_until=None):
         while True:
-            if self.gateway.parking or self.gateway.owner:
-                raise RuntimeError(f'Gateway parking or control held by {self.gateway.owner}')
             peers = [(p.node_namespace, p.node_name) for p in self.get_publishers_info_by_topic(topic)]
-            sources = [p for p in peers if p != ('/', 'command_gateway')]
             expected = [(self.get_namespace(), self.get_name())] if topic == self.topic else []
-            if sources == expected:
+            if peers == expected:
                 return
             # A new participant can discover an endpoint before its ROS node name.
             # During motion a conflict stops the scan on this same sample.

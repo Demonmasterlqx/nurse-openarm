@@ -18,7 +18,7 @@ from nurse_conversation.ui.server import UiServer
 
 def ui(origins=()):
     state = SimpleNamespace(
-        latest=lambda: ports.RobotState("executing", "wave", "external", "care_motion", 0.5)
+        latest=lambda: ports.RobotState("executing", "wave", "external", 0.5)
     )
     tasks = SimpleNamespace(
         snapshot=lambda: [], cancel_current=AsyncMock(return_value={"status": "idle"})

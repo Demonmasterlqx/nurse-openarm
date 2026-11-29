@@ -1,5 +1,0 @@
-#!/usr/bin/python3
-from openarm_command_gateway.gateway import main
-
-if __name__ == "__main__":
-    main()

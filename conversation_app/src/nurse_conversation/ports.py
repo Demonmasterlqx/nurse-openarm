@@ -161,7 +161,6 @@ class AudioIO(Protocol):
 MOTION_ERRORS = {
     0: "ok",
     1: "busy",
-    2: "not_owner",
     3: "invalid_goal",
     4: "safety_check_failed",
     5: "controller_failed",
@@ -242,7 +241,6 @@ class RobotState:
     state: str  # "idle" | "executing" | "stopping" | "offline"
     motion: str
     request_id: str
-    control_owner: str
     progress: float
 
 

@@ -14,7 +14,6 @@ from controller_manager_msgs.srv import ListControllers
 from openarm_control import ik_params_from_args
 from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from openarm_control_msgs.msg import EndEffectorTarget
-from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from rclpy.duration import Duration
 from rclpy.signals import SignalHandlerOptions
 from std_msgs.msg import Bool, Empty, Float64, String
@@ -112,12 +111,6 @@ class IkNode(ArmNode):
             self.create_subscription(Empty, "/vr/webxr/toggle", self.toggle, 10)
         self.active_pub = self.create_publisher(Bool, "/vr/active", LATCHED)
         self.active_pub.publish(Bool(data=False))
-        self.acquire = self.create_client(AcquireControl, "/openarm/control/acquire")
-        self.release = self.create_client(ReleaseControl, "/openarm/control/release")
-        self.token = ""
-        self.pending = self.releasing = None
-        self.next_acquire = self.expires = 0.0
-        self.withdrawn = False
         self.timer = self.create_timer(self.period, self.tick)
 
     def activity(self, msg):
@@ -251,74 +244,18 @@ class IkNode(ArmNode):
         # Position-only points give JTC a linear segment from its current desired state.
         point = JointTrajectoryPoint(positions=q.tolist(), time_from_start=self.horizon)
         trajectory = JointTrajectory(joint_names=JOINTS[side][:7], points=[point])
-        if time.monotonic() < self.expires:
-            self.arm[side].publish(trajectory)
-        if time.monotonic() < self.expires:
-            self.finger[side].publish(Float64(data=opening))
+        self.arm[side].publish(trajectory)
+        self.finger[side].publish(Float64(data=opening))
 
-    def return_token(self, token):
-        return self.release.call_async(ReleaseControl.Request(owner="vr", token=token))
-
-    def release_token(self, token):
-        self.releasing = self.return_token(token)
-        self.release_deadline = time.monotonic() + 1.0
-
-    def return_withdrawn_grant(self, future):
-        response = future.result()
-        if response.granted:
-            self.return_token(response.token)
-
-    def lease_reply(self, future):
-        if self.pending is future and not self.read_lease(time.monotonic()):
-            self.stop("lease expired or renewal refused", lost=True)
-
-    def read_lease(self, now):
-        """Consume the service reply before writing, including on a voluntary stop."""
-        if self.token and now >= self.expires:
-            return False
-        if self.pending is None:
-            return True
-        if not self.pending.done():
-            if not self.withdrawn and now >= self.sent + 1.0:
-                self.acquire.remove_pending_request(self.pending)
-                self.pending = None
-            return True
-        response = self.pending.result()
-        self.pending = None
-        if self.token:
-            if not response.granted or response.token != self.token:
-                return False
-        elif not response.granted:
-            return True
-        elif self.withdrawn or now >= self.sent + 1.0:
-            self.release_token(response.token)
-            return True
-        self.token = response.token
-        self.expires = self.sent + 1.0
-        return True
-
-    def stop(self, reason, *, lost=False):
-        if not self.token:
-            self.withdrawn = True
-        if not lost:
-            lost = not self.read_lease(time.monotonic())
-        if self.token and self.pending is not None:
-            self.acquire.remove_pending_request(self.pending)
-            self.pending = None
-        if self.token and not lost:
-            if self.previous is not None:
-                for side in SIDES:
-                    self.hold(side)
-            if time.monotonic() < self.expires:
-                self.release_token(self.token)
+    def stop(self, reason):
         if self.previous is not None:
+            for side in SIDES:
+                self.hold(side)
             self.active_pub.publish(Bool(data=False))
             self.get_logger().info(f"VR tracking stopped: {reason}")
-        self.token = ""
         self.previous = None
         self.held.clear()
         self.targets.clear()
-        self.next_acquire = 0.0
 
     def toggle(self, _event):
         self.set_enabled(Bool(data=not self.enabled))
@@ -331,11 +268,8 @@ class IkNode(ArmNode):
             self.enable_pub.publish(msg)
 
     def tracking_sides(self, now):
-        if not self.read_lease(now):
-            self.stop("lease expired or renewal refused", lost=True)
-            return set()
         fresh = {s for s, (t, _, _) in self.targets.items() if now - t <= self.timeout}
-        if not self.enabled or self.releasing is not None:
+        if not self.enabled:
             return set()
         if now >= self.chain_until or len(self.impedance) != len(SIDES):
             reason = "controller chain unavailable"
@@ -349,7 +283,7 @@ class IkNode(ArmNode):
         else:
             reason = None
         if reason:
-            if self.token or (self.pending is not None and not self.withdrawn):
+            if self.previous is not None:
                 self.stop(reason)
             return set()
         if self.previous is None:
@@ -365,15 +299,6 @@ class IkNode(ArmNode):
 
     def tick(self):
         now = time.monotonic()
-        if self.releasing is not None:
-            if self.releasing.done():
-                if not self.releasing.result().released:
-                    self.get_logger().warning("VR lease release refused")
-            elif now < self.release_deadline:
-                return
-            else:
-                self.release.remove_pending_request(self.releasing)
-            self.releasing = None
         self.poll_chain(now)
         fresh = self.tracking_sides(now)
         if not fresh:
@@ -381,29 +306,7 @@ class IkNode(ArmNode):
         if self.previous is None:
             reference = self.takeover_reference()
             if reference is None:
-                if self.token or self.pending is not None:
-                    self.stop("missing JTC reference")
                 return
-            if self.withdrawn and self.pending is not None and now >= self.sent + 1.0:
-                # A restarted server cannot answer its predecessor's request. Allow a
-                # new session while still returning a genuinely delayed grant.
-                self.pending.add_done_callback(self.return_withdrawn_grant)
-                self.pending = None
-        if self.pending is None and now >= self.next_acquire:
-            self.next_acquire = now + 0.3
-            if self.acquire.service_is_ready():
-                self.sent = now
-                self.withdrawn = False
-                self.pending = self.acquire.call_async(
-                    AcquireControl.Request(owner="vr", token=self.token, lease_s=1.0)
-                )
-                self.pending.add_done_callback(self.lease_reply)
-        if not self.read_lease(time.monotonic()):
-            self.stop("renewal refused", lost=True)
-            return
-        if not self.token:
-            return
-        if self.previous is None:
             self.previous = reference
             self.kin.sync(self.measured.ravel())
             self.last_output = {}
@@ -453,17 +356,10 @@ class IkNode(ArmNode):
             )
             self.last_output[side] = now
 
-    def shutdown(self, executor):
+    def shutdown(self):
         self.timer.cancel()
         self.enabled = False
         self.stop("shutdown")
-        deadline = time.monotonic() + 1.0
-        while time.monotonic() < deadline and (
-            self.pending is not None
-            or (self.releasing is not None and not self.releasing.done())
-        ):
-            executor.spin_once(timeout_sec=0.02)
-            self.read_lease(time.monotonic())
 
 
 def main():
@@ -483,7 +379,7 @@ def main():
         while not stopping:
             executor.spin_once(timeout_sec=0.05)
     finally:
-        node.shutdown(executor)
+        node.shutdown()
         executor.remove_node(node)
         node.destroy_node()
         rclpy.shutdown()

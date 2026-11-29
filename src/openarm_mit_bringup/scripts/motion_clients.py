@@ -1,24 +1,46 @@
 """ROS clients for coordinated arm and gripper actions."""
 
+import math
 import time
-from threading import Condition, Event, RLock
+from threading import Event
 from uuid import uuid4
 
 from action_msgs.msg import GoalInfo, GoalStatus
 from action_msgs.srv import CancelGoal
 from control_msgs.action import FollowJointTrajectory, GripperCommand
-from rclpy.qos import DurabilityPolicy, QoSProfile
-from openarm_control_msgs.msg import ControlOwner
-from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
+from rclpy.time import Time
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from unique_identifier_msgs.msg import UUID
 
 SIDES = ("left", "right")
 
 
-class LeaseLost(RuntimeError):
-    """Playback no longer owns the controller command interfaces."""
+def fresh(msg, now):
+    return (
+        msg is not None
+        and 0 <= (now - Time.from_msg(msg.header.stamp, now.clock_type)).nanoseconds <= 120_000_000
+    )
+
+
+def arm_hold(positions, side):
+    names = [f"openarm_{side}_joint{i}" for i in range(1, 8)]
+    q = [positions.get(n, math.nan) for n in names]
+    if not all(map(math.isfinite, q)):
+        return None
+    return JointTrajectory(
+        joint_names=names,
+        points=[JointTrajectoryPoint(positions=q, velocities=[0.0] * 7, accelerations=[0.0] * 7)],
+    )
+
+
+def measured_holds(msg, now):
+    if not fresh(msg, now):
+        return None
+    positions = dict(zip(msg.name, msg.position))
+    holds = {s: arm_hold(positions, s) for s in SIDES}
+    return holds if all(holds.values()) else None
 
 
 def wait(future, timeout=5.0):
@@ -117,7 +139,7 @@ class ActionClients:
                 node.create_client(CancelGoal, finger + "/_action/cancel_goal")
             )
 
-    def send_arm_goals(self, goals, start, owns_control):
+    def send_arm_goals(self, goals, start):
         # Leave 250 ms for cancellation before the common start. Stop splines start immediately.
         budget = (start - self.clock.now()).nanoseconds * 1e-9 - 0.25 if start else 0.5
         deadline = time.monotonic() + budget
@@ -125,8 +147,6 @@ class ActionClients:
             raise TimeoutError("missed arm submission deadline")
         tickets = []
         for arm, cancel, goal in zip(self.arms, self.arm_cancels, goals):
-            if not owns_control():
-                raise LeaseLost("control lease lost")
             if start:
                 goal.trajectory.header.stamp = start.to_msg()
             tickets.append(self.submit(arm, cancel, goal))
@@ -148,140 +168,15 @@ class ActionClients:
         goal.command.position = target
         return self.submit(self.fingers[index], self.finger_cancels[index], goal)
 
-    def finish(self, lease):
+    def finish(self):
         deadline = time.monotonic() + 5.0
         goals, self.goals = self.goals, []
-        try:
-            for goal in goals:
-                goal.cancel()
-            for goal in goals:
-                wait(goal.request, deadline - time.monotonic())
-                result = goal.result_future()
-                if result is not None:
-                    reply = wait(result, deadline - time.monotonic())
-                    if reply.status not in TERMINAL:
-                        raise RuntimeError(f"controller reported nonterminal status {reply.status}")
-        except (TimeoutError, RuntimeError) as exc:
-            lease.node.get_logger().error(
-                f"Controller acceptance or terminal reply unconfirmed ({exc}); leaving lease to expire"
-            )
-            lease.abandon()
-            return False
-        return lease.release()
-
-
-class ControlLease:
-    """One renewable lease for a motion whose action calls run beside the ROS executor."""
-
-    def __init__(self, node, owner):
-        self.node = node
-        self.owner = owner
-        self.changed = Condition()
-        self.observed = None
-        self.observed_at = 0.0
-        self._parking_ended_at = 0.0
-        node.create_subscription(
-            ControlOwner,
-            "/openarm/control/owner",
-            self.observe,
-            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
-        )
-        self.lock = RLock()
-        self.token = ""
-        self.deadline = 0.0
-        self.pending = None
-        self.acquire_client = node.create_client(AcquireControl, "/openarm/control/acquire")
-        self.release_client = node.create_client(ReleaseControl, "/openarm/control/release")
-        self.timer = node.create_timer(0.3, self.renew, autostart=False)
-
-    def observe(self, msg):
-        with self.changed:
-            self.observed_at = time.monotonic()
-            if self.observed is not None and self.observed.parking and not msg.parking:
-                self._parking_ended_at = self.observed_at
-            self.observed = msg
-            self.changed.notify_all()
-
-    def acquire_after_parking(self):
-        sent = time.monotonic()
-        reply = self.acquire()
-        if reply.granted or reply.current_owner:
-            return reply
-        deadline = time.monotonic() + 6.0
-        with self.changed:
-            if not self.changed.wait_for(lambda: self.observed_at >= sent, timeout=1.0):
-                raise TimeoutError("gateway owner state unavailable")
-            if self.observed.parking and not self.observed.owner:
-                if not self.changed.wait_for(lambda: not self.observed.parking,
-                                             timeout=deadline - time.monotonic()):
-                    raise TimeoutError("gateway still parking")
-            elif self._parking_ended_at < sent:
-                return reply
-        return self.acquire()
-
-    def request(self, token):
-        return self.acquire_client.call_async(
-            AcquireControl.Request(owner=self.owner, lease_s=1.0, token=token)
-        )
-
-    def acquire(self):
-        sent = time.monotonic()
-        future = self.request("")
-        try:
-            reply = wait(future, 1.0)
-        except TimeoutError:
-            self.acquire_client.remove_pending_request(future)
-            raise
-        if reply.granted:
-            with self.lock:
-                self.token = reply.token
-                self.deadline = sent + 1.0
-                self.timer.reset()
-        return reply
-
-    def owns_control(self):
-        with self.lock:
-            return bool(self.token) and time.monotonic() < self.deadline
-
-    def renew(self):
-        with self.lock:
-            if self.owns_control() and self.pending is None:
-                sent = time.monotonic()
-                self.pending = self.request(self.token)
-                self.pending.add_done_callback(lambda f: self.renewed(f, sent))
-
-    def renewed(self, future, sent):
-        with self.lock:
-            if future is self.pending:
-                self.pending = None
-                reply = future.result()
-                self.deadline = (
-                    sent + 1.0
-                    if (
-                        time.monotonic() < self.deadline
-                        and reply.granted
-                        and reply.token == self.token
-                    )
-                    else 0.0
-                )
-
-    def abandon(self):
-        with self.lock:
-            self.timer.cancel()
-            self.token = ""
-            if self.pending is not None:
-                self.acquire_client.remove_pending_request(self.pending)
-                self.pending = None
-
-    def release(self):
-        with self.lock:
-            token = self.token
-            self.abandon()
-        future = self.release_client.call_async(
-            ReleaseControl.Request(owner=self.owner, token=token)
-        )
-        try:
-            return wait(future, 1.0).released
-        except TimeoutError:
-            self.release_client.remove_pending_request(future)
-            raise
+        for goal in goals:
+            goal.cancel()
+        for goal in goals:
+            wait(goal.request, deadline - time.monotonic())
+            result = goal.result_future()
+            if result is not None:
+                reply = wait(result, deadline - time.monotonic())
+                if reply.status not in TERMINAL:
+                    raise RuntimeError(f"controller reported nonterminal status {reply.status}")

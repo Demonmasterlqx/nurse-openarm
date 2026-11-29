@@ -27,7 +27,7 @@ async def test_merge_live_services_and_expire_independently(monkeypatch, enable_
         else {state_client.CARE_STATE}
     )
     care = subscriptions[state_client.CARE_STATE]
-    idle = MotionManagerState(state="idle", control_owner="moveit")
+    idle = MotionManagerState(state="idle")
     monkeypatch.setattr(state_client, "STATE_TIMEOUT", 0.04)
     async with asyncio.timeout(2):
         if enable_skills:
@@ -39,9 +39,8 @@ async def test_merge_live_services_and_expire_independently(monkeypatch, enable_
             skill(active)
             assert (await changes.get()).state == "stopping"
             care(idle)
-            assert await changes.get() == RobotState("stopping", "pose_home", "s", "moveit", 0.0)
+            assert changes.empty() and client.latest() == RobotState("stopping", "pose_home", "s", 0.0)
             active.progress = 0.5
-            active.control_owner = "moveit"
             skill(active)
             assert changes.empty() and client.latest().progress == 0.5
         care(idle)
@@ -51,6 +50,6 @@ async def test_merge_live_services_and_expire_independently(monkeypatch, enable_
         assert (await changes.get()).motion == "wave"
         if enable_skills:
             skill(idle)
-            assert await changes.get() == RobotState("executing", "wave", "w", "moveit", 0.0)
+            assert changes.empty() and client.latest() == RobotState("executing", "wave", "w", 0.0)
         while (await changes.get()).state != "offline":
             pass

@@ -17,8 +17,8 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 ```
 
 - [ ] 硬件激活后双臂保持当前姿态不下落。
-- [ ] 启动回零（`bringup` 租约）平稳完成；期间 `/openarm/control/owner` 为 `bringup`，完成后为空。
-- [ ] `ros2 topic echo /openarm/control/owner --once` 中 `parking` 为 false。
+- [ ] 观察双臂与夹爪回零，等待 `Startup homing complete`。
+- [ ] `ros2 control list_controllers --chained-interfaces` 显示两侧 JTC active，且各自占用同侧 MIT 的参考接口。
 
 ## 2. 护理动作服务（低速）
 
@@ -35,7 +35,7 @@ cd conversation_app && uv run nurse-conversation --backend scripted --profile ba
 - [ ] `/salute side=right`：右手敬礼，左臂不动。
 - [ ] `/salute side=left`：左手敬礼。
 - [ ] `/wave`，挥手中途输入 `/cancel_motion`：手臂减速停住并保持，不下落；返回 `canceled`。
-- [ ] 停住后再输入 `/wave`：正常执行（停车间隙内会自动等待，不报 `not_owner`）。
+- [ ] 停住后再输入 `/wave`，验证下一动作正常执行。
 - [ ] 执行中再输入 `/salute side=right`：返回 `rejected: busy`。
 
 ## 3. 技能服务（MoveIt）

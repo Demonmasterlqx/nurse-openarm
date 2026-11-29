@@ -68,8 +68,7 @@ class Controllers(ActionClients):
                 latched,
             )
     def current_positions(self, *, check_fingers=False):
-        # Only the planning and handover barriers need a sample. A permanent 1 kHz
-        # Python callback competes with lease renewal even while both arms are idle.
+        # Only planning and handover barriers need a joint sample.
         ready = Event()
         latest = None
 
@@ -95,5 +94,5 @@ class Controllers(ActionClients):
                     f"{side} MIT requires impedance, got {self.modes.get(side, 'unknown')}"
                 )
 
-    def send_arms(self, path, start, owns_control):
-        return self.send_arm_goals(arm_goals(path), start, owns_control)
+    def send_arms(self, path, start):
+        return self.send_arm_goals(arm_goals(path), start)

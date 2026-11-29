@@ -10,8 +10,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 
 from openarm_control_msgs.action import ExecuteCareMotion
-from openarm_control_msgs.msg import ControlOwner, MotionManagerState
-from openarm_mit_bringup.motion_clients import ControlLease
+from openarm_control_msgs.msg import MotionManagerState
 
 from .design import AMPLITUDE, CYCLES, HEIGHT, REACH
 from .executor import CareMotionExecutor
@@ -34,13 +33,11 @@ class MotionServer(Node):
             self.declare_parameter(key, value)
         self.lock = RLock()
         self.active = None
-        self.lease = ControlLease(self, "care_motion")
         self.state = MotionManagerState(state="idle")
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.publisher = self.create_publisher(
             MotionManagerState, "/openarm/motion_manager/state", qos
         )
-        self.create_subscription(ControlOwner, "/openarm/control/owner", self.owner_changed, qos)
         self.create_timer(0.2, self.publish)
         self.action = ActionServer(
             self,
@@ -56,12 +53,6 @@ class MotionServer(Node):
         with self.lock:
             self.state.header.stamp = self.get_clock().now().to_msg()
             self.publisher.publish(self.state)
-
-    def owner_changed(self, msg):
-        with self.lock:
-            if self.state.control_owner != msg.owner:
-                self.state.control_owner = msg.owner
-                self.publish()
 
     def progress(self, update):
         with self.lock:
@@ -82,11 +73,6 @@ class MotionServer(Node):
         sides = SIDES if name in SIDED else ("",)
         if name not in NAMES or req.side not in sides or not 0 < req.speed_scale <= 1:
             return Result.INVALID_GOAL, "invalid motion, side or speed scale"
-        reply = self.lease.acquire_after_parking()
-        if not reply.granted:
-            if reply.current_owner:
-                return Result.NOT_OWNER, f"control held by {reply.current_owner}"
-            return Result.BUSY, "gateway reserved or parking"
         try:
             if handle.is_cancel_requested:
                 return Result.CANCELED, "canceled before playback"
@@ -98,14 +84,9 @@ class MotionServer(Node):
                 options,
                 self.progress,
                 lambda: handle.is_cancel_requested,
-                self.lease.owns_control,
             )
         finally:
-            try:
-                if not self.motion.controllers.finish(self.lease):
-                    self.get_logger().warning("Control handoff deferred to gateway parking")
-            except (TimeoutError, RuntimeError) as exc:
-                self.get_logger().warning(f"Lease release unconfirmed: {exc}")
+            self.motion.controllers.finish()
 
     def execute(self, handle):
         with self.lock:
@@ -121,12 +102,12 @@ class MotionServer(Node):
             code, message = self.run(handle)
         except TimeoutError as exc:
             code, message = Result.TIMEOUT, str(exc)
+        except RuntimeError as exc:
+            code, message = Result.CONTROLLER_FAILED, str(exc)
         finally:
             with self.lock:
                 self.active = None
-                self.state = MotionManagerState(
-                    state="idle", control_owner=self.state.control_owner
-                )
+                self.state = MotionManagerState(state="idle")
                 self.publish()
         if code == Result.SUCCESS:
             handle.succeed()
