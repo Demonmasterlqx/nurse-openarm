@@ -66,7 +66,7 @@
     constraints:
       stopped_velocity_tolerance: 0.05
       goal_time: 1.0
-      # Default endpoint error is twice the 0.01 rad precision requested by homing.
+      # Default joint position tolerance at the trajectory endpoint (rad).
       openarm_left_joint1: {goal: 0.02}
       openarm_left_joint2: {goal: 0.02}
       openarm_left_joint3: {goal: 0.02}
@@ -128,7 +128,7 @@
     constraints:
       stopped_velocity_tolerance: 0.05
       goal_time: 1.0
-      # Default endpoint error is twice the 0.01 rad precision requested by homing.
+      # Default joint position tolerance at the trajectory endpoint (rad).
       openarm_right_joint1: {goal: 0.02}
       openarm_right_joint2: {goal: 0.02}
       openarm_right_joint3: {goal: 0.02}

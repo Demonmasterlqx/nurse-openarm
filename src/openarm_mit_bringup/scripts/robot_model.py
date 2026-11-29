@@ -18,7 +18,7 @@ JOINTS = [f"openarm_{s}_joint{i}" for s in SIDES for i in range(1, 8)]
 FINGERS = [f"openarm_{s}_finger_joint1" for s in SIDES]
 
 
-POSE_TOLERANCE = 0.01  # rad, same as the explicit homing goal tolerance
+POSE_TOLERANCE = 0.01  # rad, care motion arm position tolerance
 STOPPED_SPEED = 0.05  # rad/s, JTC stopped velocity tolerance
 FINGER_TOLERANCE = 0.003  # m, v1 care motion start tolerance
 

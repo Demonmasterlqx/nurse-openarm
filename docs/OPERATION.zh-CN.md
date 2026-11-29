@@ -20,7 +20,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 启动前确认：
 
 1. `ip -br link | grep can`：`can1`、`can0` 都是 UP。
-2. 清空双臂运动空间和夹爪后上电。用 `openarm-can-health can1 3 8` 和对应的 `can0` 命令核对两侧各 8 个电机。真机双侧硬件先以 `INACTIVE` 查询各轴反馈。启动程序在 2 s 内重试尚未激活的一侧，双侧均成功后才启动控制器。缺少新鲜反馈时驱动立即拒绝当次激活，日志列出缺轴名。激活成功时首拍保持实测姿态。激活后各轴有 300 ms 回报已使能。默认 `home:=true`，七个控制器激活后 `bringup` 取得租约，按在线碰撞几何检查全程，从复核过的静止姿态同步回零，然后依次将两侧夹爪闭合到 0。运行中默认 `stop`，反馈超时会使该侧整臂失能，须能承托手臂。
+2. 清空双臂运动空间和夹爪后上电。用 `openarm-can-health can1 3 8` 和对应的 `can0` 命令核对两侧各 8 个电机。真机双侧硬件先以 `INACTIVE` 查询各轴反馈。启动程序在 2 s 内重试尚未激活的一侧，双侧均成功后才启动控制器。缺少新鲜反馈时驱动立即拒绝当次激活，日志列出缺轴名。激活成功时首拍保持实测姿态。激活后各轴有 300 ms 回报已使能。默认 `home:=true`，七个控制器激活后 `bringup` 取得租约，双臂从实测关节位置同步执行归零轨迹。两侧 action 均返回后，程序依次向左右夹爪发送闭合目标并等待各自返回。启动回零不检查路径碰撞，也不要求手臂或夹爪静止。运行中默认 `stop`，反馈超时会使该侧整臂失能，须能承托手臂。
 3. 第一次上电或改过参数后，先用单臂、低增益复测。
 
 ```bash
@@ -28,7 +28,7 @@ source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
 ```
 
-默认启动完成时，`openarm_home` 输出 `Startup homing complete` 并退出，`ros2 control list_controllers` 显示 7 个控制器都是 active，分别是 joint_state_broadcaster、两侧 MIT、两侧手臂 JTC、两侧夹爪。
+`Startup homing complete` 表示回零程序已收到各 action 的结果并释放租约。即使 JTC 报容差中止或夹爪报堵转，也会继续启动。此时 `ros2 control list_controllers` 显示 7 个控制器都是 active，分别是 joint_state_broadcaster、两侧 MIT、两侧手臂 JTC、两侧夹爪。
 
 常用参数如下，完整说明见 [bringup README](../src/openarm_mit_bringup/README.md)。
 

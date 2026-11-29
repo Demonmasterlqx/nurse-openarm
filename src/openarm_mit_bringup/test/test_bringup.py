@@ -2,7 +2,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 from launch import LaunchContext
 from launch.actions import OpaqueFunction
@@ -108,6 +108,7 @@ def test_homing_trajectory_from_measured_pose(offset, seconds):
     goals, duration = openarm_home.home_goals(holds)
     assert duration == pytest.approx(seconds)
     for side, goal in zip(("left", "right"), goals):
+        assert not goal.path_tolerance and not goal.goal_tolerance
         first, last = goal.trajectory.points
         assert list(first.positions) == [offset if side == "right" else 0.0] * 7
         assert (
@@ -146,11 +147,9 @@ def test_homing_failure_releases_bringup_lease(monkeypatch, cleanup_error):
     monkeypatch.setattr(openarm_home, "ControlLease", Mock(return_value=lease))
     monkeypatch.setattr(openarm_home, "ActionClients", Mock())
     monkeypatch.setattr(openarm_home.rclpy, "create_node", Mock())
-    monkeypatch.setattr(openarm_home, "online_model", Mock())
-    monkeypatch.setattr(openarm_home, "CollisionCheck", Mock())
     switch = Mock()
     monkeypatch.setattr(openarm_home, "switch_mode", switch)
-    move = Mock(side_effect=RuntimeError("right gripper stalled"))
+    move = Mock(side_effect=TimeoutError("Homing action result timed out"))
     monkeypatch.setattr(openarm_home, "move_home", move)
     controllers[-1].state = "inactive"
     with pytest.raises(RuntimeError, match="right_gripper_controller"):
@@ -161,72 +160,90 @@ def test_homing_failure_releases_bringup_lease(monkeypatch, cleanup_error):
     with pytest.raises(RuntimeError, match="held by vr"):
         openarm_home.home(node, "gravity")
     move.assert_not_called()
-    openarm_home.CollisionCheck.assert_called_once()
     lease.release.assert_not_called()
     openarm_home.ActionClients.return_value.finish.side_effect = cleanup_error("no release reply")
     lease.acquire_after_parking.return_value.granted = True
-    with pytest.raises(RuntimeError, match="right gripper stalled"):
+    with pytest.raises(TimeoutError, match="Homing action result timed out"):
         openarm_home.home(node, "gravity")
     openarm_home.ActionClients.return_value.finish.assert_called_once_with(lease)
     switch.assert_not_called()
 
 
-@pytest.mark.parametrize("fault", ["stalled", "moving", "moving finger", "drift", "late drift", "collision"])
-def test_home_preflight_and_failed_finger(monkeypatch, fault):
-    from action_msgs.msg import GoalStatus
+def test_home_requires_positions_for_both_arms(monkeypatch):
+    from openarm_mit_bringup.robot_model import JOINTS
     from rclpy.time import Time
     from sensor_msgs.msg import JointState
-    from openarm_mit_bringup.robot_model import JOINTS, FINGERS
+    import openarm_home
+
+    node, actions = Mock(), Mock()
+    node.get_clock.return_value.now.return_value = Time(seconds=1)
+    sample = JointState(name=JOINTS[:-1], position=[0.0] * 13)
+    sample.header.stamp.sec = 1
+    monkeypatch.setattr(openarm_home, "wait_for_message", Mock(return_value=(True, sample)))
+    monkeypatch.setattr(openarm_home, "switch_mode", Mock())
+    with pytest.raises(ValueError, match="complete arm positions"):
+        openarm_home.move_home(node, actions, Mock())
+    actions.send_arm_goals.assert_not_called()
+
+
+def test_home_continues_after_arm_tolerance_abort_and_gripper_stall(monkeypatch):
+    from action_msgs.msg import GoalStatus
+    from control_msgs.action import FollowJointTrajectory, GripperCommand
+    from rclpy.time import Time
+    from sensor_msgs.msg import JointState
+    from openarm_mit_bringup.robot_model import JOINTS
     import openarm_home
 
     node, actions, lease = Mock(), Mock(), Mock()
     node.get_clock.return_value.now.return_value = Time(seconds=1)
-    msg = JointState(name=JOINTS + FINGERS, position=[0.] * 14 + [.018, 0.], velocity=[0.] * 16)
-    msg.header.stamp.sec = 1
-    second = JointState(name=msg.name, position=msg.position, velocity=msg.velocity)
-    second.header.stamp.sec = 1
-    if fault == 'moving':
-        msg.velocity[2] = .1
-    if fault == 'moving finger':
-        msg.velocity[-1] = .003
-    if fault == 'drift':
-        second.position[1] += .03
-    if fault == 'collision':
-        msg.position[:4] = type(msg.position)('d', [1., 0., 1.4, 1.6])
-    monkeypatch.setattr(openarm_home, 'joint_sample', Mock(side_effect=[msg, second, second, second]))
-    def watch(node, start, verify, owns):
-        actions.send_arm_goals.assert_called_once()
-        if fault == 'late drift':
-            second.position[1] += .03
-        verify(second)
-    monkeypatch.setattr(openarm_home, 'watch_start', watch)
-    import xacro
-    from ament_index_python.packages import get_package_share_path
-    from openarm_mit_bringup.robot_model import Model
-    model = Model(xacro.process_file(str(get_package_share_path('openarm_description') / 'urdf/openarm.urdf.xacro'),
-        mappings={'robot_preset': 'v1/default_bimanual', 'use_fake_hardware': 'true'}).toxml())
-    switch = Mock()
-    monkeypatch.setattr(openarm_home, 'switch_mode', switch)
-    actions.send_arm_goals.return_value = [Mock(), Mock()]
-    for ticket in actions.send_arm_goals.return_value:
-        ticket.poll.return_value = SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(error_code=0))
-    actions.finger.return_value.poll.return_value = SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED,
-        result=SimpleNamespace(reached_goal=False, stalled=True))
-    match = {
-        'late drift': 'start pose changed', 'drift': 'start pose changed',
-        'moving finger': 'finger is moving', 'moving': 'arm is moving',
-        'stalled': 'left gripper homing failed', 'collision': 'openarm_body_link0 / openarm_left_hand',
-    }[fault]
-    with pytest.raises((ValueError, RuntimeError), match=match):
-        openarm_home.move_home(node, actions, lease, openarm_home.CollisionCheck(model))
-    if fault == 'stalled':
-        assert node.create_publisher.return_value.publish.call_args.args[0].data == .018
-    elif fault == "late drift":
-        actions.finger.assert_not_called()
-    else:
-        actions.send_arm_goals.assert_not_called()
-        actions.finger.assert_not_called()
-        switch.assert_not_called()
+    start = JointState(name=JOINTS, position=[0.0] * 14)
+    start.header.stamp.sec = 1
+    start.position[JOINTS.index("openarm_right_joint2")] = -0.136
+    monkeypatch.setattr(openarm_home, "wait_for_message", Mock(return_value=(True, start)))
+    monkeypatch.setattr(openarm_home, "switch_mode", Mock())
+    left_arm, right_arm = Mock(), Mock()
+    actions.send_arm_goals.return_value = [left_arm, right_arm]
+    left_arm.poll.return_value = SimpleNamespace(
+        status=GoalStatus.STATUS_ABORTED,
+        result=FollowJointTrajectory.Result(error_code=FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED),
+    )
+    right_arm.poll.side_effect = [None, left_arm.poll.return_value]
+    left_gripper, right_gripper = Mock(), Mock()
+    stalled = SimpleNamespace(
+        status=GoalStatus.STATUS_SUCCEEDED, result=GripperCommand.Result(stalled=True, reached_goal=False)
+    )
+    left_gripper.poll.side_effect = [None, stalled]
+    right_gripper.poll.return_value = stalled
+
+    def finger(index, target):
+        if index == 0:
+            assert right_arm.poll.call_count == 2
+            return left_gripper
+        assert left_gripper.poll.call_count == 2
+        return right_gripper
+
+    actions.finger.side_effect = finger
+    openarm_home.move_home(node, actions, lease)
+    right = actions.send_arm_goals.call_args.args[0][1].trajectory
+    assert right.points[0].positions[1] == -0.136
+    left_arm.poll.assert_called_once_with()
+    assert actions.finger.call_args_list == [call(0, 0.0), call(1, 0.0)]
+    right_gripper.poll.assert_called_once_with()
+
+
+@pytest.mark.parametrize("owns_control, error", [(True, TimeoutError), (False, RuntimeError)])
+def test_homing_wait_stops_on_timeout_or_lease_loss(monkeypatch, owns_control, error):
+    import openarm_home
+
+    ticket, lease = Mock(), Mock()
+    ticket.poll.return_value = None
+    lease.owns_control.side_effect = [True, owns_control]
+    clock = Mock()
+    clock.monotonic.side_effect = [0.0, 0.0, 6.0]
+    monkeypatch.setattr(openarm_home, "time", clock)
+    with pytest.raises(error):
+        openarm_home.await_goals([ticket], lease, 6.0)
+    ticket.poll.assert_called_once_with()
 
 
 def robot_description(plugin):

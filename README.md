@@ -70,7 +70,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    openarm-can-health can0 3 8
    ```
 
-2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认持启动预留租约检查全程碰撞并回零。双臂与夹爪都会运动，先清空运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
+2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认持启动预留租约向双臂和夹爪发送归零目标。回零程序等待各 action 返回，不判定实际到位，也不检查路径碰撞，先清空双臂运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
 
    ```bash
    source setup.bash

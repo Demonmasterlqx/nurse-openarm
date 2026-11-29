@@ -2,13 +2,10 @@
 """Return both arms and grippers to zero under the bringup lease."""
 
 import argparse
-import numpy as np
 from threading import Thread
 import time
 
-from action_msgs.msg import GoalStatus
 from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import JointTolerance
 from controller_manager_msgs.srv import ListControllers
 import rclpy
 from rclpy.duration import Duration
@@ -19,16 +16,7 @@ from rclpy.wait_for_message import wait_for_message
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectoryPoint
 
-from openarm_command_gateway.gateway import fresh, measured_holds
-from openarm_mit_bringup.robot_model import (
-    CollisionCheck,
-    FINGERS,
-    POSE_TOLERANCE,
-    joint_values,
-    online_model,
-    resting_positions,
-)
-from std_msgs.msg import Float64
+from openarm_command_gateway.gateway import measured_holds
 from openarm_mit_bringup.motion_clients import (
     ActionClients,
     ControlLease,
@@ -54,139 +42,42 @@ def home_goals(holds):
                 time_from_start=Duration(seconds=duration).to_msg(),
             )
         )
-        goals.append(
-            FollowJointTrajectory.Goal(
-                trajectory=trajectory,
-                path_tolerance=[
-                    JointTolerance(name=n, position=0.05) for n in trajectory.joint_names
-                ],
-                goal_tolerance=[
-                    JointTolerance(name=n, position=0.01) for n in trajectory.joint_names
-                ],
-            )
-        )
+        goals.append(FollowJointTrajectory.Goal(trajectory=trajectory))
     return goals, duration
 
 
-def joint_sample(node):
-    ok, msg = wait_for_message(
-        JointState, node, "/joint_states", qos_profile=qos_profile_sensor_data, time_to_wait=2.0
-    )
-    if not ok or not fresh(msg, node.get_clock().now()):
-        raise TimeoutError("Homing requires fresh /joint_states")
-    return msg
-
-
-def check_home_path(checker, q, duration):
-    # Fingers keep their measured openings while the arms return together. Then
-    # close one finger at a time, so their progress is independent of motor speed.
-    t = np.linspace(0.0, duration, int(np.ceil(duration / 0.02)) + 1)
-    u = t / duration
-    path = np.broadcast_to(q, (len(t), len(q))).copy()
-    path[:, :14] *= (1 - 10 * u**3 + 15 * u**4 - 6 * u**5)[:, None]
-    checker.check_collisions(path, t)
-    at_rest = path[-1].copy()
-    for i in (14, 15):
-        finger = np.tile(at_rest, (101, 1))
-        finger[:, i] = np.linspace(at_rest[i], 0.0, len(finger))
-        checker.check_collisions(finger, np.arange(len(finger)) / 100.0)
-        at_rest[i] = 0.0
-
-
-def await_goals(tickets, lease, timeout, kind):
-    pending = dict(tickets)
+def await_goals(tickets, lease, timeout):
     deadline = time.monotonic() + timeout
-    while pending:
+    while tickets:
         if not lease.owns_control():
             raise RuntimeError("Homing lease lost")
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"Homing {kind} did not finish in time")
-        for side, ticket in list(pending.items()):
-            reply = ticket.poll()
-            if reply is None:
-                continue
-            reached = (
-                reply.result.error_code == FollowJointTrajectory.Result.SUCCESSFUL
-                if kind == "arm"
-                else reply.result.reached_goal
-            )
-            if reply.status != GoalStatus.STATUS_SUCCEEDED or not reached:
-                raise RuntimeError(f"{side} {kind} homing failed: {reply.result}")
-            del pending[side]
-        if pending:
+            raise TimeoutError("Homing action result timed out")
+        tickets = [ticket for ticket in tickets if ticket.poll() is None]
+        if tickets:
             time.sleep(0.01)
 
 
-def watch_start(node, start, verify, owns_control):
-    # The actions have been accepted, but the common trajectory stamp is still in the future.
-    last = time.monotonic()
-    seen = False
-
-    def observe(msg):
-        nonlocal last, seen
-        verify(msg)
-        last, seen = time.monotonic(), True
-
-    sub = node.create_subscription(JointState, "/joint_states", observe, qos_profile_sensor_data)
-    try:
-        while node.get_clock().now() < start:
-            if not owns_control():
-                raise RuntimeError("Homing lease lost before start")
-            if time.monotonic() - last > 0.12:
-                raise TimeoutError("Homing feedback lost before start")
-            rclpy.spin_once(node, timeout_sec=0.01)
-        if not seen:
-            raise TimeoutError("No homing feedback between acceptance and start")
-    finally:
-        node.destroy_subscription(sub)
-
-
-def move_home(node, actions, lease, checker):
-    publishers = [
-        node.create_publisher(Float64, f"/{s}_gripper_controller/reference", 1) for s in SIDES
-    ]
-    msg = joint_sample(node)
-    now = node.get_clock().now()
-    # Both grippers must remain at their checked openings during the arm segment.
-    finger_speed = 0.0005 if "openarm_left_hand_tcp" in checker.model.chains else 0.005
-    q = resting_positions(msg, now, finger_speed)
-    goals, duration = home_goals(measured_holds(msg, now))
-    check_home_path(checker, q, duration)
-
-    def verify_start(sample):
-        measured = resting_positions(sample, node.get_clock().now(), finger_speed)
-        if (
-            max(abs(measured[:14] - q[:14])) > POSE_TOLERANCE
-            or max(abs(measured[14:] - q[14:])) > 0.003
-        ):
-            raise ValueError("Homing start pose changed after collision check")
-        if not lease.owns_control():
-            raise RuntimeError("Homing lease lost")
-
-    verify_start(joint_sample(node))
+def move_home(node, actions, lease):
     switch_mode(node, "impedance", lease)
-    verify_start(joint_sample(node))
+    ok, msg = wait_for_message(
+        JointState, node, "/joint_states", qos_profile=qos_profile_sensor_data, time_to_wait=2.0
+    )
+    if not ok:
+        raise TimeoutError("Missing /joint_states for homing")
+    holds = measured_holds(msg, node.get_clock().now())
+    if holds is None:
+        raise ValueError("Homing requires fresh, complete arm positions")
+    goals, duration = home_goals(holds)
     node.get_logger().info(f"Homing both arms in {duration:.2f} s, then closing grippers")
     start = common_start(node.get_clock())
     arms = actions.send_arm_goals(goals, start, lease.owns_control)
-    watch_start(node, start, verify_start, lease.owns_control)
-    await_goals(zip(SIDES, arms), lease, duration + 6.0, "arm")
-    for i, side in enumerate(SIDES):
+    await_goals(arms, lease, duration + 6.0)
+    for i in range(len(SIDES)):
         if not lease.owns_control():
             raise RuntimeError("Homing lease lost")
         ticket = actions.finger(i, 0.0)
-        try:
-            await_goals([(side, ticket)], lease, 6.0, "gripper")
-        except (RuntimeError, TimeoutError):
-            if lease.owns_control():
-                try:
-                    sample = joint_sample(node)
-                    opening = joint_values(sample.name, sample.position, [FINGERS[i]])[0]
-                    if lease.owns_control():
-                        publishers[i].publish(Float64(data=opening))
-                except (ValueError, TimeoutError) as exc:
-                    node.get_logger().error(f"Gripper hold unavailable: {exc}")
-            raise
+        await_goals([ticket], lease, 6.0)
 
 
 def home(node, final_mode):
@@ -213,16 +104,13 @@ def home(node, final_mode):
     lease = ControlLease(node, "bringup")
     if not lease.acquire_client.wait_for_service(timeout_sec=5.0):
         raise RuntimeError("Control gateway unavailable")
-    # Building the mesh trees can outlast a lease on this host. Only measured
-    # path validation and execution require ownership.
     mode_node = rclpy.create_node("openarm_home_mode")
     try:
-        checker = CollisionCheck(online_model(mode_node))
         reply = lease.acquire_after_parking()
         if not reply.granted:
             raise RuntimeError(f"Homing refused: control held by {reply.current_owner}")
         try:
-            move_home(mode_node, actions, lease, checker)
+            move_home(mode_node, actions, lease)
             if final_mode == "gravity":
                 if not lease.owns_control():
                     raise RuntimeError("Homing lease lost before restoring gravity")

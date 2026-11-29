@@ -16,7 +16,6 @@ from openarm_control_msgs.msg import ControlOwner
 from openarm_control_msgs.srv import AcquireControl, ReleaseControl
 from rclpy.wait_for_message import wait_for_message
 from openarm_mit_bringup.openarm_mode import switch_mode
-from openarm_mit_bringup.robot_model import POSE_TOLERANCE
 from rclpy.action import ActionClient
 from rclpy.time import Time
 from rclpy.parameter import Parameter
@@ -216,6 +215,7 @@ def check(node, arm_type):
           abs(measured[JOINTS[3]] - .25) < 1e-5 and abs(measured['openarm_right_joint4'] - .35) < 1e-5
           and abs(measured[fingers[0]] - left_endpoint) < 1e-5
           and abs(measured[fingers[1]] - endpoint) < 1e-5)
+    initial = {j: measured[j] for j in (JOINTS[3], 'openarm_right_joint4', *fingers)}
     with subprocess.Popen(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home']) as homing:
         until(node, 'bringup owns homing lease', lambda: any(m.owner == 'bringup' for m in owners), timeout=20)
         assert not result(node, acquire.call_async(AcquireControl.Request(owner='vr', lease_s=1.))).granted
@@ -224,14 +224,9 @@ def check(node, arm_type):
     ok, sample = wait_for_message(JointState, node, '/joint_states', time_to_wait=2., qos_profile=qos_profile_sensor_data)
     assert ok, 'Missing measured pose after homing parking'
     parked = dict(zip(sample.name, sample.position))
-    arm_error = max(abs(parked[n]) for n in JOINTS + [j.replace('left', 'right') for j in JOINTS])
-    assert arm_error <= POSE_TOLERANCE, arm_error
-    for side, finger in zip(('left', 'right'), fingers):
-        gripper = AsyncParameterClient(node, f'/{side}_gripper_controller')
-        tolerance = result(node, gripper.get_parameters(['goal_tolerance'])).values[0].double_value
-        assert abs(parked[finger]) <= tolerance, (finger, parked[finger], tolerance)
-    print(f'PASS: nonzero homing and VR exclusion; parked arm error {arm_error:.6f} rad, '
-          f'finger positions {[parked[f] for f in fingers]}', flush=True)
+    for joint, position in initial.items():
+        assert abs(parked[joint]) < abs(position), (joint, position, parked[joint])
+    print('PASS: both arms and grippers moved toward zero while VR was excluded', flush=True)
 
     switch_mode(node, 'teleop')
     wait_for_idle(node)
