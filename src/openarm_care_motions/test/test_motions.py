@@ -102,7 +102,7 @@ def test_overstep_shape(side, model):
     frames = load("overstep", model, side=side)
     path = generate(frames)
     times = {f["label"]: f["time"] for f in frames}
-    assert path.times[-1] <= 14
+    assert path.times[-1] == pytest.approx(18.7)
     assert times["hold_over"] - times["over"] == pytest.approx(2)
 
     grid = path.grid()  # Includes every keyframe and the 20 ms samples.
@@ -110,17 +110,19 @@ def test_overstep_shape(side, model):
     flat_side = "left" if side == "right" else "right"
     tips = [f"openarm_{s}_hand_tcp" for s in (flat_side, side)]
     flat, upright = model.fk(q, tips).values()
-    # At the two symmetric rest frames the TCPs have equal X.
-    assert np.all(upright[1:-1, 0, 3] < flat[1:-1, 0, 3])
     under, over = np.searchsorted(grid, [times["under"], times["over"]])
+    assert np.all(upright[1 : under + 1, 0, 3] < flat[1 : under + 1, 0, 3])
     assert flat[under, 2, 3] - upright[under, 2, 3] >= 0.06
-    assert upright[over, 2, 3] - flat[over, 2, 3] >= 0.06
+    assert upright[under, 0, 0] >= np.cos(np.deg2rad(20))
+
+    # The taught pose puts the active hand above the other, with its palm facing -X.
+    mirror_y = 1 if side == "right" else -1
+    np.testing.assert_allclose(flat[over, :3, 3], [0.386, mirror_y * 0.041, 0.663], atol=0.001)
+    np.testing.assert_allclose(upright[over, :3, 3], [0.319, -mirror_y * 0.116, 0.772], atol=0.001)
+    assert upright[over, 0, 0] <= -np.cos(np.deg2rad(20))
+    assert np.all(upright[[under, over], 2, 2] >= np.cos(np.deg2rad(10)))
     hold_end = np.searchsorted(grid, times["hold_over"])
     assert np.allclose(q[over : hold_end + 1], q[over])
-    push = upright[under : over + 1]
-    assert np.all(push[:, 2, 2] >= np.cos(np.deg2rad(10)))
-    assert np.all(push[:, 0, 0] >= np.cos(np.deg2rad(20)))
-    assert np.linalg.norm(push[:, :2, 3] - push[0, :2, 3], axis=1).max() <= 0.03
 
     grippers = [OPEN, 0] if side == "left" else [0, OPEN]
     for f in frames:
