@@ -67,7 +67,7 @@ $$
 
 双臂配置在 `openarm_mit_bringup/config/openarm_bimanual_mit_controllers.yaml`。通用增益来自 `src/mit_controller_parameters.yaml`，v1 覆盖在 `openarm_v1_tips.yaml`，每个实例可单独配置。计算参数须为有限值，每个关节数组需要七项。原子更新中任一项无效，整组保留原值。电机规格见 [OpenArm 2.0 电机表](https://docs.openarm.dev/hardware/openarm-2.0/motor)。
 
-标定静摩擦时，先在支撑手臂、低速的条件下逐轴测出正反向刚起动的力矩。用略小于实测静摩擦力矩的 $F_s$，从 `friction_static_scale=0` 缓慢增加，观察保持误差和换向振荡。$e_s$ 越小，零点附近的力矩斜率越陡。若出现极限环，降低有效幅值或增大 $e_s$。v1 右臂 joint2 先取 0.8 N·m，其余轴取零。此项作用于 MIT 控制器激活后的阻抗控制，硬件激活时使用配置增益保持实测位置，启动回零由 bringup 在控制器激活后执行。
+标定静摩擦时，先在支撑手臂、低速的条件下逐轴测出正反向刚起动的力矩。用略小于实测静摩擦力矩的 $F_s$，从 `friction_static_scale=0` 缓慢增加，观察保持误差和换向振荡。$e_s$ 越小，零点附近的力矩斜率越陡。若出现极限环，降低有效幅值或增大 $e_s$。v1 右臂 joint2 先取 0.8 N·m，其余轴取零。此项作用于 MIT 控制器激活后的阻抗控制，电机显式使能时使用配置增益保持实测位置。
 
 可先在假硬件上关闭 `friction_scale`，在两个静止姿态比较 `effort`，单独观察重力项。以小幅轨迹检查 `reference/position` 和 `feedback/position`。在线修改增益时，可从状态消息读回七轴写入值：
 

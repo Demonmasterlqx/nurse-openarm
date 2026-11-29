@@ -18,7 +18,7 @@ pytest 检查接管与退出、首帧限幅、夹爪换算、WebXR 转发、TF �
 
 ## 脚本画圆
 
-在控制主机上分别验收两种型号。每次开始前用 `uptime` 确认 1 分钟负载低于 3，未达标时每两分钟复查一次。终端 1 启动假硬件和常驻 IK。默认启用启动回零，回零成功后才启动 IK。检查程序确认 IK 是轨迹和夹爪参考话题的唯一发布者，并采集实际命令与控制器反馈。两个终端均设置相同的测试域和 `LOCALHOST`。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，请求使能后执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
+在控制主机上分别验收两种型号。每次开始前用 `uptime` 确认 1 分钟负载低于 3，未达标时每两分钟复查一次。终端 1 启动假硬件和常驻 IK。控制器就绪后启动 IK。检查程序确认 IK 是轨迹和夹爪参考话题的唯一发布者，并采集实际命令与控制器反馈。两个终端均设置相同的测试域和 `LOCALHOST`。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，请求使能后执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
 
 ```bash
 # 终端 1

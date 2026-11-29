@@ -20,7 +20,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 启动前确认：
 
 1. `ip -br link | grep can`：`can1`、`can0` 都是 UP。
-2. 清空双臂运动空间和夹爪后上电。用 `openarm-can-health can1 3 8` 和对应的 `can0` 命令核对两侧各 8 个电机。真机双侧硬件先以 `INACTIVE` 查询各轴反馈。启动程序在 2 s 内重试尚未激活的一侧，双侧均成功后才启动控制器。缺少新鲜反馈时驱动立即拒绝当次激活，日志列出缺轴名。激活成功时首拍保持实测姿态。激活后各轴有 300 ms 回报已使能。默认 `home:=true`，七个控制器激活后，双臂从实测关节位置同步执行归零轨迹。两侧 action 均返回后，程序依次向左右夹爪发送闭合目标并等待各自返回。启动回零不检查路径碰撞，也不要求手臂或夹爪静止。运行中默认 `stop`，反馈超时会使该侧整臂失能，须能承托手臂。
+2. 清空运动空间和夹爪，承托双臂，再给驱动器上电。可用 `openarm-can-health can1 3 8` 和对应的 `can0` 命令核对两侧各 8 个电机。缺轴时可以启动控制管理器并读取在线轴的反馈。
 3. 第一次上电或改过参数后，先用单臂、低增益复测。
 
 ```bash
@@ -28,7 +28,15 @@ source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
 ```
 
-`Startup homing complete` 表示回零程序已收到各 action 的结果。即使 JTC 报容差中止或夹爪报堵转，也会继续启动。此时 `ros2 control list_controllers` 显示 7 个控制器都是 active，分别是 joint_state_broadcaster、两侧 MIT、两侧手臂 JTC、两侧夹爪。
+启动时只有关节状态广播器 active，双臂和夹爪保持失能。在另一终端显式发起使能，等待左右侧分别回报，再检查两侧 MIT、手臂 JTC、夹爪控制器均为 active。
+
+```bash
+source setup.bash
+ros2 run openarm_mit_bringup openarm_enable enable
+ros2 control list_controllers --chained-interfaces
+```
+
+运行中断联默认会使该侧失能。补接后再次执行 `openarm_enable enable`，从实测姿态接管。结束操作时先承托双臂，再执行 `ros2 run openarm_mit_bringup openarm_enable disable`。两条命令都会列出未确认的侧和关节。
 
 常用参数如下，完整说明见 [bringup README](../src/openarm_mit_bringup/README.md)。
 
@@ -37,15 +45,14 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 | `arm_type` | `v1.0` | `v1.0` 或 `v2.0` |
 | `use_fake_hardware` | `true` | 真机设为 `false` |
 | `left_can_interface` / `right_can_interface` | `can1` / `can0` | 左右参数须为不同接口 |
-| `home` | `true` | 启动后回零。`false` 跳过回零，保留实测姿态 |
-| `control_mode` | `impedance` | 最终控制律。`home:=true` 配 `gravity` 时先以阻抗回零，再进入拖动示教 |
+| `control_mode` | `impedance` | MIT 初始控制律，可设为 `gravity` 进入拖动示教 |
 | `feedback_timeout_action` | `stop` | 某个关节超过 `feedback_timeout_ms`（默认 20 ms）没有反馈时：`warn` 仅用于诊断，广播器仍可用新时间戳发布旧轴值。回零、护理和 VR 的反馈时效判断依赖默认 `stop`；`stop` 停用这一侧整臂，电机失能后手臂会变软 |
 | `vr_ik` | `true` | 随控制链启动对应臂型的 IK |
 | `rviz` | `false` | 设为 `true` 时打开 RViz |
 
 ### 加 MoveIt
 
-MoveIt 入口自带控制链，不要和上面的 launch 同时启动。 默认等待回零成功后启动 `move_group` 和 VR IK。`home:=false` 时等待控制器全部激活。各来源直接提交轨迹。操作者负责协调 VR、护理动作和 MoveIt 的执行时间。启动初期 `/move_action` 可能先于 MoveIt 到 JTC 的连接可用。若首个目标报告 `Action client not connected to action server`，该段轨迹尚未下发。确认对应 JTC 为 active 并核对实测姿态后再发送。
+MoveIt 入口自带控制链，不要和上面的 launch 同时启动。运动控制器完成配置后启动 `move_group` 和 VR IK。真机运动前按上节显式使能。各来源直接提交轨迹。操作者负责协调 VR、护理动作和 MoveIt 的执行时间。启动初期 `/move_action` 可能先于 MoveIt 到 JTC 的连接可用。若首个目标报告 `Action client not connected to action server`，该段轨迹尚未下发。确认对应 JTC 为 active 并核对实测姿态后再发送。
 
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=false
@@ -59,11 +66,11 @@ ros2 run openarm_mit_bringup openarm_mode gravity      # 拖动示教
 ros2 run openarm_mit_bringup openarm_mode impedance    # 恢复阻抗
 ```
 
-两个上线入口都保持双臂 JTC 激活。`openarm_mode` 只切换控制律，恢复 impedance 前会把 JTC 参考对齐到实测位置。标定和单独写 MIT 的命令见[调试入口](../src/openarm_mit_bringup/README.md#调试用-mit-直发)。
+使能后两个上线入口默认保持双臂 JTC 激活。`openarm_mode` 只切换控制律，恢复 impedance 前会把 JTC 参考对齐到实测位置。标定和单独写 MIT 的命令见[调试入口](../src/openarm_mit_bringup/README.md#调试用-mit-直发)。
 
 ## 2. VR 遥操作
 
-在终端 1 按第 1 节启动控制链。两个入口默认都启动对应臂型的 `openarm_vr_ik`。等默认回零完成，结束正在执行的轨迹，保持两侧 JTC 激活。在终端 2 启动头显 dataflow。
+在终端 1 按第 1 节启动控制链。两个入口默认都启动对应臂型的 `openarm_vr_ik`。真机完成电机使能后，结束正在执行的轨迹，保持两侧 JTC 激活。在终端 2 启动头显 dataflow。
 
 ```bash
 vr_teleop/scripts/run.sh v1 webxr

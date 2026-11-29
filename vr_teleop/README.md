@@ -19,7 +19,7 @@ Quest → webxr → vr-ros2-pub → /vr/webxr/{right,left}/target → openarm_vr
 source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
 
-# 终端 2，启动回零成功后启动头显输入
+# 终端 2，控制链就绪后启动头显输入
 adb reverse tcp:8443 tcp:8443
 vr_teleop/scripts/run.sh v1 webxr
 ```

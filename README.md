@@ -20,7 +20,7 @@ flowchart LR
         jtc --> mit[MIT]
         ik -->|开度| gripper[夹爪控制器]
     end
-    home[启动回零] -->|FollowJointTrajectory| jtc
+    home[手动回零] -->|FollowJointTrajectory| jtc
     care[护理动作] -->|JointTrajectory| jtc
     skills[技能服务] --> moveit
     moveit[MoveIt] -->|FollowJointTrajectory| jtc
@@ -53,7 +53,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 ```
 
 ```bash
-# 终端 2 启动脚本目标。回零完成后，在另一终端请求使能
+# 终端 2 启动脚本目标，在另一终端请求 VR 接管
 source setup.bash
 ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
 ```
@@ -73,24 +73,25 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    openarm-can-health can0 3 8
    ```
 
-2. 在终端 1 启动 v1 控制链和 IK。**`use_fake_hardware` 默认是 `true`，真机必须显式传 `false`。硬件首拍保持实测姿态，七个控制器激活后，默认向双臂和夹爪发送归零目标。回零程序等待各 action 返回，不判定实际到位，也不检查路径碰撞，先清空双臂运动范围和夹爪。`home:=false` 跳过回零。运行期反馈超时默认停机并失能该侧。**
+2. 在终端 1 启动 v1 控制链和 IK。真机须显式传入 `use_fake_hardware:=false`。启动时电机失能，承托好双臂。运行期反馈超时默认失能该侧。
 
    ```bash
    source setup.bash
    ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
    ```
 
-3. 等 `openarm_home` 输出 `Startup homing complete`，在终端 2 确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，确认两侧 MIT 均为链式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
+3. 在终端 2 请求电机使能，确认左右反馈均为 `enabled`，再确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，确认两侧 MIT 均为链式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
 
    ```bash
    source setup.bash
+   ros2 run openarm_mit_bringup openarm_enable enable
    ros2 control list_controllers
    adb reverse tcp:8443 tcp:8443
    vr_teleop/scripts/run.sh v1 webxr
    ```
 
 4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**，再按右手 **B** 请求使能。移动手柄控制同侧手臂，扳机从释放到按到底对应夹爪从全开到全闭。
-5. 按一次右手 **B** 暂停遥操作，头显会话和视频继续运行。IK 向两侧 JTC 各发一次零速终点后停止输出，此时可执行 MoveIt 轨迹。结束轨迹后，再按一次 **B**，双手目标新鲜时 IK 从实测位置重新接管。关闭系统时先在终端 2 按 Ctrl+C 结束 dataflow，再关闭 bringup。
+5. 按一次右手 **B** 暂停遥操作，头显会话和视频继续运行。IK 向两侧 JTC 各发一次零速终点后停止输出，此时可执行 MoveIt 轨迹。结束轨迹后，再按一次 **B**，双手目标新鲜时 IK 从实测位置重新接管。关闭系统时先结束 dataflow，承托双臂，执行 `ros2 run openarm_mit_bringup openarm_enable disable` 后再关闭 bringup。
 
 需要 MoveIt 时，在第 2 步选用自带控制链和 IK 的 `openarm_mit_moveit.launch.py`，详见[启动与操作](docs/OPERATION.zh-CN.md#加-moveit)。
 

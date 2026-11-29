@@ -16,8 +16,8 @@ cd /home/minipc/openarm && source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
 ```
 
-- [ ] 硬件激活后双臂保持当前姿态不下落。
-- [ ] 观察双臂与夹爪回零，等待 `Startup homing complete`。
+- [ ] 承托双臂，确认启动时电机失能，双臂与夹爪无主动运动。
+- [ ] 执行 `ros2 run openarm_mit_bringup openarm_enable enable`，确认两侧报告 `enabled` 且从当前姿态保持。
 - [ ] `ros2 control list_controllers --chained-interfaces` 显示两侧 JTC active，且各自占用同侧 MIT 的参考接口。
 
 ## 2. 护理动作播放器（低速）
@@ -42,6 +42,8 @@ cd conversation_app && uv run nurse-conversation --backend scripted --profile ba
 
 ```bash
 ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=false rviz:=false
+# 在另一个已加载工作区环境的终端
+ros2 run openarm_mit_bringup openarm_enable enable
 ros2 launch openarm_skills skill_server.launch.py
 cd conversation_app && uv run nurse-conversation --backend scripted --profile demo --text
 ```
@@ -78,5 +80,5 @@ PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-convers
 ## 6. 收尾
 
 - [ ] 两个 Profile 的 `speed_scale` 改回 `0.8`。
-- [ ] 先停 App 与动作服务，再 Ctrl+C 停 bringup；确认关停时手臂不下落。
+- [ ] 先停 App 与动作服务，承托双臂，执行 `openarm_enable disable` 并确认两侧均已失能，再关闭 bringup。
 - [ ] 把每项结果（通过／异常及现象）记在本文件末尾或另附记录。

@@ -32,7 +32,7 @@ scripted_target ─────┘                                      ├→ J
 
 ## 接管、跟踪与退出
 
-`home:=true` 时，bringup 在回零流程完成后启动 IK。IK 默认暂停。接管需要两侧 JTC active、MIT active 且链式、控制律为 `impedance`、新鲜的关节测量和 JTC 参考、双手有效目标。Jazzy 的锁存 `/controller_manager/activity` 通知生命周期变化，`/controller_manager/list_controllers` 每 0.5 s 核实链式状态，结果最多使用 1 s。
+bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enable enable` 使能电机。IK 默认暂停。接管需要两侧 JTC active、MIT active 且链式、控制律为 `impedance`、新鲜的关节测量和 JTC 参考、双手有效目标。Jazzy 的锁存 `/controller_manager/activity` 通知生命周期变化，`/controller_manager/list_controllers` 每 0.5 s 核实链式状态，结果最多使用 1 s。
 
 - `header.frame_id` 为 `vr_arm_origin`。IK 按 `header.stamp` 的采样年龄核验目标，拒绝零戳、未来戳、过期戳和无效位姿。WebXR 使用头显与控制主机共同的 Unix 时间基准，设备须校时。平滑重发沿用原戳。
 - 首次接管从实测同步求解器，从 JTC 当前参考限速输出。单手失联时保持最后发送的七轴参考和最近实测开度。该侧恢复时用实测重同步求解器，从保持参考限步衔接。
@@ -84,7 +84,7 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
 ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 ```
 
-独立调试时可在 bringup 命令末尾加 `vr_ik:=false`，然后单独启动 IK。`arm` 可选 `v1`（默认）或 `v2`，`ik` 默认为 `true`，`scripted` 默认为 `false`，同一 launch 中 `scripted:=true` 会同时选择脚本源。独立启动应在回零成功之后。
+独立调试时可在 bringup 命令末尾加 `vr_ik:=false`，然后单独启动 IK。`arm` 可选 `v1`（默认）或 `v2`，`ik` 默认为 `true`，`scripted` 默认为 `false`，同一 launch 中 `scripted:=true` 会同时选择脚本源。独立启动时先启动控制链。
 
 ```bash
 ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1
