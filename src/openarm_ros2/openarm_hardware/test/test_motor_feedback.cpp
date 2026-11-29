@@ -69,15 +69,18 @@ TEST(MotorFeedback, UnknownGripperFailsHardwareInitialization) {
 }
 
 std::vector<std::string> messages;
+std::vector<int> levels;
 rcutils_logging_output_handler_t captureMessages() {
   EXPECT_EQ(rcutils_logging_initialize(), RCUTILS_RET_OK);
   messages.clear();
+  levels.clear();
   const auto previous = rcutils_logging_get_output_handler();
-  rcutils_logging_set_output_handler([](const rcutils_log_location_t*, int, const char*,
+  rcutils_logging_set_output_handler([](const rcutils_log_location_t*, int severity, const char*,
                                         rcutils_time_point_value_t, const char* fmt, va_list* args) {
     char text[256];
     std::vsnprintf(text, sizeof(text), fmt, *args);
     messages.emplace_back(text);
+    levels.push_back(severity);
   });
   return previous;
 }
@@ -91,9 +94,10 @@ class MotorFeedbackBus : public testing::Test {
     close(fd[1]);
   }
   void configure(TimeoutAction action, size_t count = 2, bool can_fd = true,
-                 double hand_ratio = PARALLEL_MOTOR_RAD_PER_M) {
+                 double hand_ratio = PARALLEL_MOTOR_RAD_PER_M,
+                 int warning_cycles = DEFAULT_MISSING_WARNING_CYCLES) {
     fd_mode = can_fd;
-    bus.emplace(fd[0], can_fd, stats, 20ms, action);
+    bus.emplace(fd[0], can_fd, stats, 20ms, action, warning_cycles);
     motors.reserve(count);
     for (size_t i = 0; i < count; ++i) {
       const auto type = i < 2 ? MotorType::DM8009 : i < 4 ? MotorType::DM4340 : MotorType::DM4310;
@@ -157,7 +161,7 @@ class MotorFeedbackBus : public testing::Test {
     expectMit(i, {axis.kp, axis.kd, measured * axis.motor_per_joint, 0.0, 0.0});
   }
   void enterActive() {
-    replyAll();
+    for (size_t i = 0; i < motors.size(); ++i) inject(feedback(i, 0));
     ASSERT_TRUE(bus->activate());
     for (const auto& m : motors) expectPacket(CanPacketEncoder::create_enable_command(m));
   }
@@ -195,7 +199,7 @@ TEST_F(MotorFeedbackBus, ActivationRejectsStaleAndMalformedSamplesAndNamesMissin
   configure(TimeoutAction::Stop, 3);
   inject(feedback(1));
   std::this_thread::sleep_for(25ms);  // This frame has been sitting in the kernel queue.
-  inject(feedback(0));
+  inject(feedback(0, 0));
   auto short_frame = feedback(2);
   short_frame.len = 4;
   inject(short_frame);
@@ -212,9 +216,37 @@ TEST_F(MotorFeedbackBus, ActivationRejectsStaleAndMalformedSamplesAndNamesMissin
   ASSERT_GE(messages.size(), 2u);
   EXPECT_NE(messages.front().find("joint2, joint3"), std::string::npos);
   EXPECT_NE(messages.front().find("unmatched 1, last ID 0x53"), std::string::npos);
-  expectDisable();
+  expectSilent();
   bus->log_diagnostics();
   EXPECT_NE(messages.back().find("last CAN ID 0x53"), std::string::npos);
+}
+
+TEST_F(MotorFeedbackBus, DisabledDrivesPollAndNeverReplayAnEnableWhenMissingAxisReconnects) {
+  using State = openarm_control_msgs::msg::DriveState;
+  configure(TimeoutAction::Stop);
+  inject(feedback(0, 1));  // Powered before the process started.
+  ASSERT_TRUE(bus->read());
+  expectPacket(CanPacketEncoder::create_disable_command(motors[0]));
+  for (const auto& m : motors) expectPacket(CanPacketEncoder::create_refresh_command(m));
+  inject(feedback(0, 0));
+  ASSERT_FALSE(bus->activate());
+  EXPECT_EQ(bus->feedback().missing, 2);
+  inject(feedback(1, 0));
+  ASSERT_TRUE(bus->read());
+  EXPECT_EQ(bus->feedback().state, State::DISABLED);
+  ASSERT_TRUE(bus->write());
+  expectSilent();
+  bus->release({"joint1/position"}, {});
+  EXPECT_FALSE(bus->activate());  // Old references must be released before rearming.
+  bus->release({}, {"joint1/position"});
+  ASSERT_TRUE(bus->activate());
+  EXPECT_EQ(bus->feedback().state, State::ENABLING);
+  for (const auto& m : motors) expectPacket(CanPacketEncoder::create_enable_command(m));
+  replyAll();
+  ASSERT_TRUE(bus->read());
+  EXPECT_EQ(bus->feedback().state, State::ENABLED);
+  EXPECT_TRUE(bus->activate());  // Repeating enable leaves the current session intact.
+  expectSilent();
 }
 
 TEST_F(MotorFeedbackBus, StaleQueueCannotRefreshRunningWatchdog) {
@@ -222,7 +254,7 @@ TEST_F(MotorFeedbackBus, StaleQueueCannotRefreshRunningWatchdog) {
   enterActive();
   replyAll();
   std::this_thread::sleep_for(25ms);
-  EXPECT_FALSE(bus->read());
+  EXPECT_TRUE(bus->read());
   EXPECT_EQ(bus->axes[0].valid_samples, 1u);
   expectDisable();
 }
@@ -233,7 +265,7 @@ TEST_F(MotorFeedbackBus, EnabledConfirmationHasABoundedDeadlineDespiteFreshDisab
   // Pass the startup deadline, then provide a fresh DISABLED response.
   std::this_thread::sleep_for(310ms);
   inject(feedback(0, 0));
-  EXPECT_FALSE(bus->read());
+  EXPECT_TRUE(bus->read());
   drainTx();
   EXPECT_TRUE(bus->disabling());
   EXPECT_TRUE(bus->write());
@@ -245,15 +277,13 @@ TEST_F(MotorFeedbackBus, EnabledReplyAfterDeadlineCannotRetroactivelyConfirmActi
   enterActive();
   std::this_thread::sleep_for(310ms);
   replyAll();
-  EXPECT_FALSE(bus->read());
+  EXPECT_TRUE(bus->read());
   expectDisable();
 }
 
-TEST_F(MotorFeedbackBus, ReenableRequiresFreshDisabledStateAndCooldown) {
+TEST_F(MotorFeedbackBus, EnableRetriesOnlyDuringExplicitRequest) {
   configure(TimeoutAction::Warn, 1);
   enterActive();
-  replyAll();
-  ASSERT_TRUE(bus->read());
   std::this_thread::sleep_for(105ms);
   inject(feedback(0, 0));
   ASSERT_TRUE(bus->read());
@@ -261,9 +291,11 @@ TEST_F(MotorFeedbackBus, ReenableRequiresFreshDisabledStateAndCooldown) {
   inject(feedback(0, 0));
   ASSERT_TRUE(bus->read());
   expectSilent();
-  std::this_thread::sleep_for(105ms);
+  replyAll();
   ASSERT_TRUE(bus->read());
-  expectSilent();
+  inject(feedback(0, 0));  // A motor reset after it confirmed ENABLED.
+  ASSERT_TRUE(bus->read());
+  expectDisable();
 }
 
 TEST_F(MotorFeedbackBus, ReleaseResetsOnlyUnclaimedInterfacesDuringGravityHandoff) {
@@ -351,6 +383,82 @@ TEST_F(MotorFeedbackBus, WarnSubmitsOnlyTransitionsWithoutLoggingOrAllocatingInR
   EXPECT_TRUE(messages.empty());
   bus->log_diagnostics();
   EXPECT_EQ(messages.size(), 4u);  // Fault, timeout, enabled and recovery.
+}
+
+TEST_F(MotorFeedbackBus, MissingMotorsWarnEveryHundredControlReadsUntilEachRecovers) {
+  configure(TimeoutAction::Stop);
+  auto previous = captureMessages();
+  RCPPUTILS_SCOPE_EXIT(rcutils_logging_set_output_handler(previous));
+  std::this_thread::sleep_for(25ms);
+  for (int i = 0; i < 100; ++i) ASSERT_TRUE(bus->read(false));
+  for (int cycle = 1; cycle <= 300; ++cycle) {
+    if (cycle > 100) inject(feedback(0, 0));
+    if (cycle > 200) inject(feedback(1, 0));
+    ASSERT_TRUE(bus->read());
+    bus->log_diagnostics();
+    const size_t expected = cycle == 100 ? 2 : cycle == 200 ? 1 : 0;
+    ASSERT_EQ(messages.size(), expected) << cycle;
+    for (size_t i = 0; i < expected; ++i) {
+      EXPECT_EQ(levels[i], RCUTILS_LOG_SEVERITY_WARN);
+      EXPECT_NE(messages[i].find(cycle == 200 || i == 1 ? "joint2" : "joint1"), std::string::npos);
+    }
+    messages.clear();
+    levels.clear();
+  }
+}
+
+TEST_F(MotorFeedbackBus, RunningTimeoutRepeatsThroughDisableAndSkipsConfirmedAxis) {
+  configure(TimeoutAction::Warn, 2, true, PARALLEL_MOTOR_RAD_PER_M, 3);
+  enterActive();
+  replyAll();
+  ASSERT_TRUE(bus->read());
+  bus->log_diagnostics();
+  std::this_thread::sleep_for(25ms);
+  auto previous = captureMessages();
+  RCPPUTILS_SCOPE_EXIT(rcutils_logging_set_output_handler(previous));
+  for (int tick = 0; tick <= 9; ++tick) {
+    if (tick == 4) {
+      bus->request_disable();
+      inject(feedback(0, 0));
+      bus->service_disable();
+      ASSERT_TRUE(bus->disabling());
+    }
+    if (tick < 4) inject(feedback(0));
+    ASSERT_TRUE(bus->read());
+    bus->log_diagnostics();
+    ASSERT_EQ(messages.size(), tick % 3 == 0 ? 1u : 0u) << tick;
+    if (!messages.empty()) {
+      EXPECT_NE(messages[0].find("joint2: feedback timeout"), std::string::npos);
+    }
+    messages.clear();
+  }
+}
+
+TEST(MotorFeedback, MissingPortReportsErrorsImmediatelyAndEveryHundredReads) {
+  using State = openarm_control_msgs::msg::DriveState;
+  openarm::canbus::BusStatus stats;
+  MotorBus bus("oa_test_absent", true, stats, 20ms, TimeoutAction::Stop, 100, rclcpp::get_logger("OpenArmHW.left"));
+  bus.axes.emplace_back(Motor(MotorType::DM8009, 1, 0x11), "joint1", 1.0, 30.0, 0.3);
+  auto previous = captureMessages();
+  RCPPUTILS_SCOPE_EXIT(rcutils_logging_set_output_handler(previous));
+  ASSERT_TRUE(bus.read(false));
+  for (int cycle = 0; cycle <= 200; ++cycle) {
+    if (cycle) {
+      ASSERT_TRUE(bus.read());
+    }
+    ASSERT_FALSE(bus.activate());
+    bus.request_disable();
+    ASSERT_TRUE(bus.write());
+    ASSERT_EQ(bus.feedback().state, State::UNCONFIRMED);
+    ASSERT_EQ(bus.feedback().missing, 1);
+    bus.log_diagnostics();
+    ASSERT_EQ(messages.size(), cycle % 100 == 0 ? 1u : 0u) << cycle;
+    if (!messages.empty()) {
+      EXPECT_EQ(levels.back(), RCUTILS_LOG_SEVERITY_ERROR);
+      EXPECT_NE(messages.back().find("CAN port oa_test_absent offline"), std::string::npos);
+    }
+    messages.clear();
+  }
 }
 
 TEST_F(MotorFeedbackBus, BusOffAndRxSystemErrorStopImmediately) {
@@ -455,7 +563,8 @@ TEST_F(MotorFeedbackBus, UnconfirmedDisableStopsRetryingAtDeadlineAndBlocksReact
   bus->service_disable();
   EXPECT_FALSE(bus->disabling());
   expectSilent();
-  EXPECT_FALSE(bus->read());  // Propagate the worker fault even in INACTIVE.
+  EXPECT_TRUE(bus->read());  // Offline motors keep the manager and polling alive.
+  expectPacket(CanPacketEncoder::create_refresh_command(motors[0]));
   bus->deactivate();  // The error transition must not restart the expired retry window.
   expectSilent();
   replyAll();
@@ -476,9 +585,10 @@ TEST_P(NonfiniteCommand, NoSaturatedFrameEvenInWarnMode) {
 INSTANTIATE_TEST_SUITE_P(MitFields, NonfiniteCommand,
     testing::Values(&MITParam::q, &MITParam::dq, &MITParam::tau, &MITParam::kp, &MITParam::kd));
 
-TEST(MotorFeedback, MalformedAndOutOfRangeGainsFailBeforeOpeningSocket) {
+TEST(MotorFeedback, InvalidHardwareParametersFailBeforeOpeningSocket) {
   for (auto entry : {std::pair{"kp1", "10x"}, {"kp_hand", "inf"}, {"kd3", "nan"},
-                     {"kp2", "501"}, {"kd_hand", "5.1"}, {"kd1", "-1"}}) {
+                     {"kp2", "501"}, {"kd_hand", "5.1"}, {"kd1", "-1"},
+                     {"missing_motor_warning_cycles", "0"}, {"can_interface", ""}}) {
     hardware_interface::HardwareInfo info;
     info.type = "system";
     info.hardware_parameters[entry.first] = entry.second;

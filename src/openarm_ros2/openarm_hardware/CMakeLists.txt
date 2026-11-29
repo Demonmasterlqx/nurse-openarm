@@ -23,6 +23,8 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(Boost REQUIRED)
 find_package(hardware_interface REQUIRED)
+find_package(openarm_control_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(pluginlib REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rclcpp_lifecycle REQUIRED)
@@ -49,6 +51,8 @@ target_link_libraries(${PROJECT_NAME}
 
 ament_target_dependencies(${PROJECT_NAME}
   hardware_interface
+  openarm_control_msgs
+  std_msgs
   pluginlib
   rclcpp
   rclcpp_lifecycle
@@ -77,6 +81,8 @@ ament_export_libraries(
 ament_export_dependencies(
   Boost
   hardware_interface
+  openarm_control_msgs
+  std_msgs
   OpenArmCAN
   pluginlib
   rclcpp

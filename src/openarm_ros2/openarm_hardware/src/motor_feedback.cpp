@@ -3,12 +3,17 @@
 #include "openarm_hardware/motor_feedback.hpp"
 
 #include <linux/can/error.h>
+#include <net/if.h>
+#include <net/if_arp.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <cmath>
+#include <limits>
 #include <system_error>
 #include <utility>
 
@@ -17,11 +22,36 @@
 namespace openarm_hardware {
 namespace {
 using namespace std::chrono_literals;
+using DriveState = openarm_control_msgs::msg::DriveState;
 using Payload = std::array<uint8_t, 8>;
 constexpr Payload enable{255, 255, 255, 255, 255, 255, 255, 0xfc};
 constexpr Payload disable{255, 255, 255, 255, 255, 255, 255, 0xfd};
 constexpr auto activation_timeout = 300ms;
 constexpr auto reenable_interval = 100ms;
+
+bool port_unavailable(int error) {
+  return error == ENODEV || error == ENXIO || error == ENETDOWN;
+}
+
+int bind_port(int fd, const std::string& name, bool can_fd) {
+  ifreq link{};
+  std::strncpy(link.ifr_name, name.c_str(), IFNAMSIZ - 1);
+  if (ioctl(fd, SIOCGIFHWADDR, &link) < 0) return errno;
+  if (link.ifr_hwaddr.sa_family != ARPHRD_CAN) return EPROTOTYPE;
+  if (ioctl(fd, SIOCGIFFLAGS, &link) < 0) return errno;
+  if (!(link.ifr_flags & IFF_UP)) return ENETDOWN;
+  if (ioctl(fd, SIOCGIFINDEX, &link) < 0) return errno;
+  sockaddr_can addr{};
+  addr.can_family = AF_CAN;
+  addr.can_ifindex = link.ifr_ifindex;
+  const int enabled = 1;
+  const can_err_mask_t mask = CAN_ERR_TX_TIMEOUT | CAN_ERR_CRTL | CAN_ERR_ACK | CAN_ERR_BUSOFF | CAN_ERR_RESTARTED;
+  if ((can_fd && setsockopt(fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &enabled, sizeof(enabled)) < 0) ||
+      setsockopt(fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &mask, sizeof(mask)) < 0 ||
+      setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &enabled, sizeof(enabled)) < 0 ||
+      bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) return errno;
+  return 0;
+}
 
 // The SDK's MIT encoder returns an owning vector. Keep its wire format and
 // quantization, using the SDK's per-motor limits and a fixed payload.
@@ -43,17 +73,25 @@ Payload mit_payload(const Motor& motor, const MITParam& cmd) {
 }  // namespace
 
 MotorAxis::MotorAxis(const Motor& device, std::string joint, double ratio, double p, double d)
-    : motor(device), name(std::move(joint)), motor_per_joint(ratio), kp(p), kd(d),
+    : motor(device), name(std::move(joint)), position_interface(name + "/position"), motor_per_joint(ratio), kp(p), kd(d),
       refresh(openarm::damiao_motor::CanPacketEncoder::create_refresh_command(motor)) {
+  measured.position = measured.velocity = measured.effort = std::numeric_limits<double>::quiet_NaN();
   hold(0.0);
 }
 
 void MotorAxis::hold(double position) { command = {kp, kd, position, 0.0, 0.0}; }
 
+MotorBus::MotorBus(std::string interface, bool can_fd, openarm::canbus::BusStatus& bus_status,
+                   std::chrono::milliseconds timeout, TimeoutAction action, int missing_warning_cycles, rclcpp::Logger logger)
+    : interface_(std::move(interface)), can_fd_(can_fd), bus_status_(bus_status), timeout_(timeout), action_(action),
+      logger_(std::move(logger)), missing_warning_cycles_(missing_warning_cycles), decode_buffer_(8) {
+  for (auto& stamp : feedback_at_) stamp.store(Clock::now().time_since_epoch().count());
+}
+
 MotorBus::MotorBus(int fd, bool can_fd, openarm::canbus::BusStatus& bus_status,
-                   std::chrono::milliseconds timeout, TimeoutAction action)
-    : fd_(fd), can_fd_(can_fd), bus_status_(bus_status), timeout_(timeout), action_(action),
-      logger_(rclcpp::get_logger("OpenArmHW")), decode_buffer_(8) {
+                   std::chrono::milliseconds timeout, TimeoutAction action, int missing_warning_cycles)
+    : MotorBus({}, can_fd, bus_status, timeout, action, missing_warning_cycles, rclcpp::get_logger("OpenArmHW")) {
+  fd_ = fd;
   const int enabled = 1;
   if (setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMPNS, &enabled, sizeof(enabled)) < 0)
     throw std::system_error(errno, std::generic_category(), "SO_TIMESTAMPNS");
@@ -62,6 +100,77 @@ MotorBus::MotorBus(int fd, bool can_fd, openarm::canbus::BusStatus& bus_status,
 MotorBus::~MotorBus() {
   exiting_ = true;
   if (worker_.joinable()) worker_.join();
+  if (!interface_.empty() && fd_ >= 0) close(fd_);
+}
+
+bool MotorBus::open_port() {
+  const auto now = Clock::now();
+  if (now >= next_open_) {
+    const int fd = socket(AF_CAN, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, CAN_RAW);
+    const int error = fd < 0 ? errno : bind_port(fd, interface_, can_fd_);
+    if (!error) {
+      fd_ = fd;
+      for (size_t i = 0; i < axes.size(); ++i) {
+        feedback_at_[i].store(now.time_since_epoch().count());
+        axes[i].last_warning_cycle = read_cycle_;
+      }
+      if (std::exchange(port_error_, 0)) {
+        report(Event::PortRecovered, 0);
+        begin_disable();  // A disconnected drive may still be powered.
+      }
+      return true;
+    }
+    if (fd >= 0) close(fd);
+    if (!port_unavailable(error)) {
+      report(Event::PortOpenError, 0, error);
+      return false;
+    }
+    if (!port_error_) {
+      report(Event::PortOffline, 0, error);
+      last_port_report_ = read_cycle_;
+    }
+    port_error_ = error;
+    next_open_ = now + 100ms;
+  }
+  if (read_cycle_ - last_port_report_ >= missing_warning_cycles_) {
+    report(Event::PortOffline, 0, port_error_);
+    last_port_report_ = read_cycle_;
+  }
+  return true;
+}
+
+void MotorBus::record_port_error(int error) {
+  if (interface_.empty()) return;
+  if (port_unavailable(error)) port_error_ = error;
+  if (error == EINVAL) {
+    // An unregistered RAW socket can report EINVAL on send after its pending ENODEV was consumed.
+    sockaddr_can bound{};
+    socklen_t len = sizeof(bound);
+    if (getsockname(fd_, reinterpret_cast<sockaddr*>(&bound), &len) == 0 && !bound.can_ifindex)
+      port_error_ = ENODEV;
+  }
+}
+
+void MotorBus::port_lost() {
+  close(fd_);
+  fd_ = -1;
+  active_ = false;
+  revoked_ = true;
+  bus_off_ = lost_enable_ = false;
+  rx_error_ = 0;
+  const auto now = Clock::now();
+  const double unknown = std::numeric_limits<double>::quiet_NaN();
+  for (auto& axis : axes) {
+    axis.last_sample.reset();
+    axis.measured = {unknown, unknown, unknown};
+    axis.disabled_confirmed = axis.timed_out = axis.tx_fault = false;
+    axis.tx_failure.reset();
+    axis.next_enable = {};
+    axis.enable_deadline = {};
+  }
+  next_open_ = now + 100ms;
+  last_port_report_ = read_cycle_;
+  report(Event::PortOffline, 0, port_error_);
 }
 
 void MotorBus::start_worker() {
@@ -75,6 +184,7 @@ void MotorBus::start_worker() {
 }
 
 int MotorBus::send(uint32_t id, const uint8_t* data, size_t length) {
+  if (port_error_) return port_error_;
   canfd_frame frame{};
   frame.can_id = id;
   frame.len = length;
@@ -87,6 +197,7 @@ int MotorBus::send(uint32_t id, const uint8_t* data, size_t length) {
   }
   const int error = errno;
   bus_status_.record_write_failure(error);
+  record_port_error(error);
   return error;
 }
 
@@ -98,8 +209,10 @@ void MotorBus::log_diagnostics() {
   static constexpr const char* descriptions[]{"motor status", "feedback timeout", "feedback recovered",
       "ENABLED confirmation timeout", "enable send errno", "persistent send error", "receive errno", "CAN bus-off", "nonfinite MIT command"};
   const int missing = activation_failure_.exchange(-1);
-  if (missing == -2) {
-    RCLCPP_ERROR(logger_, "Activation refused until the disable transition is resolved (unmatched %lu, last ID 0x%X)",
+  if (missing == -3) {
+    RCLCPP_WARN(logger_, "Activation refused, waiting for motion controllers to release position interfaces");
+  } else if (missing == -2) {
+    RCLCPP_WARN(logger_, "Activation refused until the disable transition is resolved (unmatched %lu, last ID 0x%X)",
                  unmatched_.load(), last_unmatched_.load());
   } else if (missing >= 0) {
     std::string names;
@@ -109,12 +222,21 @@ void MotorBus::log_diagnostics() {
         names += axes[i].name;
       }
     }
-    RCLCPP_ERROR(logger_, "Activation refused, missing fresh/ready feedback: [%s], unmatched %lu, last ID 0x%X",
+    RCLCPP_WARN(logger_, "Activation refused, missing fresh/ready feedback: [%s], unmatched %lu, last ID 0x%X",
                  names.c_str(), unmatched_.load(), last_unmatched_.load());
   }
   Diagnostic d;
   for (int i = 0; i < 8 && diagnostics_.pop(d); ++i) {
-    RCLCPP_WARN(logger_, "%s: %s (%d)", axes[d.axis].name.c_str(), descriptions[static_cast<int>(d.event)], d.detail);
+    if (d.event == Event::PortOffline || d.event == Event::PortOpenError) {
+      RCLCPP_ERROR(logger_, "CAN port %s %s: %s (errno %d)", interface_.c_str(),
+                   d.event == Event::PortOffline ? "offline" : "open failed", strerror(d.detail), d.detail);
+    } else if (d.event == Event::PortRecovered) {
+      RCLCPP_INFO(logger_, "CAN port %s reconnected, requesting DISABLED feedback", interface_.c_str());
+    } else {
+      const auto& axis = axes[d.axis];
+      RCLCPP_WARN(logger_, "%s: %s (%d), motor ID 0x%02X", axis.name.c_str(),
+                  descriptions[static_cast<int>(d.event)], d.detail, axis.motor.get_send_can_id());
+    }
   }
   if (auto dropped = dropped_.exchange(0)) RCLCPP_WARN(logger_, "Dropped %lu diagnostics", dropped);
   const auto count = unmatched_.load();
@@ -124,37 +246,67 @@ void MotorBus::log_diagnostics() {
   }
 }
 
+MotorBus::Feedback MotorBus::feedback() const {
+  if (disabling() || port_error_ || fd_ < 0) return {DriveState::UNCONFIRMED, static_cast<uint8_t>((1u << axes.size()) - 1)};
+  const auto now = Clock::now();
+  uint8_t missing = 0;
+  for (size_t i = 0; i < axes.size(); ++i) {
+    const auto& axis = axes[i];
+    const bool confirmed = active_ ? axis.status == 1 && axis.enable_deadline == Clock::time_point{}
+                                   : axis.status == 0;
+    if (!axis.last_sample || now - *axis.last_sample > timeout_ || !confirmed) missing |= 1u << i;
+  }
+  if (active_) return {missing ? DriveState::ENABLING : DriveState::ENABLED, missing};
+  return {missing ? DriveState::UNCONFIRMED : DriveState::DISABLED, missing};
+}
+
 bool MotorBus::activate() {
-  if (disabling() || disable_fault_) {
+  if (disabling()) {
+    activation_failure_.store(-2);
+    return false;
+  }
+  if (fd_ < 0 || port_error_) return false;
+  if (active_) return true;
+  // Controllers from the previous session must release their references before rearming.
+  if (claimed_positions_) {
+    activation_failure_.store(-3);
+    return false;
+  }
+  if (disable_fault_) {
     activation_failure_.store(-2);
     return false;
   }
   const bool received = receive(Phase::Activating);
+  if (port_error_) return false;
   const auto now = Clock::now();
   int missing = 0;
   for (size_t i = 0; i < axes.size(); ++i) {
     const auto& axis = axes[i];
     if (!axis.last_sample || now - *axis.last_sample > timeout_ ||
-        (revoked_ && !axis.disabled_confirmed) || axis.status > 1) {
+        axis.status != 0) {
       missing |= 1 << i;
     }
   }
   if (!received || missing || (bus_off_ && action_ == TimeoutAction::Stop)) {
     activation_failure_.store(missing);
-    begin_disable();
+    if (!received || bus_off_ || std::any_of(axes.begin(), axes.end(), [](const auto& axis) {
+          return axis.last_sample && axis.status != 0;
+        })) begin_disable();
     return false;
   }
   revoked_ = false;
   for (auto& axis : axes) {
     axis.hold(axis.measured.position);
+    const auto sent = std::chrono::system_clock::now();
     const int error = send(axis.motor.get_send_can_id(), enable.data(), enable.size());
+    if (port_error_) return false;
     if (error) {
       report(Event::EnableSend, &axis - axes.data(), error);
       activation_failure_.store(1 << (&axis - axes.data()));
       deactivate();
       return false;
     }
-    axis.enable_sent = std::chrono::system_clock::now();
+    axis.enable_sent = sent;
     axis.enable_deadline = now + activation_timeout;
     axis.next_enable = now + reenable_interval;
     axis.tx_failure.reset();
@@ -166,15 +318,21 @@ bool MotorBus::activate() {
 }
 
 void MotorBus::send_disable(MotorAxis& axis) {
+  // A fast peer can answer before the send syscall returns.
+  const auto sent = std::chrono::system_clock::now();
   axis.disable_errno = send(axis.motor.get_send_can_id(), disable.data(), disable.size());
   ++axis.disable_attempts;
   if (axis.disable_errno) ++axis.disable_failures;
   if (!axis.disable_errno && axis.disable_sent == std::chrono::system_clock::time_point{})
-    axis.disable_sent = std::chrono::system_clock::now();
+    axis.disable_sent = sent;
+}
+
+void MotorBus::request_disable() {
+  if (!disabling() && fd_ >= 0 && !port_error_) begin_disable();
 }
 
 void MotorBus::deactivate() {
-  if (!revoked_) begin_disable();
+  if (!revoked_) request_disable();
 }
 
 void MotorBus::begin_disable() {
@@ -189,6 +347,7 @@ void MotorBus::begin_disable() {
     axis.disable_attempts = axis.disable_failures = 0;
     axis.last_sample.reset();
     send_disable(axis);
+    if (port_error_) return;
   }
   disabling_.store(true);
 }
@@ -196,6 +355,10 @@ void MotorBus::begin_disable() {
 void MotorBus::service_disable() {
   if (!disabling()) return;
   if (!receive(Phase::Disabling)) disable_fault_ = true;
+  if (port_error_) {
+    disabling_.store(false);
+    return;
+  }
   const auto now = Clock::now();
   bool complete = true;
   for (auto& axis : axes) {
@@ -204,15 +367,19 @@ void MotorBus::service_disable() {
       if (now >= next_disable_ && now < disable_deadline_) send_disable(axis);
     }
   }
+  if (port_error_) {
+    disabling_.store(false);
+    return;
+  }
   if (now >= next_disable_) next_disable_ = now + 10ms;
   if (!complete && now < disable_deadline_) return;
-  if (!complete && action_ == TimeoutAction::Stop) disable_fault_ = true;
-  for (const auto& axis : axes) {
+  for (auto& axis : axes) {
     if (axis.disabled_confirmed) {
+      feedback_at_[&axis - axes.data()].store(now.time_since_epoch().count());
       RCLCPP_INFO(logger_, "%s DISABLED confirmed, sends=%u failures=%u last_errno=%d", axis.name.c_str(),
                   axis.disable_attempts, axis.disable_failures, axis.disable_errno);
     } else {
-      RCLCPP_ERROR(logger_, "%s DISABLED unconfirmed, sends=%u failures=%u last_errno=%d", axis.name.c_str(),
+      RCLCPP_WARN(logger_, "%s DISABLED unconfirmed, sends=%u failures=%u last_errno=%d", axis.name.c_str(),
                    axis.disable_attempts, axis.disable_failures, axis.disable_errno);
     }
   }
@@ -237,8 +404,11 @@ bool MotorBus::accept_frame(MotorAxis& axis, const canfd_frame& frame,
   if (age < 0ns || age > timeout_) return true;
   if (revoked_ && axis.disable_sent != std::chrono::system_clock::time_point{} && stamp >= axis.disable_sent)
     axis.disabled_confirmed = state.error_code == 0;
-  if (phase == Phase::Disabling) return true;  // State interfaces remain owned by controller_manager.
   const size_t i = &axis - axes.data();
+  // A confirmed drive receives no more disable retries until regular polling resumes.
+  const auto last_seen = phase == Phase::Disabling && axis.disabled_confirmed ? Clock::time_point::max() : now - age;
+  feedback_at_[i].store(last_seen.time_since_epoch().count(), std::memory_order_relaxed);
+  if (phase == Phase::Disabling) return true;
   if (active_ && axis.status != state.error_code) report(Event::Status, i, state.error_code);
   axis.status = state.error_code;
   ++axis.valid_samples;
@@ -249,6 +419,11 @@ bool MotorBus::accept_frame(MotorAxis& axis, const canfd_frame& frame,
     report(Event::Status, i, axis.status);
     return false;
   }
+  // An already-powered axis may appear at startup or reconnect while output is inhibited.
+  if (phase == Phase::Inactive && axis.status == 1 && now >= axis.next_enable) {
+    send_disable(axis);
+    axis.next_enable = now + 10ms;
+  }
   if (phase != Phase::Active) return true;
   if (axis.timed_out) report(Event::Recovered, i);
   axis.timed_out = false;
@@ -256,8 +431,9 @@ bool MotorBus::accept_frame(MotorAxis& axis, const canfd_frame& frame,
   if (axis.status == 1 && stamp >= axis.enable_sent && *axis.last_sample <= axis.enable_deadline)
     axis.enable_deadline = {};
   if (axis.status == 0) {
-    if (axis.enable_deadline == Clock::time_point{}) axis.enable_deadline = now + activation_timeout;
-    if (now >= axis.next_enable && (now < axis.enable_deadline || action_ == TimeoutAction::Warn)) {
+    if (axis.enable_deadline == Clock::time_point{}) {
+      lost_enable_ = true;  // A previously confirmed drive reset. Re-arming requires a new request.
+    } else if (now >= axis.next_enable && now < axis.enable_deadline) {
       send(axis.motor.get_send_can_id(), enable.data(), enable.size());
       axis.next_enable = now + reenable_interval;
     }
@@ -280,6 +456,8 @@ bool MotorBus::receive(Phase phase) {
       const int error = errno;
       if (error == EINTR) continue;
       if (error == EAGAIN || error == EWOULDBLOCK) { rx_error_ = 0; break; }
+      record_port_error(error);
+      if (port_error_) return true;
       if (rx_error_ != error) report(Event::RxError, 0, error);
       rx_error_ = error;
       return action_ != TimeoutAction::Stop;
@@ -311,6 +489,7 @@ bool MotorBus::receive(Phase phase) {
     std::memcpy(&ts, CMSG_DATA(c), sizeof(ts));
     const std::chrono::system_clock::time_point stamp{std::chrono::seconds(ts.tv_sec) + std::chrono::nanoseconds(ts.tv_nsec)};
     if (!accept_frame(*axis, frame, stamp, phase)) return false;
+    if (port_error_) break;
   }
   return true;
 }
@@ -332,19 +511,55 @@ bool MotorBus::track_send(MotorAxis& axis, int error, Clock::time_point now) {
   return true;
 }
 
-bool MotorBus::read() {
-  if (disabling()) return true;
+void MotorBus::report_missing_feedback(Clock::time_point now) {
+  for (size_t i = 0; i < axes.size(); ++i) {
+    auto& axis = axes[i];
+    const Clock::time_point last_seen{Clock::duration{feedback_at_[i].load(std::memory_order_relaxed)}};
+    if (last_seen >= now - timeout_) continue;
+    const bool first_running_timeout = active_ && !axis.timed_out;
+    if (first_running_timeout || read_cycle_ - axis.last_warning_cycle >= missing_warning_cycles_) {
+      report(Event::Timeout, i);
+      axis.last_warning_cycle = read_cycle_;
+    }
+  }
+}
+
+bool MotorBus::read(bool control_cycle) {
+  if (control_cycle) ++read_cycle_;
+  if (disabling()) {
+    report_missing_feedback(Clock::now());
+    return true;
+  }
   if (std::exchange(disable_fault_, false)) return false;
+  if (fd_ < 0) {
+    if (!open_port()) return false;
+    if (fd_ < 0 || disabling()) return true;
+  }
+  const bool ok = port_error_ || read_feedback();
+  if (!disabling() && port_error_) port_lost();
+  return ok;
+}
+
+bool MotorBus::read_feedback() {
   if (!receive(active_ ? Phase::Active : Phase::Inactive)) {
     deactivate();
     return false;
   }
+  if (port_error_) return true;
+  if (std::exchange(lost_enable_, false)) {
+    deactivate();
+    return true;
+  }
   const auto now = Clock::now();
+  report_missing_feedback(now);
   if (!active_) {
     if (now >= next_refresh_) {
       for (auto& axis : axes) {
         const auto& query = axis.refresh;
-        if (!track_send(axis, send(query.send_can_id, query.data.data(), query.data.size()), now)) return false;
+        const int error = send(query.send_can_id, query.data.data(), query.data.size());
+        if (port_error_) return true;
+        // An unacknowledged query can fill the CAN transmit queue on an empty bus.
+        if (error != ENOBUFS && error != EAGAIN && !track_send(axis, error, now)) return false;
       }
       next_refresh_ = now + std::min(timeout_ / 2, 10ms);
     }
@@ -355,20 +570,19 @@ bool MotorBus::read() {
     if (now - *axis.last_sample > timeout_ && !axis.timed_out) {
       ++axis.timeouts;
       axis.timed_out = true;
-      report(Event::Timeout, i);
-      if (action_ == TimeoutAction::Stop) { deactivate(); return false; }
+      if (action_ == TimeoutAction::Stop) { deactivate(); return true; }
     }
     if (axis.enable_deadline != Clock::time_point{} && now >= axis.enable_deadline) {
       report(Event::EnableTimeout, i);
-      axis.enable_deadline = Clock::time_point::max();
-      if (action_ == TimeoutAction::Stop) { deactivate(); return false; }
+      deactivate();
+      return true;
     }
   }
   return true;
 }
 
 bool MotorBus::write() {
-  if (!active_) return true;
+  if (!active_ || port_error_) return true;
   const auto now = Clock::now();
   for (size_t i = 0; i < axes.size(); ++i) {
     auto& axis = axes[i];
@@ -383,13 +597,22 @@ bool MotorBus::write() {
     }
     if (i == ARM_DOF) cmd.dq = 0.0;
     const auto payload = mit_payload(axis.motor, cmd);
-    if (!track_send(axis, send(axis.motor.get_send_can_id(), payload.data(), payload.size()), now))
-      return false;
+    const int error = send(axis.motor.get_send_can_id(), payload.data(), payload.size());
+    if (port_error_) {
+      port_lost();
+      return true;
+    }
+    if (!track_send(axis, error, now)) return false;
   }
   return true;
 }
 
 void MotorBus::release(const std::vector<std::string>& start, const std::vector<std::string>& stop) {
+  for (size_t i = 0; i < axes.size(); ++i) {
+    const auto& position = axes[i].position_interface;
+    if (std::find(stop.begin(), stop.end(), position) != stop.end()) claimed_positions_ &= ~(1u << i);
+    if (std::find(start.begin(), start.end(), position) != start.end()) claimed_positions_ |= 1u << i;
+  }
   for (const auto& key : stop) {
     if (std::find(start.begin(), start.end(), key) != start.end()) continue;
     const auto split = key.find('/');

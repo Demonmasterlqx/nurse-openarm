@@ -154,5 +154,5 @@ if __name__ == "__main__":
         193,
         __doc__,
         check,
-        launch_args=["home:=false", "vr_ik:=false"],
+        launch_args=["vr_ik:=false"],
     )

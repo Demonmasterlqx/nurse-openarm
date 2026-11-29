@@ -31,7 +31,7 @@ def test_duplicate_can_parameter_fails_before_nodes():
             action.execute(context)
     nodes.assert_not_called()
     assert context.launch_configurations["feedback_timeout_action"] == "stop"
-    assert context.launch_configurations["home"] == "true"
+    assert "home" not in context.launch_configurations
 
 
 def test_generic_system_required(monkeypatch):
@@ -241,36 +241,30 @@ def robot_description(plugin):
     return {'robot_description': f'<robot>{hardware}</robot>'}
 
 
-def test_launch_home_flag_orders_startup(monkeypatch):
+@pytest.mark.parametrize("real", [False, True])
+def test_launch_configures_motion_controllers_without_homing(monkeypatch, real):
     import openarm_mit_common as common
 
     monkeypatch.setattr(common, "Node", lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(common, "RegisterEventHandler", lambda handler: handler)
-    monkeypatch.setattr(
-        common, "OnProcessExit", lambda target_action, on_exit: (target_action, on_exit)
-    )
+    monkeypatch.setattr(common, "OnProcessExit", lambda target_action, on_exit: (target_action, on_exit))
+    plugin = "openarm_hardware/OpenArmHW" if real else "mock_components/GenericSystem"
     follower = object()
+    first, second, _, manager, *measurements, broadcaster = common.control_nodes(
+        1, robot_description(plugin), "gravity", after_controllers=[follower])
+    assert [n.executable for n in measurements] == (["measured_joint_states"] if real else [])
     context = SimpleNamespace(is_shutdown=False)
-    direct = common.control_nodes(1, robot_description("mock_components/GenericSystem"), "gravity", False, after_home=[follower])
-    spawner, ready = direct[0]
-    assert spawner in direct and "hardware_components_initial_state.inactive" not in direct[2].parameters[-1]
-    assert ready(SimpleNamespace(returncode=0), context) == [follower]
-    assert follower not in direct
-    with pytest.raises(RuntimeError, match="activation"):
+    ok = SimpleNamespace(returncode=0)
+    assert broadcaster.arguments == ["joint_state_broadcaster"] and first[0] == broadcaster
+    motion, ready = second
+    assert first[1](ok, context) == [motion]
+    assert ("--inactive" in motion.arguments) == real
+    assert manager.parameters[-1]["left_mit_controller.node_options_args"][-1] == "initial_control_mode:=gravity"
+    actions = ready(ok, context)
+    assert actions[0] is follower
+    assert [a.executable for a in actions[1:]] == (["drive_controllers"] if real else [])
+    with pytest.raises(RuntimeError, match="spawner"):
         ready(SimpleNamespace(returncode=1), context)
-    assert (
-        direct[2].parameters[-1]["left_mit_controller.node_options_args"][-1]
-        == "initial_control_mode:=gravity"
-    )
-    staged = common.control_nodes(1, robot_description("mock_components/GenericSystem"), "gravity", True, after_home=[follower])
-    (spawner, activated), (home, homed) = staged[:2]
-    assert spawner in staged and home not in staged and follower not in staged
-    assert activated(SimpleNamespace(returncode=0), context) == [home]
-    assert home.arguments == ["--control-mode", "gravity"]
-    assert homed(SimpleNamespace(returncode=0), context) == [follower]
-    for stage in (activated, homed):
-        with pytest.raises(RuntimeError, match="Startup"):
-            stage(SimpleNamespace(returncode=1), context)
 
 
 def test_smoke_refuses_existing_manager_before_launch(monkeypatch):
@@ -296,84 +290,6 @@ def test_move_group_shutdown_exception_is_narrow():
         smoke_common.check_exits(before + crash, len(before + crash), 0)
     with pytest.raises(AssertionError, match='robot_state_publisher'):
         smoke_common.check_exits(before + crash + crash.replace('move_group', 'robot_state_publisher'), len(before), 0)
-
-
-@pytest.mark.parametrize('home', ['true', 'false'])
-def test_vr_is_a_controller_ready_follower(home):
-    from launch.actions import IncludeLaunchDescription
-    from openarm_mit_common import launch_description
-    context = LaunchContext()
-    nodes = Mock(return_value=[])
-    actions = launch_description(nodes, 'false').entities
-    for action in actions:
-        if isinstance(action, OpaqueFunction):
-            context.launch_configurations['home'] = home
-            assert action.execute(context) == []
-        else:
-            action.execute(context)
-    deferred = nodes.call_args.kwargs['after_home']
-    assert len(deferred) == 1 and isinstance(deferred[0], IncludeLaunchDescription)
-    assert nodes.call_args.kwargs['home'] == (home == 'true')
-
-
-@pytest.mark.parametrize('home_enabled', [False, True])
-def test_hardware_activation_gates_spawner(monkeypatch, home_enabled):
-    import openarm_mit_common as common
-
-    monkeypatch.setattr(common, 'Node', lambda **kwargs: SimpleNamespace(**kwargs))
-    monkeypatch.setattr(common, 'RegisterEventHandler', lambda handler: handler)
-    monkeypatch.setattr(common, 'OnProcessExit', lambda target_action, on_exit: (target_action, on_exit))
-    follower = object()
-    nodes = common.control_nodes(1, robot_description('openarm_hardware/OpenArmHW'), 'impedance', home_enabled, after_home=[follower])
-    (activation, hardware_ready), (spawner, controllers_ready) = nodes[:2]
-    manager = next(n for n in nodes if getattr(n, 'executable', None) == 'ros2_control_node')
-    assert manager.parameters[-1]['hardware_components_initial_state.inactive'] == activation.arguments == [
-        'openarm_left_hardware_interface', 'openarm_right_hardware_interface']
-    assert activation.executable == 'activate_hardware' and activation in nodes and spawner not in nodes
-    ctx = SimpleNamespace(is_shutdown=False)
-    ok = SimpleNamespace(returncode=0)
-    assert hardware_ready(ok, ctx) == [spawner]
-    with pytest.raises(RuntimeError, match='hardware activation'):
-        hardware_ready(SimpleNamespace(returncode=1), ctx)
-    if home_enabled:
-        home, homed = nodes[2]
-        assert controllers_ready(ok, ctx) == [home] and homed(ok, ctx) == [follower]
-    else:
-        assert controllers_ready(ok, ctx) == [follower]
-
-
-@pytest.mark.parametrize('missing', [False, True])
-def test_hardware_retries_only_inactive_side(monkeypatch, missing):
-    from concurrent.futures import Future
-    from lifecycle_msgs.msg import State
-    import activate_hardware as hw
-
-    node = Mock()
-    clock = [10.]
-    monkeypatch.setattr(hw, 'time', SimpleNamespace(monotonic=lambda: clock[0],
-        sleep=lambda dt: clock.__setitem__(0, clock[0] + dt)))
-    components = ['left', 'right']
-    inactive = [SimpleNamespace(name=n, state=State(id=State.PRIMARY_STATE_INACTIVE)) for n in components]
-    monkeypatch.setattr(hw.rclpy, 'spin_once', lambda *a, **kw:
-                        node.create_subscription.call_args.args[2](SimpleNamespace(hardware_components=inactive)))
-    monkeypatch.setattr(hw.rclpy, 'spin_until_future_complete', lambda *_a, **_kw: None)
-    attempts = []
-    def request(req):
-        attempts.append(req.name)
-        assert req.target_state.id == State.PRIMARY_STATE_ACTIVE
-        ready = req.name == components[0] or (not missing and attempts.count(req.name) == 2)
-        f = Future()
-        f.set_result(SimpleNamespace(ok=ready, state=State(id=State.PRIMARY_STATE_ACTIVE if ready else State.PRIMARY_STATE_INACTIVE)))
-        return f
-    node.create_client.return_value.call_async.side_effect = request
-    if missing:
-        with pytest.raises(TimeoutError, match=components[1]):
-            hw.activate(node, components)
-        assert clock[0] == pytest.approx(12.)
-    else:
-        hw.activate(node, components)
-        assert attempts.count(components[1]) == 2
-    assert attempts.count(components[0]) == 1
 
 
 @pytest.mark.parametrize('outcome', ['late terminal', 'unconfirmed acceptance', 'unconfirmed terminal'])

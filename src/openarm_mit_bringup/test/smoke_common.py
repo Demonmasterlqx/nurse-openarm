@@ -122,14 +122,6 @@ def run_smoke(launch_file, domain, description, check, control_mode="impedance",
                 *launch_args], start_new_session=True, stdout=output, stderr=subprocess.STDOUT,
                 env={**os.environ, 'RCUTILS_COLORIZED_OUTPUT': '0'})
             try:
-                if 'home:=false' not in launch_args:
-                    def homed():
-                        if launch.poll() is not None:
-                            raise RuntimeError(f'launch exited during startup: {launch.returncode}')
-                        size = os.fstat(output.fileno()).st_size
-                        return b'Startup homing complete' in os.pread(output.fileno(), size, 0)
-
-                    until(node, 'startup homing complete', homed, timeout=150)
                 check(node, args.arm_type)
             finally:
                 shutdown_offset = os.fstat(output.fileno()).st_size

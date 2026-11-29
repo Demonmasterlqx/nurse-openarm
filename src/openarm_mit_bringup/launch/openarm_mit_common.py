@@ -42,6 +42,7 @@ def launch_description(nodes, rviz_default, calibration=False):
                 "right_can_interface",
                 "can_fd",
                 "feedback_timeout_ms",
+                "missing_motor_warning_cycles",
                 "feedback_timeout_action",
             )
         }
@@ -50,12 +51,12 @@ def launch_description(nodes, rviz_default, calibration=False):
         mappings.update(
             robot_preset=f"v{version}/default_bimanual", ros2_control="true"
         )
-        options = {"home": LaunchConfiguration("home").perform(context) == "true"}
+        options = {}
         if calibration:
             selected = LaunchConfiguration("grippers").perform(context)
             options["grippers"] = [s for s in ("left", "right") if selected in (s, "both")]
         else:
-            options["after_home"] = [IncludeLaunchDescription(
+            options["after_controllers"] = [IncludeLaunchDescription(
                 str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
                 launch_arguments={"arm": f"v{version}", "input_source": LaunchConfiguration("input_source")}.items(),
                 condition=IfCondition(LaunchConfiguration("vr_ik")),
@@ -87,12 +88,15 @@ def launch_description(nodes, rviz_default, calibration=False):
                 default_value="impedance",
                 choices=["impedance", "gravity"],
             ),
-            DeclareLaunchArgument("home", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument("use_fake_hardware", default_value="true"),
             DeclareLaunchArgument("right_can_interface", default_value="can0"),
             DeclareLaunchArgument("left_can_interface", default_value="can1"),
             DeclareLaunchArgument("can_fd", default_value="true"),
             DeclareLaunchArgument("feedback_timeout_ms", default_value="20"),
+            DeclareLaunchArgument(
+                "missing_motor_warning_cycles", default_value="100",
+                description="Control cycles between repeated missing motor warnings or CAN port errors",
+            ),
             DeclareLaunchArgument(
                 "feedback_timeout_action",
                 default_value="stop",
@@ -105,9 +109,8 @@ def launch_description(nodes, rviz_default, calibration=False):
     )
 
 
-def control_nodes(version, robot_description, control_mode, home, grippers=(), after_home=()):
+def control_nodes(version, robot_description, control_mode, grippers=(), after_controllers=()):
     names = [
-        "joint_state_broadcaster",
         "left_mit_controller",
         "right_mit_controller",
         "left_joint_trajectory_controller",
@@ -115,45 +118,40 @@ def control_nodes(version, robot_description, control_mode, home, grippers=(), a
         "left_gripper_controller",
         "right_gripper_controller",
     ]
+    params = []
     if version == 1:
-        names.extend(["-p", str(BRINGUP_CONFIG / "openarm_v1_tips.yaml")])
-    initial_mode = "impedance" if home else control_mode
+        params.extend(["-p", str(BRINGUP_CONFIG / "openarm_v1_tips.yaml")])
     overrides = {f"{side}_mit_controller.node_options_args":
-                 ["--ros-args", "-p", f"initial_control_mode:={initial_mode}"] for side in ("left", "right")}
+                 ["--ros-args", "-p", f"initial_control_mode:={control_mode}"] for side in ("left", "right")}
     for side in grippers:
         overrides[f"{side}_gripper_controller.node_options_args"] = [
             "--ros-args", "--params-file", str(BRINGUP_CONFIG / "openarm_gripper_calibration.yaml")
         ]
-    spawner = Node(package="controller_manager", executable="spawner", output="screen", arguments=names)
-    on_ready = list(after_home)
-    def on_success(stage, following):
+    real = any(hw.findtext("hardware/plugin") == "openarm_hardware/OpenArmHW"
+               for hw in ET.fromstring(robot_description["robot_description"]).findall("ros2_control"))
+    followers = list(after_controllers)
+    measurement_nodes = []
+    if real:
+        overrides["joint_state_broadcaster.node_options_args"] = [
+            "--ros-args", "-r", "/joint_states:=/openarm/raw_joint_states"]
+        measurement_nodes.append(Node(package="openarm_mit_bringup", executable="measured_joint_states"))
+        followers.append(Node(package="openarm_mit_bringup", executable="drive_controllers", output="screen"))
+    spawner = Node(package="controller_manager", executable="spawner", output="screen",
+                   arguments=[*(["--inactive"] if real else []), *names, *params])
+    broadcaster = Node(package="controller_manager", executable="spawner", output="screen",
+                       arguments=["joint_state_broadcaster"])
+
+    def after(process, actions):
         def proceed(event, context):
             if context.is_shutdown:
                 return []
             if event.returncode != 0:
-                raise RuntimeError(f"Startup {stage} failed (exit {event.returncode})")
-            return following
-        return proceed
+                raise RuntimeError(f"Controller spawner failed (exit {event.returncode})")
+            return actions
+        return RegisterEventHandler(OnProcessExit(target_action=process, on_exit=proceed))
 
-    handlers = []
-    if home:
-        homing = Node(package="openarm_mit_bringup", executable="openarm_home", output="screen",
-                      arguments=["--control-mode", control_mode])
-        handlers.append(RegisterEventHandler(OnProcessExit(target_action=homing,
-            on_exit=on_success("homing", on_ready))))
-        on_ready = [homing]
-    handlers.insert(0, RegisterEventHandler(OnProcessExit(target_action=spawner,
-        on_exit=on_success("controller activation", on_ready))))
-    first_step = spawner
-    hardware = [hw.attrib["name"] for hw in ET.fromstring(robot_description["robot_description"]).findall("ros2_control")
-                if hw.findtext("hardware/plugin") == "openarm_hardware/OpenArmHW"]
-    if hardware:
-        overrides["hardware_components_initial_state.inactive"] = hardware
-        first_step = Node(package="openarm_mit_bringup", executable="activate_hardware", arguments=hardware, output="screen")
-        handlers.insert(0, RegisterEventHandler(OnProcessExit(target_action=first_step,
-            on_exit=on_success("hardware activation", [spawner]))))
     return [
-        *handlers,
+        after(broadcaster, [spawner]), after(spawner, followers),
         Node(
             package="robot_state_publisher",
             executable="robot_state_publisher",
@@ -169,7 +167,7 @@ def control_nodes(version, robot_description, control_mode, home, grippers=(), a
                 overrides,
             ],
         ),
-        first_step,
+        *measurement_nodes, broadcaster,
     ]
 
 

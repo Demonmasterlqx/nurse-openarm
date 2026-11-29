@@ -27,6 +27,8 @@
   <depend>rclcpp</depend>
   <depend>boost</depend>
   <depend>hardware_interface</depend>
+  <depend>std_msgs</depend>
+  <depend>openarm_control_msgs</depend>
   <depend>openarm_can</depend>
   <depend>pluginlib</depend>
 

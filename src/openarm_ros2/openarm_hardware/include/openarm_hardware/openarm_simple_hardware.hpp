@@ -16,7 +16,6 @@
 
 #include <chrono>
 #include <memory>
-#include <openarm/can/socket/openarm.hpp>
 #include <openarm/damiao_motor/dm_motor_constants.hpp>
 #include <optional>
 #include <string>
@@ -29,6 +28,7 @@
 #include "openarm_hardware/motor_feedback.hpp"
 #include "openarm_hardware/visibility_control.h"
 #include "rclcpp_lifecycle/state.hpp"
+#include "std_msgs/msg/bool.hpp"
 
 namespace openarm_hardware {
 
@@ -115,10 +115,32 @@ class OpenArmHW : public hardware_interface::SystemInterface {
   bool hand_;
   bool can_fd_;
   std::chrono::milliseconds feedback_timeout_{20};
+  int missing_warning_cycles_{DEFAULT_MISSING_WARNING_CYCLES};
   TimeoutAction feedback_timeout_action_ = TimeoutAction::Warn;
-  std::unique_ptr<openarm::can::socket::OpenArm> openarm_;
+  openarm::canbus::BusStatus bus_status_;
   std::optional<MotorBus> bus_;
 
+  using DriveState = openarm_control_msgs::msg::DriveState;
+  using Enable = std_msgs::msg::Bool;
+  struct Report {
+    uint32_t request;
+    MotorBus::Feedback drives;
+    uint16_t reserved{};
+  };
+  static_assert(std::atomic<Report>::is_always_lock_free);
+  std::atomic<Report> report_{{0, {DriveState::UNCONFIRMED, 0}, 0}};
+  // Low bit carries the requested value. A separate latch preserves a disable
+  // even if the executor receives a subsequent enable before the next CAN tick.
+  std::atomic_uint32_t request_{};
+  std::atomic_bool stop_pending_{};
+  uint32_t processed_{};
+  bool online_{}, rejected_{};
+  DriveState state_msg_;
+  rclcpp::Publisher<DriveState>::SharedPtr drive_pub_;
+  rclcpp::Subscription<Enable>::SharedPtr enable_sub_;
+  rclcpp::TimerBase::SharedPtr state_timer_;
+  void publish_drive_state();
+  void stop_drives();
   bool parse_config(const hardware_interface::HardwareInfo& info);
 };
 

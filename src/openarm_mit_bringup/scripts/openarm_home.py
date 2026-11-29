@@ -109,7 +109,7 @@ def home(node, final_mode):
             actions.finish()
     finally:
         mode_node.destroy_node()
-    node.get_logger().info("Startup homing complete")
+    node.get_logger().info("Homing complete")
 
 
 def main():
