@@ -63,7 +63,10 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
     ] == [2799000000] * 2
     outputs = {call.args[0]: call.args[1] for call in node.send_output.call_args_list}
     bridge = Mock()
-    pending = {name: outputs[name.replace("target_", "pose_")] for name in TF_FRAMES}
+    pending = {
+        name: outputs[name.replace("target_", "pose_")].field("pose")[0].as_py()
+        for name in TF_FRAMES
+    }
     bridge.get_clock.return_value.now.return_value.to_msg.return_value = Time(sec=42)
     TfBridge.publish_tf_batch(bridge, pending)
     transforms = {
@@ -163,7 +166,7 @@ def bridge(monkeypatch):
     monkeypatch.setattr(TfBridge, "get_clock", Mock())
     monkeypatch.setattr(TfBridge, "destroy_node", Mock())
     node = TfBridge()
-    node.get_clock().now.side_effect = lambda: SimpleNamespace(
+    node.get_clock().now.side_effect = lambda: vr_ros2_pub.Time(
         nanoseconds=int((3 + now()) * 1e9)
     )
     flow = Mock()
@@ -215,6 +218,67 @@ def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
     np.testing.assert_allclose(
         [p.x, p.y, p.z, q.w, q.x, q.y, q.z, msg.gripper], pose.field("pose")[0].as_py()
     )
+
+
+def test_tracking_frames_forward_controls_edges_and_available_poses(
+    bridge, monkeypatch
+):
+    monkeypatch.setattr(webxr, "_BATCH_INPUTS", True)
+    output = Mock()
+    monkeypatch.setattr(webxr, "node", output)
+    state = webxr._ConnectionState()
+    hand = web_pose([0.3, 0.1, 0.2], [0, 0, 0])
+
+    def events():
+        for sequence, pressed in enumerate((False, True, True, False, True)):
+            webxr._process_frame(
+                {
+                    "sequence": sequence,
+                    "button_b": pressed,
+                    "grip_left": 0,
+                    "joystick_left": [0, 0, 0.5, 1],
+                    "pose_reference": hand,
+                    "sample_us": 2_999_000 + sequence,
+                    "trigger_right": 1,
+                    "pose_right": hand,
+                },
+                state,
+            )
+        # A late packet cannot roll back the button state or revive the left hand.
+        webxr._process_frame(
+            {"sequence": 3, "button_b": False, "pose_left": hand}, state
+        )
+        webxr._publish_poses(state)
+        webxr._publish_poses(state)
+        for name, value, metadata in (
+            call.args for call in output.send_output.call_args_list
+        ):
+            yield input_event(name, value, metadata.get("sample_ns", 0))
+        bridge.now.return_value = 0.012
+        yield {
+            "type": "ERROR",
+            "error": "Timeout event stream error: Receiver timed out",
+        }
+        yield {"type": "STOP"}
+
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
+    assert bridge.node.toggle_pub.publish.call_count == 2
+    assert samples(bridge.pubs["/vr/right/b"]) == [False, True, False, True, True]
+    assert samples(bridge.pubs["/vr/left/grip"]) == [0.0]
+    assert samples(bridge.pubs["/vr/left/joystick_y"]) == [-1.0]
+    targets = bridge.node.targets["target_right"].publish.call_args_list
+    assert [call.args[0].header.stamp for call in targets] == [
+        Time(sec=2, nanosec=999004000)
+    ] * 2
+    bridge.node.targets["target_left"].publish.assert_not_called()
+    transforms = bridge.node.tf.sendTransform.call_args.args[0]
+    assert {t.child_frame_id for t in transforms} == {
+        "vr_head",
+        "vr_world",
+        "vr_right_controller",
+        "vr_right_target",
+    }
 
 
 def test_first_latched_state_and_changes_reach_dora(bridge):

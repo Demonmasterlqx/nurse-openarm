@@ -17,10 +17,9 @@
 This dora-rs node talks WebRTC with a VR device such as Meta Quest 3 or
 PICO 4. Controller poses arrive on an unreliable data channel and head
 camera frames leave on video tracks; :mod:`.webrtc` owns that half.
-Each received frame maps the latest controller targets. Dora ticks
-drive One Euro filtering, rate limiting and hand
-pose output. Trigger, joystick, button and head-reference outputs remain
-driven by received frames, independently of the pose tick.
+Dora ticks filter, rate limit and publish hand targets. With --batch-inputs,
+each tick maps the latest received frame and publishes it with both targets.
+In the default scalar output mode, raw poses and controls are receive-driven.
 
 The published poses are expressed in the scene's ``arm_origin`` site
 frame (chest-level origin between the arms), not in world coordinates.
@@ -47,6 +46,7 @@ a ``STOP`` event, or, in WebRTC-only mode, when the one browser leaves.
 import argparse
 import asyncio
 import collections
+import json
 import os
 import pathlib
 import time
@@ -77,6 +77,7 @@ _MAX_ANGULAR_SPEED = 6.0
 _POSE_TIMEOUT = 0.0
 _POSE_MODE = "neck"
 _END_EFFECTOR = "pinch_gripper"
+_BATCH_INPUTS = False
 
 
 # Relative pose is computed from the viewer position.
@@ -135,6 +136,7 @@ _CALIBRATION_ENABLED: bool = False
 # The controller buttons published as outputs, and the names --quit-button
 # accepts.
 _BUTTONS = ("a", "b", "x", "y")
+_BUTTON_FIELDS = tuple(f"button_{button}" for button in _BUTTONS)
 
 # The buttons that shut the node down when pressed, from --quit-button.
 # Naming any button also publishes ``"quit"`` on the ``command`` output
@@ -485,6 +487,8 @@ class _ConnectionState:
         self.last_sequence = -1
         self.targets = {}
         self.received_at = 0.0
+        self.pending_frame = None
+        self.buttons = {}
 
 
 def _process_frame(response, state):
@@ -501,11 +505,43 @@ def _process_frame(response, state):
         if sequence <= state.last_sequence:
             return
         state.last_sequence = sequence
-    metadata = {"timestamp": time.time_ns()}
-    sample_us = response.get("sample_us")
-    stamped = type(sample_us) is int and 0 < sample_us <= metadata["timestamp"] // 1000
-    state.targets.clear()
     state.received_at = time.perf_counter()
+    timestamp = time.time_ns()
+    if _BATCH_INPUTS:
+        # Button transitions have their own queue. A newer pose may replace an
+        # unread tracking frame without losing a quick press and release.
+        changes = {
+            key: bool(response[key])
+            for key in _BUTTON_FIELDS
+            if key in response and response[key] != state.buttons.get(key)
+        }
+        if changes:
+            state.buttons.update(changes)
+            node.send_output(
+                "button_changes", pa.array([changes]), {"timestamp": timestamp}
+            )
+        if not (_CALIBRATION_ENABLED or _QUIT_BUTTONS):
+            state.pending_frame = response, timestamp
+            return
+    poses, controls = _map_frame(response, state, timestamp)
+    if _BATCH_INPUTS and (poses or controls):
+        _send_tracking_frame(poses, controls, timestamp)
+
+
+def _send_tracking_frame(poses, controls, timestamp, sample_ns=0):
+    # A single string avoids creating an Arrow child array for each control
+    # and coordinate on the same event loop that services WebRTC.
+    node.send_output(
+        "tracking_frame",
+        pa.array([json.dumps({"poses": poses, "controls": controls})]),
+        {"timestamp": timestamp, "sample_ns": sample_ns},
+    )
+
+
+def _map_frame(response, state, timestamp):
+    sample_us = response.get("sample_us")
+    stamped = type(sample_us) is int and 0 < sample_us <= timestamp // 1000
+    state.targets.clear()
     # An absent button is a released one, so a controller that falls
     # asleep mid-run cannot leave the hands stopped. The client only
     # sends the buttons on the profiles it knows, and on those it sends
@@ -515,11 +551,7 @@ def _process_frame(response, state):
         # Back to the headset as well as the node's output: the operator
         # cannot see the output while wearing one.
         webrtc_server.send_control(_apply_pivot_calibration(samples))
-    node.send_output(
-        "vr_receive_times",
-        pa.array([metadata["timestamp"]], type=pa.int64()),
-        metadata,
-    )
+    poses, controls = {}, {}
     reference = response.get("pose_reference")
     if reference:
         head = raw_pose(reference)
@@ -528,18 +560,14 @@ def _process_frame(response, state):
         )
         # vr_world's local axes already use REP-103.
         world_rotation = rotation * _ROBOT_ROTATION.inv()
-        node.send_output("pose_reference", build_pose_output(head), metadata)
-        node.send_output(
-            "pose_world",
-            build_pose_output([*position, *world_rotation.as_quat(scalar_first=True)]),
-            metadata,
-        )
+        poses["pose_reference"] = head
+        poses["pose_world"] = [*position, *world_rotation.as_quat(scalar_first=True)]
         state.pivot_calibration.add(reference)
     for side in ("right", "left"):
         controller = response.get(f"pose_{side}")
         if controller:
             hand = raw_pose(controller)
-            node.send_output(f"controller_{side}", build_pose_output(hand), metadata)
+            poses[f"controller_{side}"] = hand
             trigger = response.get(f"trigger_{side}")
             if (
                 reference
@@ -556,28 +584,13 @@ def _process_frame(response, state):
         name = f"button_{button}"
         if name in response:
             pressed = bool(response[name])
-            node.send_output(
-                name,
-                pa.array([pressed], type=pa.bool_()),
-                metadata,
-            )
+            controls[name] = pressed
             if pressed and button in _QUIT_BUTTONS:
                 _stop()
     for side in ["right", "left"]:
-        trigger = f"trigger_{side}"
-        if trigger in response:
-            node.send_output(
-                trigger,
-                pa.array([response[trigger]], type=pa.float32()),
-                metadata,
-            )
-        grip = f"grip_{side}"
-        if grip in response:
-            node.send_output(
-                grip,
-                pa.array([response[grip]], type=pa.float32()),
-                metadata,
-            )
+        for control in (f"trigger_{side}", f"grip_{side}"):
+            if control in response:
+                controls[control] = float(response[control])
         joystick = f"joystick_{side}"
         if joystick in response:
             axes = response[joystick]
@@ -589,36 +602,51 @@ def _process_frame(response, state):
             # convention the Unity sender published, which is the one the
             # downstream nodes were written against.
             x, y = (axes[2], axes[3]) if len(axes) >= 4 else axes[:2]
-            y = -y
-            node.send_output(
-                f"joystick_x_{side}",
-                pa.array([x], type=pa.float32()),
-                metadata,
-            )
-            node.send_output(
-                f"joystick_y_{side}",
-                pa.array([y], type=pa.float32()),
-                metadata,
-            )
+            controls[f"joystick_x_{side}"] = float(x)
+            controls[f"joystick_y_{side}"] = -float(y)
+
+    if not _BATCH_INPUTS:
+        metadata = {"timestamp": timestamp}
+        node.send_output(
+            "vr_receive_times", pa.array([timestamp], type=pa.int64()), metadata
+        )
+        for name, pose in poses.items():
+            node.send_output(name, build_pose_output(pose), metadata)
+        for name, value in controls.items():
+            dtype = pa.bool_() if name.startswith("button_") else pa.float32()
+            node.send_output(name, pa.array([value], type=dtype), metadata)
+    return poses, controls
 
 
 def _publish_poses(state):
     """Filter the latest mapped targets and publish hand poses once per tick."""
+    poses, controls = {}, {}
+    if state.pending_frame is not None:
+        frame, timestamp = state.pending_frame
+        state.pending_frame = None
+        poses, controls = _map_frame(frame, state, timestamp)
     now = time.perf_counter()
     if _POSE_TIMEOUT > 0.0 and now - state.received_at > _POSE_TIMEOUT:
         state.targets.clear()
     published_ns = time.time_ns()
+    sample_ns = 0
     for side, smoother in state.smoothers.items():
         if side not in state.targets:
             smoother.suspend(now)
             continue
         target, finger_position, sample_ns = state.targets[side]
         adjusted_pose = smoother.smooth(now, target)
-        node.send_output(
-            f"pose_{side}",
-            build_pose_output([*adjusted_pose.tolist(), finger_position]),
-            {"timestamp": published_ns, "sample_ns": sample_ns},
-        )
+        pose = [*adjusted_pose.tolist(), finger_position]
+        if _BATCH_INPUTS:
+            poses[f"target_{side}"] = pose
+        else:
+            node.send_output(
+                f"pose_{side}",
+                build_pose_output(pose),
+                {"timestamp": published_ns, "sample_ns": sample_ns},
+            )
+    if _BATCH_INPUTS and (poses or controls):
+        _send_tracking_frame(poses, controls, published_ns, sample_ns)
 
 
 def _on_frame(payload):
@@ -635,6 +663,7 @@ def _on_session_start():
 
 def _on_session_end():
     """Invalidate the active session's cached targets."""
+    _state.pending_frame = None
     _state.targets.clear()
     now = time.perf_counter()
     for smoother in _state.smoothers.values():
@@ -965,6 +994,11 @@ def main():
         help="Pause hand pose output after this many seconds without a new frame; 0 disables it (default).",
     )
     parser.add_argument(
+        "--batch-inputs",
+        action="store_true",
+        help="Send smoothed targets and sampled inputs on tracking_frame, and button transitions on button_changes.",
+    )
+    parser.add_argument(
         "--end-effector",
         choices=("pinch_gripper", "parallel_link"),
         default="pinch_gripper",
@@ -972,8 +1006,9 @@ def main():
     )
     video.add_arguments(parser)
 
-    global args, _END_EFFECTOR
+    global args, _END_EFFECTOR, _BATCH_INPUTS
     args = parser.parse_args()
+    _BATCH_INPUTS = args.batch_inputs
     _END_EFFECTOR = args.end_effector
     if args.video_workers < 0:
         parser.error("--video-workers must be non-negative")

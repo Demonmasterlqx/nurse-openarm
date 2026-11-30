@@ -19,51 +19,23 @@ nodes:
   - id: webxr
     path: dora-openarm-webxr
     args: >-
-      --end-effector parallel_link --pose-timeout 0.2
+      --end-effector parallel_link --pose-timeout 0.2 --batch-inputs
       --view-configuration-file ../../config/views/camera.yaml
     inputs:
       teleop_state: {source: vr-ros2-pub/teleop_state, queue_size: 1}
-      tick: {source: dora/timer/millis/2, queue_size: 1}
+      tick: {source: dora/timer/millis/10, queue_size: 1}
       # Inter frames need their predecessors across short scheduling stalls.
       camera_head_right: {source: camera/image, queue_size: 4}
     outputs:
       - status
-      - pose_right
-      - pose_left
-      - pose_reference
-      - pose_world
-      - controller_right
-      - controller_left
-      - button_a
-      - button_b
-      - button_x
-      - button_y
-      - joystick_x_right
-      - joystick_y_right
-      - grip_right
-      - joystick_x_left
-      - joystick_y_left
-      - grip_left
+      - tracking_frame
+      - button_changes
 
   - id: vr-ros2-pub
     path: openarm-vr-ros2-pub
     outputs: [teleop_state]
     args: --ros-args -p arm_type:=v1.0
     inputs:
-      pose_reference: {source: webxr/pose_reference, queue_size: 1}
-      pose_world: {source: webxr/pose_world, queue_size: 1}
-      controller_right: {source: webxr/controller_right, queue_size: 1}
-      controller_left: {source: webxr/controller_left, queue_size: 1}
-      target_right: {source: webxr/pose_right, queue_size: 1}
-      target_left: {source: webxr/pose_left, queue_size: 1}
       status: {source: webxr/status, queue_size: 1}
-      button_a: {source: webxr/button_a, queue_size: 1}
-      button_b: {source: webxr/button_b, queue_size: 10}
-      button_x: {source: webxr/button_x, queue_size: 1}
-      button_y: {source: webxr/button_y, queue_size: 1}
-      joystick_x_right: {source: webxr/joystick_x_right, queue_size: 1}
-      joystick_y_right: {source: webxr/joystick_y_right, queue_size: 1}
-      grip_right: {source: webxr/grip_right, queue_size: 1}
-      joystick_x_left: {source: webxr/joystick_x_left, queue_size: 1}
-      joystick_y_left: {source: webxr/joystick_y_left, queue_size: 1}
-      grip_left: {source: webxr/grip_left, queue_size: 1}
+      tracking_frame: {source: webxr/tracking_frame, queue_size: 1}
+      button_changes: {source: webxr/button_changes, queue_size: 10}

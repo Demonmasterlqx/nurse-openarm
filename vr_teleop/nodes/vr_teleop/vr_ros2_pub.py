@@ -1,6 +1,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import signal
 import time
 from functools import partial
@@ -95,7 +96,7 @@ class TfBridge(Node):
                 )
         self.enable_pub = self.create_publisher(Bool, "/vr/webxr/enable_request", 10)
         self.toggle_pub = self.create_publisher(Empty, "/vr/webxr/toggle", 10)
-        self.b_pressed = False
+        self.button_states = {}
         self.status_pub = self.create_publisher(String, "/vr/status", LATCHED)
         self.target_times = dict.fromkeys(self.targets, -float("inf"))
         self.arm_type = self.declare_parameter(
@@ -117,10 +118,10 @@ class TfBridge(Node):
     def publish_control(self, name, data):
         pub = self.controls[name]
         pub.publish(pub.msg_type(data=data))
-        if name == "button_b":
-            if data and not self.b_pressed:
-                self.toggle_pub.publish(Empty())
-            self.b_pressed = data
+        if name == "button_b" and data and not self.button_states.get(name):
+            self.toggle_pub.publish(Empty())
+        if name.startswith("button_"):
+            self.button_states[name] = data
 
     def description(self, msg):
         parent, position, rotation = _arm_origin_transform(
@@ -135,12 +136,18 @@ class TfBridge(Node):
             )
         )
 
+    def publish_target(self, name, pose, sample_ns, now):
+        stamp = Time(nanoseconds=sample_ns).to_msg()
+        self.targets[name].publish(target_message(pose[:7], pose[7], stamp))
+        age = (self.get_clock().now().nanoseconds - sample_ns) * 1e-9
+        self.target_times[name] = now - age if age >= 0 else -float("inf")
+
     def publish_tf_batch(self, pending):
         stamp = self.get_clock().now().to_msg()
         messages = []
-        for name, value in pending.items():
+        for name, pose in pending.items():
             parent, child = TF_FRAMES[name]
-            pose = value.field("pose")[0].values.to_numpy()[:7]
+            pose = pose[:7]
             if parent == "vr_world":
                 pose = ros_pose(pose)
             messages.append(_transform(parent, child, pose, stamp))
@@ -181,21 +188,36 @@ class TfBridge(Node):
                 name, value = event["id"], event["value"]
                 if name == "status":
                     ready = value[0].as_py() == "ready"
+                elif name == "button_changes":
+                    for control, pressed in value[0].as_py().items():
+                        self.publish_control(control, pressed)
+                elif name == "tracking_frame":
+                    frame = json.loads(value[0].as_py())
+                    for pose_name, pose in frame["poses"].items():
+                        if pose_name in self.targets:
+                            self.publish_target(
+                                pose_name, pose, event["metadata"]["sample_ns"], now
+                            )
+                    pending.update(frame["poses"])
+                    for control, data in frame["controls"].items():
+                        # Sampled button levels refresh the ROS topics. Only the
+                        # ordered button stream can introduce a transition.
+                        if (
+                            control.startswith("button_")
+                            and self.button_states.get(control) != data
+                        ):
+                            continue
+                        if control in self.controls:
+                            self.publish_control(control, data)
                 elif name in self.controls:
                     self.publish_control(name, value[0].as_py())
                 else:
+                    pose = value.field("pose")[0].values.to_numpy()
                     if name in self.targets:
-                        pose = value.field("pose")[0].values.to_numpy()
-                        sample_ns = event["metadata"]["sample_ns"]
-                        stamp = Time(nanoseconds=sample_ns).to_msg()
-                        self.targets[name].publish(
-                            target_message(pose[:7], pose[7], stamp)
+                        self.publish_target(
+                            name, pose, event["metadata"]["sample_ns"], now
                         )
-                        age = (self.get_clock().now().nanoseconds - sample_ns) * 1e-9
-                        self.target_times[name] = (
-                            now - age if age >= 0 else -float("inf")
-                        )
-                    pending[name] = value
+                    pending[name] = pose
             if ready or self.status != "waiting":
                 if now - min(self.target_times.values()) <= 0.1:
                     self.set_status("tracking")

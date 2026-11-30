@@ -321,6 +321,16 @@ def test_session_end_clears_cached_targets(node, monkeypatch):
     assert node.ids().count("pose_right") == 1
 
 
+@pytest.mark.parametrize("end_session", [main._on_session_end, main._on_session_start])
+def test_session_discards_unpublished_tracking_frame(node, monkeypatch, end_session):
+    monkeypatch.setattr(main, "_BATCH_INPUTS", True)
+    monkeypatch.setattr(main, "_state", main._ConnectionState())
+    main._on_frame(_hand_frame())
+    end_session()
+    main._publish_poses(main._state)
+    assert "tracking_frame" not in node.ids()
+
+
 def _pose(position, rotation):
     return dict(
         zip(
