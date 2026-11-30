@@ -4,7 +4,7 @@
 
 ## 数据流、接管与退出
 
-启动顺序为 bringup（默认带 IK）→ `scripts/run.sh <v1|v2> webxr`。WebXR 每 2 ms 输出平滑目标 `[x,y,z,qw,qx,qy,qz,gripper]`。`vr-ros2-pub` 在收到每个目标时立即发布 `EndEffectorTarget`，透传 WebXR 帧时刻（浏览器 `performance.timeOrigin` 加帧时间，微秒精度）。头显与主机使用同步的 Unix 时钟，网络、平滑和转发均计入目标年龄，坐标系为 `vr_arm_origin`，位置单位 m。动态 TF 以最高 90 Hz 批量发布，各侧 target TF 随该侧 controller 采样。
+启动顺序为 bringup（默认带 IK）→ `scripts/run.sh <v1|v2> webxr`。WebXR 每 2 ms 输出平滑目标 `[x,y,z,qw,qx,qy,qz,gripper]`。`vr-ros2-pub` 在收到每个目标时立即发布 `EndEffectorTarget`，坐标系为 `vr_arm_origin`，位置单位 m。主机每秒在 WebRTC 控制通道发送一次 Unix 时间。头显记录收到它的本地单调时刻，用帧与该时刻的差换算采样戳。首次同步前或连续 3 s 未收到时钟时暂停生成手部目标。同步消息的传输、帧传输、平滑和转发延迟都计入目标年龄。动态 TF 以最高 90 Hz 批量发布，各侧 target TF 随该侧 controller 采样。
 
 - **接管**。启动时 IK 锁存 `/vr/enable=false`。右手 **B** 每次上升沿发 `/vr/webxr/toggle`。IK 按到达执行器的顺序切换。两侧 JTC active、MIT 链式且均为阻抗模式、关节反馈与双手目标均新鲜时，IK 从实测位置开始跟踪。`/vr/active` 表示 IK 实际接管状态。IK 通过 `input_source` 订阅唯一源的目标和启停请求，外部 `/vr/enable_request` 保留全局绝对语义。
 - **跟踪与停车**。WebXR 对缺少手柄、扳机或头部参考的一侧暂停目标，连续 0.2 s 无新帧也会暂停。平滑重发保留原采样时间。单手超时保持该侧最后的七轴参考和实测夹爪，恢复时重新同步求解器。双手超时、模式变化、反馈失效、持续无解或请求暂停时，IK 向两臂和两爪发送最后的保持点并停止发布。

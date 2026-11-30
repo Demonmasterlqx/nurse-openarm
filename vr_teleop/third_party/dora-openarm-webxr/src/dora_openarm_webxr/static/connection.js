@@ -85,6 +85,7 @@ export async function connect({ signal = postOffer, onGathered } = {}) {
   const received = [];
   const handlers = { calibrationResult: null, teleopState: null, close: null };
   let teleopState = null;
+  let hostClock = null;
   let control = null;
   let sequence = 0;
   let closed = false;
@@ -135,6 +136,11 @@ export async function connect({ signal = postOffer, onGathered } = {}) {
         }
         if (payload.type === "configuration") {
           resolve(payload);
+        } else if (payload.type === "clock") {
+          hostClock = {
+            unixUs: payload.unix_us,
+            receivedAt: performance.now(),
+          };
         } else if (payload.type === "teleop-state") {
           teleopState = payload;
           handlers.teleopState?.(payload);
@@ -176,6 +182,16 @@ export async function connect({ signal = postOffer, onGathered } = {}) {
     calibration: { enabled: payload.calibration === true },
     eyes: payload.eyes,
     tracks: tracks,
+    sampleTimeUs(frameTime) {
+      const now = performance.now();
+      if (!hostClock || now - hostClock.receivedAt > 3000) {
+        return undefined;
+      }
+      // The host sent its timestamp before we received it. Counting from
+      // receipt includes that network delay in the reported sample age.
+      const elapsed = Math.min(frameTime, now) - hostClock.receivedAt;
+      return hostClock.unixUs + Math.floor(elapsed * 1000);
+    },
     // Frames are numbered here so the node can drop the ones this
     // unordered channel delivers late.
     sendFrame(message) {

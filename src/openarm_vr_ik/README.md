@@ -34,7 +34,7 @@ scripted_target ─────┘                                      ├→ J
 
 bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enable enable` 使能电机。IK 默认暂停。接管需要两侧 JTC active、MIT active 且链式、控制律为 `impedance`、新鲜的关节测量和 JTC 参考、双手有效目标。Jazzy 的锁存 `/controller_manager/activity` 通知生命周期变化，`/controller_manager/list_controllers` 每 0.5 s 核实链式状态，结果最多使用 1 s。
 
-- `header.frame_id` 为 `vr_arm_origin`。IK 按 `header.stamp` 的采样年龄核验目标，拒绝零戳、未来戳、过期戳和无效位姿。WebXR 使用头显与控制主机共同的 Unix 时间基准，设备须校时。平滑重发沿用原戳。
+- `header.frame_id` 为 `vr_arm_origin`。IK 按 `header.stamp` 的采样年龄核验目标，拒绝零戳、未来戳、过期戳和无效位姿。WebXR 将头显采样时刻换算到控制主机的 Unix 时间。平滑重发沿用原戳。
 - 首次接管从实测同步求解器，从 JTC 当前参考限速输出。单手失联时保持最后发送的七轴参考和最近实测开度。该侧恢复时用实测重同步求解器，从保持参考限步衔接。
 - 主动暂停、控制链变化、双手失联、反馈或有效输出超时及正常退出时，正在跟踪的 IK 向两臂发最后参考，并用最近的有效测量保持两爪，随后发布 `/vr/active=false` 并停止输出。
 - VR 依赖硬件默认 `feedback_timeout_action=stop`。`warn` 下 `/joint_states` 的整帧时间戳可能掩盖某一轴的旧采样，IK 无法据此判定逐轴新鲜度。

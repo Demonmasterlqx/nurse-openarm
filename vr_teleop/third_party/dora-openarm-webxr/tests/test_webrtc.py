@@ -207,6 +207,26 @@ async def _run_calibration_result():
         await server.close()
 
 
+def test_control_channel_refreshes_host_clock():
+    asyncio.run(_run_host_clock())
+
+
+async def _run_host_clock():
+    server = webrtc.WebRTCServer(on_frame=lambda _: None, on_session_start=lambda: None)
+    received = {}
+    pc, _xr = _browser_peer(received)
+    try:
+        start_us = time.time_ns() // 1000
+        await _connect(server, pc, received)
+        await _wait_for(lambda: "clock" in received)
+        first = received.pop("clock")["unix_us"]
+        await _wait_for(lambda: "clock" in received)
+        assert start_us <= first < received["clock"]["unix_us"] <= time.time_ns() // 1000
+    finally:
+        await pc.close()
+        await server.close()
+
+
 def test_control_open_replays_latest_teleop_state():
     asyncio.run(_run_teleop_replay())
 

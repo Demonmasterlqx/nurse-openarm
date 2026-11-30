@@ -66,11 +66,13 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 ### 进入 VR 之后机械臂不动
 
-检查锁存的 `/vr/enable` 和 `/vr/active`，可执行 `ros2 topic echo <话题> --qos-durability transient_local --once`。默认暂停，用右手 B 使能。`ros2 control list_controllers --chained-interfaces` 应显示两侧 JTC active、MIT 链式。检查两侧 MIT 为 `impedance`，所选源的双手目标、关节测量和 JTC 参考持续更新。
+头显状态牌显示 IK 的两个锁存状态。主机上可用 `ros2 topic echo /vr/enable --qos-durability transient_local --once` 查看使能，将话题换成 `/vr/active` 查看接管。
 
-1. **手柄型号没被识别**：页面只对已知型号的手柄发送扳机和按键数据。Quest Pro 的手柄型号是 `meta-quest-touch-pro`，已经加进了 `vr_teleop/third_party/dora-openarm-webxr` 的 `static/ar.js`。换成别的头显后如果出现同样的问题，就去 `ar.js` 的型号列表里补上对应型号。
-2. **IK 或关节反馈缺失**。用 `ros2 node list` 确认 bringup 已启动 `/openarm_vr_ik`，再用 `ros2 topic echo /joint_states --once` 检查是否收到双臂和夹爪的实测关节位置。
-3. **就绪条件没满足**：WebXR 只在同一帧里同时拿到手柄位姿、头部参考和扳机数据时，才发布这只手的目标，所以手柄必须保持唤醒并被追踪到。在 `/vr/right/target` 和 `/vr/left/target` 都有新鲜目标后，IK 才会接管。
+| 按右手 B 后的状态 | 从哪里查 |
+| --- | --- |
+| 仍显示「已暂停」 | 用 `ros2 topic echo /vr/webxr/toggle` 监听，再按一次 B，应收到一条消息。若没有，唤醒两个手柄，用 `ros2 topic echo /vr/right/b --qos-reliability best_effort` 检查按键。若有，确认 `/openarm_vr_ik` 的 `input_source` 为 `webxr`。 |
+| 显示「等待接管…」 | B 已生效。用 `ros2 topic delay /vr/webxr/right/target` 和对应的 `left` 话题检查目标年龄。首次接管要求双手均有 100 ms 内的目标。头部、手柄位姿和扳机须在同一帧里出现。更新 WebXR 后重启 dataflow 并刷新头显页面，以加载配套的时钟同步代码。 |
+| 两手目标新鲜，仍在等待 | 检查 `/joint_states` 与两侧 JTC 的 `controller_state` 是否持续更新，确认两侧 MIT 处于 `impedance`。`ros2 control list_controllers --chained-interfaces` 应显示两侧 JTC active 且连接到 MIT。真机另需完成电机使能。 |
 
 ## 相机
 

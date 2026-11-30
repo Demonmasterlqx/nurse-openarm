@@ -366,6 +366,16 @@ class WebRTCServer:
         # this node never served has no other way to learn it.
         control = pc.createDataChannel("control")
 
+        clock_timer = None
+
+        def send_clock() -> None:
+            nonlocal clock_timer
+            if control.readyState == "open":
+                control.send(
+                    json.dumps({"type": "clock", "unix_us": time.time_ns() // 1000})
+                )
+                clock_timer = asyncio.get_running_loop().call_later(1.0, send_clock)
+
         @control.on("open")
         def on_control_open() -> None:
             self._controls.add(control)
@@ -383,11 +393,14 @@ class WebRTCServer:
                 )
             )
 
+            send_clock()
             if self._teleop_state is not None:
                 control.send(self._teleop_state)
 
         @control.on("close")
         def on_control_close() -> None:
+            if clock_timer is not None:
+                clock_timer.cancel()
             self._controls.discard(control)
             self._end_session(pc)
 
