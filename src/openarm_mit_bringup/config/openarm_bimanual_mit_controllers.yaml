@@ -140,7 +140,7 @@
 /**/right_gripper_controller:
   ros__parameters:
     joint: openarm_right_finger_joint1
-    motor_per_joint_unit: 1.0
+    motor_per_joint_unit: 1.5
     max_velocity: 2.62
     max_position_error: 0.19635
     goal_tolerance: 0.005

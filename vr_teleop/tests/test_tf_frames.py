@@ -10,6 +10,7 @@ import pytest
 from builtin_interfaces.msg import Time
 from dora_openarm_webxr import main as webxr
 from dora_openarm_webxr.frames import build_pose_output
+from openarm_control_msgs.msg import DriveState
 from rclpy.qos import DurabilityPolicy, ReliabilityPolicy
 from scipy.spatial.transform import Rotation
 from std_msgs.msg import Bool, Float32
@@ -377,6 +378,29 @@ def test_ready_after_both_targets_goes_directly_to_tracking(bridge):
     ]
     vr_ros2_pub.main()
     assert samples(bridge.node.status_pub) == ["waiting", "tracking", "ended"]
+
+
+def test_a_rising_edge_toggles_motor_power_from_drive_state(bridge):
+    def drive(side, state):
+        bridge.subs[f"/openarm/{side}/drive_state"](DriveState(state=state))
+
+    def press():
+        for pressed in (True, True, False):
+            yield input_event("button_a", pa.array([pressed]))
+
+    def events():
+        yield from press()  # No drive state yet: power on.
+        drive("left", DriveState.ENABLED)
+        drive("right", DriveState.DISABLED)
+        yield from press()  # One arm powered: power off.
+        drive("left", DriveState.DISABLED)
+        yield from press()
+        yield {"type": "STOP"}
+
+    bridge.flow.next.side_effect = events()
+    vr_ros2_pub.main()
+    assert samples(bridge.pubs["/openarm/enable"]) == [True, False, True]
+    assert bridge.node.toggle_pub.publish.call_count == 0
 
 
 @pytest.mark.parametrize(

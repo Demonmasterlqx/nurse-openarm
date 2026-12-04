@@ -13,7 +13,7 @@ import pyarrow as pa
 import rclpy
 from dora_openarm_webxr.frames import ros_pose
 from geometry_msgs.msg import TransformStamped
-from openarm_control_msgs.msg import EndEffectorTarget
+from openarm_control_msgs.msg import DriveState, EndEffectorTarget
 from openarm_vr_ik.mapping import SIDES, target_message
 from openarm_vr_ik.qos import LATCHED, LATEST
 from rcl_interfaces.msg import ParameterDescriptor
@@ -96,6 +96,16 @@ class TfBridge(Node):
                 )
         self.enable_pub = self.create_publisher(Bool, "/vr/webxr/enable_request", 10)
         self.toggle_pub = self.create_publisher(Empty, "/vr/webxr/toggle", 10)
+        # A toggles motor power on both arms through the hardware interface.
+        self.drive_enable_pub = self.create_publisher(Bool, "/openarm/enable", 10)
+        self.drive_states = {}
+        for side in SIDES:
+            self.create_subscription(
+                DriveState,
+                f"/openarm/{side}/drive_state",
+                partial(self.drive_states.__setitem__, side),
+                LATCHED,
+            )
         self.button_states = {}
         self.status_pub = self.create_publisher(String, "/vr/status", LATCHED)
         self.target_times = dict.fromkeys(self.targets, -float("inf"))
@@ -120,6 +130,13 @@ class TfBridge(Node):
         pub.publish(pub.msg_type(data=data))
         if name == "button_b" and data and not self.button_states.get(name):
             self.toggle_pub.publish(Empty())
+        if name == "button_a" and data and not self.button_states.get(name):
+            # Any arm that is powered or powering up makes A a stop.
+            powered = any(
+                msg.state in (DriveState.ENABLED, DriveState.ENABLING)
+                for msg in self.drive_states.values()
+            )
+            self.drive_enable_pub.publish(Bool(data=not powered))
         if name.startswith("button_"):
             self.button_states[name] = data
 

@@ -106,14 +106,13 @@ rosdep update --rosdistro jazzy
 cd /home/minipc/openarm
 source /opt/ros/jazzy/setup.bash
 rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
-CMAKE_BUILD_PARALLEL_LEVEL=2 colcon build --base-paths src --symlink-install --parallel-workers 2 \
-  --cmake-args -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPython3_EXECUTABLE=/usr/bin/python3
+MAKEFLAGS=-j2 colcon build
 source setup.bash
-colcon test --base-paths src --packages-select openarm_mit_controller openarm_gripper_controller openarm_mit_bringup
+colcon test --packages-select openarm_mit_controller openarm_gripper_controller openarm_mit_bringup
 ```
 
-- **必须显式指定 `-DPython3_EXECUTABLE=/usr/bin/python3`。** `~/.local/bin` 下还有一个 uv 装的 Python 3.12，CMake 可能会选中它，而那个 Python 里没有 `catkin_pkg`，编译会失败。
-- **编译只用两个并行任务。** 主机只有 4 核，开满容易耗尽内存。
+- 从仓库根目录运行时，`colcon_defaults.yaml` 将包发现范围设为 `src/`。构建使用系统 Python `/usr/bin/python3`、`RelWithDebInfo` 和符号链接安装。
+- 默认最多同时构建两个包。上面的 `MAKEFLAGS=-j2` 将每个包的 Make 编译任务也限制为两个，以降低小主机的内存占用。
 - **`setup.bash` 已写入 `~/.bashrc`。** 新开的交互式终端会自动加载 ROS 和本工作区。非交互的 SSH 命令不会加载 `~/.bashrc`，需要手动 `source setup.bash`。
 
 从旧版控制链升级时，在停机维护窗口备份原 `build/`、`install/`，从只加载 `/opt/ros/jazzy` 的新 shell 按上面的命令全量重建。所有机器人节点和对话应用都应加载同一份新安装，避免旧 ROS 接口和可执行文件被继续发现。

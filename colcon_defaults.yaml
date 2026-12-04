@@ -1,0 +1,11 @@
+build:
+  base-paths: [src]
+  symlink-install: true
+  parallel-workers: 2
+  cmake-args:
+    - -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    - -DPython3_EXECUTABLE=/usr/bin/python3
+list:
+  base-paths: [src]
+test:
+  base-paths: [src]
