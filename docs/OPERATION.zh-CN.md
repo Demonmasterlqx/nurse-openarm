@@ -105,7 +105,7 @@ vr_teleop/scripts/run.sh v1 webxr
    | 单手失去追踪 | 超过 `target_timeout` 后失联侧保持最后的七轴参考和实测夹爪开度，另一侧继续跟踪。超时前仍可能向上一目标运动 |
    | 右手 **B** 键 | 按当前使能状态切换，长按只触发一次。头显会话和视频继续运行 |
 
-5. **视频**：视频走 WebRTC 的 UDP，`adb reverse` 不会转发，所以头显必须能通过局域网直接访问主机。
+5. **纯 USB**：视频、手柄位姿和按键都通过 WebRTC 传输。使用 ADB 且头显没有局域网连接时，唤醒头显，在另一个终端运行 `vr_teleop/scripts/usb_webxr.sh`，在头显刷新 `https://localhost:8443/` 并点击 **Start**。该终端负责 TURN/TCP 中继，需保持运行。
 
 ### 停止与恢复
 

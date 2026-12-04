@@ -54,13 +54,14 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 **处理**：如果 SAN 里没有 `localhost`，删掉 `vr_teleop/config/tls/`，重新运行 `vr_teleop/scripts/prepare_tls.sh` 生成证书。
 
-### 页面能打开，但看不到视频
+### 页面能打开，但 Start 没反应或看不到视频
 
-**原因**：WebRTC 的媒体走 UDP，而 `adb reverse` 只转发 TCP。
+**原因**：单独转发 TCP 8443 可以加载网页和交换连接参数。视频、手柄位姿和按键还需要一条可达的 WebRTC 连接。
 
 **处理**：
 
-- 头显和主机必须在同一个局域网里，并且能直接互相访问。
+- 纯 USB 连接时，唤醒头显，运行 `vr_teleop/scripts/usb_webxr.sh` 并在头显刷新 `https://localhost:8443/`。
+- 使用局域网时，确认头显和主机可以直接互相访问。
 - 检查主机防火墙有没有拦截 UDP：`sudo ufw status`。
 - 主机上能看到 WebRTC 连接建立、但收不到帧时，先用 `camera_preview` 单独排查相机这一段。
 

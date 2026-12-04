@@ -80,8 +80,8 @@ function gathered(pc) {
 // changing anything else here. `onGathered` is called once the browser
 // has finished collecting ICE candidates, which is also when the offer
 // is posted; a page can stop showing that it is still preparing then.
-export async function connect({ signal = postOffer, onGathered } = {}) {
-  const pc = new RTCPeerConnection(CONFIGURATION);
+export async function connect({ signal = postOffer, onGathered, rtcConfig = CONFIGURATION } = {}) {
+  const pc = new RTCPeerConnection(rtcConfig);
   const received = [];
   const handlers = { calibrationResult: null, teleopState: null, close: null };
   let teleopState = null;

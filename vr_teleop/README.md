@@ -24,7 +24,7 @@ adb reverse tcp:8443 tcp:8443
 vr_teleop/scripts/run.sh v1 webxr
 ```
 
-在头显打开 `https://localhost:8443/`，点击 **Start**，用扳机控制夹爪。`v1 webxr_camera` 增加头部视频。v2 使用 `arm_type:=v2.0` 和 `run.sh v2 webxr`。真机的 CAN 检查和启动参数见[操作手册](../docs/OPERATION.zh-CN.md)。
+只用 USB 时，主机需有 `coturn` 提供的 `turnserver`。唤醒头显，在第三个终端运行 `vr_teleop/scripts/usb_webxr.sh`，保持中继运行并在头显打开或刷新 `https://localhost:8443/`。头显能直接通过局域网访问主机时，可在头显打开 `https://localhost:8443/`。点击 **Start**，用扳机控制夹爪。`v1 webxr_camera` 增加头部视频。v2 使用 `arm_type:=v2.0` 和 `run.sh v2 webxr`。真机的 CAN 检查和启动参数见[操作手册](../docs/OPERATION.zh-CN.md)。
 
 启动时暂停。右手 **B** 每次上升沿发送 `/vr/webxr/toggle`，由 IK 切换使能。两侧 JTC active、MIT 链式且处于阻抗模式，反馈和目标新鲜时，IK 从实测同步求解器，从当前 JTC 参考限速输出。单手失联时保持该侧最后的关节参考和实测夹爪开度。结束会话时桥请求暂停。暂停期间仍能看视频和接收手柄输入。假硬件脚本使用 `input_source:=scripted`，启动和使能命令见 [IK 说明](../src/openarm_vr_ik/README.md#启动)。
 

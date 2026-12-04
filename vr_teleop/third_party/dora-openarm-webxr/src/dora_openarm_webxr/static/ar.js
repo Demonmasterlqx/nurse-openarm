@@ -47,7 +47,15 @@ if (navigator.xr) {
   // are always set by then. The preparing overlay stays up until ICE
   // gathering has finished, which is the wait before that offer is
   // posted.
-  const sessionReady = connect({ onGathered: hidePreparing }).then((opened) => {
+  async function openConnection() {
+    let rtcConfig;
+    if (location.hostname === "localhost") {
+      const response = await fetch("/usb-ice", { cache: "no-store" });
+      if (response.ok) rtcConfig = (await response.json()) ?? undefined;
+    }
+    return connect({ onGathered: hidePreparing, rtcConfig });
+  }
+  const sessionReady = openConnection().then((opened) => {
     connection = opened;
     configuration = opened.configuration || FALLBACK_CONFIGURATION;
 

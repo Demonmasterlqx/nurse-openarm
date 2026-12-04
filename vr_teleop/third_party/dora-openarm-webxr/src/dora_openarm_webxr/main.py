@@ -57,7 +57,8 @@ import numpy as np
 import pyarrow as pa
 import uvicorn
 import yaml
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from scipy.spatial.transform import Rotation
 
@@ -668,6 +669,18 @@ def _on_session_end():
     now = time.perf_counter()
     for smoother in _state.smoothers.values():
         smoother.suspend(now)
+
+
+@app.get("/usb-ice")
+async def usb_ice(request: Request):
+    config = None
+    if request.client.host in ("127.0.0.1", "::1") and request.url.hostname == "localhost":
+        runtime = pathlib.Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
+        try:
+            config = json.loads((runtime / "openarm-usb-webrtc" / "ice.json").read_text())
+        except FileNotFoundError:
+            pass
+    return JSONResponse(config, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/offer")
