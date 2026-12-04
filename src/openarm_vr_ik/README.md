@@ -59,7 +59,7 @@ bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enabl
 | `lm_damping` | 0.01 | 同 v1 | 各任务的 LM 阻尼 |
 | `limit_velocity` | `true` | 同 v1 | 启用求解器的关节位置和速度限制 |
 | `enabled` | `false` | 同 v1 | 初始使能，运行时通过 `/vr/enable_request` 切换 |
-| `target_timeout` | 0.1 s | 同 v1 | 从该侧最后一次有效跟踪采样计时 |
+| `target_timeout` | 0.5 s | 同 v1 | 从该侧最后一次有效跟踪采样计时 |
 | `feedback_timeout` | 0.1 s | 同 v1 | 自最近完整、有效关节帧的采样时间起计时 |
 | `solve_timeout` | 0.1 s | 同 v1 | 从接管或最近有效输出计时，达到期限即丢弃当拍解并停车 |
 | `velocity_limits` | `[2, 2, 3.14, 3.14, 6.3, 6.3, 6.3]` | 同 v1 | 输出限幅，单位 rad/s，默认取自 `openarm_control` |

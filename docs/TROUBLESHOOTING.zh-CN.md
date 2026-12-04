@@ -72,7 +72,7 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 | 按右手 B 后的状态 | 从哪里查 |
 | --- | --- |
 | 仍显示「已暂停」 | 用 `ros2 topic echo /vr/webxr/toggle` 监听，再按一次 B，应收到一条消息。若没有，唤醒两个手柄，用 `ros2 topic echo /vr/right/b --qos-reliability best_effort` 检查按键。若有，确认 `/openarm_vr_ik` 的 `input_source` 为 `webxr`。 |
-| 显示「等待接管…」 | B 已生效。用 `ros2 topic delay /vr/webxr/right/target` 和对应的 `left` 话题检查目标年龄。首次接管要求双手均有 100 ms 内的目标。头部、手柄位姿和扳机须在同一帧里出现。更新 WebXR 后重启 dataflow 并刷新头显页面，以加载配套的时钟同步代码。 |
+| 显示「等待接管…」 | B 已生效。用 `ros2 topic delay /vr/webxr/right/target` 和对应的 `left` 话题检查目标年龄。首次接管要求双手均有 500 ms 内的目标。头部、手柄位姿和扳机须在同一帧里出现。更新 WebXR 后重启 dataflow 并刷新头显页面，以加载配套的时钟同步代码。 |
 | 两手目标新鲜，仍在等待 | 检查 `/joint_states` 与两侧 JTC 的 `controller_state` 是否持续更新，确认两侧 MIT 处于 `impedance`。`ros2 control list_controllers --chained-interfaces` 应显示两侧 JTC active 且连接到 MIT。真机另需完成电机使能。 |
 
 ## 相机

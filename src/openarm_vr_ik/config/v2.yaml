@@ -8,6 +8,6 @@
     lm_damping: 0.01
     limit_velocity: true
     enabled: false
-    target_timeout: 0.1
+    target_timeout: 0.5
     feedback_timeout: 0.1
     solve_timeout: 0.1
