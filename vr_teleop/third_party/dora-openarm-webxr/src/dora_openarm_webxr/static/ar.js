@@ -39,6 +39,11 @@ if (navigator.xr) {
   let cameraPanel = null;
   let instructionPanel = null;
   const statusPanel = createStatusPanel();
+  // Pressing the left thumbstick hides the robot camera so the headset's
+  // own passthrough shows instead, and pressing it again brings it back.
+  // Passthrough is only behind the panel in an immersive-ar session.
+  let cameraHidden = false;
+  let leftStickWasPressed = false;
 
   // The node pushes its configuration as soon as the connection opens,
   // so this page needs no route of its own to read it: whoever serves
@@ -250,6 +255,11 @@ if (navigator.xr) {
             const y = gamepad.buttons[5];
             response.button_x = x.pressed;
             response.button_y = y.pressed;
+            const stickPressed = gamepad.buttons[3].pressed;
+            if (stickPressed && !leftStickWasPressed) {
+              cameraHidden = !cameraHidden;
+            }
+            leftStickWasPressed = stickPressed;
           }
         }
         // Send the whole array and let the node pick the pair it wants.
@@ -268,6 +278,8 @@ if (navigator.xr) {
   }
   function onSessionStart(session) {
     runningSession = session;
+    cameraHidden = false;
+    leftStickWasPressed = false;
     // TODO: Add device information
     const response = {
       type: "session-start",
@@ -319,7 +331,7 @@ if (navigator.xr) {
           gl.clearColor(0, 0, 0, 0);
           gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
           sendFrame(session, localSpace, time, frame);
-          if (cameraPanel) {
+          if (cameraPanel && !cameraHidden) {
             cameraPanel.render(session, panelSpace, frame);
           }
           if (instructionPanel) {

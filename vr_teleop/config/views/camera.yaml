@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 view: mono
 session:
-  mode: immersive-vr
+  mode: immersive-ar
 panel:
   lock: room
   distance: 1.3
