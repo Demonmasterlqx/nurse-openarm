@@ -12,14 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from pathlib import Path
-import sys
-
-from moveit_configs_utils.launches import generate_spawn_controllers_launch
-
-sys.path.insert(0, str(Path(__file__).parent))
-from openarm_moveit_launch import standalone_launch
+from ament_index_python.packages import get_package_share_path
+from launch import LaunchDescription
+from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    return standalone_launch(generate_spawn_controllers_launch)
+    wheels = get_package_share_path('nursing_openarm_model') / 'config/passive_wheels.yaml'
+    return LaunchDescription([
+        Node(package='controller_manager', executable='spawner',
+             arguments=['joint_state_broadcaster', '-p', str(wheels)]),
+        Node(package='controller_manager', executable='spawner', arguments=[
+            'left_joint_trajectory_controller', 'right_joint_trajectory_controller',
+            'left_gripper_controller', 'right_gripper_controller']),
+    ])

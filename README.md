@@ -49,13 +49,13 @@ flowchart LR
 ```bash
 # 终端 1 启动控制链和常驻 IK
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true input_source:=scripted
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true input_source:=scripted
 ```
 
 ```bash
 # 终端 2 启动脚本目标，在另一终端请求 VR 接管
 source setup.bash
-ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
+ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true
 ```
 
 ```bash
@@ -73,11 +73,11 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    openarm-can-health can0 3 8
    ```
 
-2. 在终端 1 启动 v1 控制链和 IK。真机须显式传入 `use_fake_hardware:=false`。启动时电机失能，承托好双臂。运行期反馈超时默认失能该侧。
+2. 在终端 1 启动护理车控制链和 IK。真机须显式传入 `use_fake_hardware:=false`。启动时电机失能，承托好双臂。运行期反馈超时默认失能该侧。
 
    ```bash
    source setup.bash
-   ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
+   ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=false
    ```
 
 3. 在终端 2 请求电机使能，确认左右反馈均为 `enabled`，再确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，确认两侧 MIT 均为链式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
@@ -87,7 +87,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    ros2 run openarm_mit_bringup openarm_enable enable
    ros2 control list_controllers
    adb reverse tcp:8443 tcp:8443
-   vr_teleop/scripts/run.sh v1 webxr
+   vr_teleop/scripts/run.sh webxr
    ```
 
 4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**，再按右手 **B** 请求使能。移动手柄控制同侧手臂，扳机从释放到按到底对应夹爪从全开到全闭。
@@ -104,7 +104,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 τ_ff = clamp( g(q)·s_g + C(q,q̇)·s_c + f(q̇)·s_f + s_s·Fs·tanh((q_d−q)/es) + diag(M(q))·q̈_d·s_m , ±τ_max )
 ```
 
-动力学部分复用 `openarm_teleop` 的 KDL `Dynamics` 类，速度摩擦模型和系数取自 teleop 的 follower 配置。用 `ros2 run openarm_mit_bringup openarm_mode <模式>` 切换模式：
+动力学部分参考 `openarm_teleop` 的 KDL `Dynamics` 类，速度摩擦模型和系数取自 teleop 的 follower 配置。用 `ros2 run openarm_mit_bringup openarm_mode <模式>` 切换模式：
 
 | 模式 | 双臂 | 双夹爪 |
 | --- | --- | --- |
@@ -124,8 +124,8 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 | `src/openarm_mit_bringup/` | 控制器配置、控制链与 IK 的两个 launch 入口（可加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
 | `src/openarm_care_motions/` | 护理动作 topic 播放器与离线预览 |
 | `src/openarm_ros2/` | 上游代码：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
-| `src/openarm_description/` | 上游代码：URDF/xacro，在 ros2_control 中声明 `kp`/`kd` 接口 |
-| `src/openarm_mit_controller/third_party/openarm_teleop/` | 上游代码：只用其中的 `Dynamics` 类，补丁改为预分配缓冲区 |
+| [护理车模型](src/nursing_openarm_model/README.md) | `urdf/nursing_openarm.urdf` 提供整车几何。运行 `ros2 launch nursing_openarm_model display.launch.py` 可单独预览 |
+| `src/openarm_mit_controller/third_party/openarm_teleop/` | 上游代码：保留 KDL 动力学实现和 follower 摩擦系数供参考 |
 | `vr_teleop/` | VR 遥操作：uv 环境、dora 数据流、ROS 2 桥接、头部相机节点 |
 | `vr_teleop/third_party/dora-openarm-webxr/` | 上游代码：官方 WebXR dora 节点 |
 | `docs/` | 本仓库的文档 |
@@ -135,17 +135,16 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 
 ## 上游代码的本地补丁
 
-这四个目录原本是子模块，现在已连同完整历史并入主仓库，由主仓库直接管理，没有 `.gitmodules`。用 `git log` 可以查到上游提交和本地补丁。要同步上游，在主仓库执行 `git fetch <上游 URL> <分支>`，再执行 `git merge -X subtree=<目录> FETCH_HEAD`。
+以下目录的上游历史和本地补丁由主仓库管理，可用 `git log -- <目录>` 查看。护理车 CAD 与双臂网格的来源和许可见[模型说明](src/nursing_openarm_model/README.md#资源来源)。
 
 | 目录 | 相对上游的改动 |
 | --- | --- |
 | `src/openarm_ros2` | 臂和夹爪的增益接口、逐轴反馈超时、激活时保持实测位置 |
-| `src/openarm_description` | OpenArmHW 和对应假硬件中，臂与夹爪关节都声明 `kp`/`kd` |
 | `.../third_party/openarm_teleop` | `Dynamics` 复用预分配的 KDL 缓冲区 |
-| `vr_teleop/third_party/dora-openarm-webxr` | v1 末端执行器映射、Quest Pro 手柄型号 |
+| `vr_teleop/third_party/dora-openarm-webxr` | 平行夹爪末端映射、Quest Pro 手柄型号 |
 
 ## 现状
 
-- **实时性**：v1 真机此前已通过 MIT 保持、单关节运动、MoveIt 执行和脚本遥操作，每路 CAN 约 8k 帧/s。空载 cyclictest 最大延迟 35 µs，`ros2_control_node` 以 SCHED_FIFO 50 运行并锁页。MIT 控制器的 `update` 已验证全程零堆分配。
+- **实时性**：迁移前的真机已通过 MIT 保持、单关节运动、MoveIt 执行和脚本遥操作，每路 CAN 约 8k 帧/s。空载 cyclictest 最大延迟 35 µs，`ros2_control_node` 以 SCHED_FIFO 50 运行并锁页。MIT 控制器的 `update` 已验证全程零堆分配。
 - **VR**：Quest Pro 已接入，修复了 Quest Pro 手柄型号的识别问题。头部相机在核显上做 H264 硬件编码，在假硬件上开视频遥操作时 reference 约 158 Hz。VR 坐标系已经发布到 TF，可以在 RViz 里查看。在头显里看视频画面、开着视频操作真机，这两项还没实测。
-- **待标定**：重力比例、拖动阻尼、右臂 joint2 静摩擦、v1 夹爪的到位力矩和堵转力矩。科氏力和惯量前馈默认关闭。
+- **待标定**：重力比例、拖动阻尼、右臂 joint2 静摩擦、平行夹爪的到位力矩和堵转力矩。科氏力和惯量前馈默认关闭。

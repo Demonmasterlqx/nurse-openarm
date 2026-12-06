@@ -13,7 +13,7 @@ conversation_app 与技能服务首次上真机的逐项检查。全部步骤都
 
 ```bash
 cd /home/minipc/openarm && source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=false
 ```
 
 - [ ] 承托双臂，确认启动时电机失能，双臂与夹爪无主动运动。
@@ -41,7 +41,7 @@ cd conversation_app && uv run nurse-conversation --backend scripted --profile ba
 结束上面全部进程，改用 MoveIt 入口：
 
 ```bash
-ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=false rviz:=false
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=false rviz:=false
 # 在另一个已加载工作区环境的终端
 ros2 run openarm_mit_bringup openarm_enable enable
 ros2 launch openarm_skills skill_server.launch.py

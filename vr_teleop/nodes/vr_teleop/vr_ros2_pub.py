@@ -16,7 +16,6 @@ from geometry_msgs.msg import TransformStamped
 from openarm_control_msgs.msg import DriveState, EndEffectorTarget
 from openarm_vr_ik.mapping import SIDES, target_message
 from openarm_vr_ik.qos import LATCHED, LATEST
-from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
@@ -34,30 +33,21 @@ TF_FRAMES = {
 }
 
 
-def _arm_origin_transform(robot, arm_type):
-    """Derive the active arm model's MJCF arm_origin pose from its URDF."""
-    if arm_type == "v1.0":
-        mounts = [
-            robot.find(f"joint[@name='openarm_{side}_link0_mount_joint']")
-            for side in ("left", "right")
-        ]
-        parent = mounts[0].find("parent").get("link")
-        positions = np.array(
-            [
-                np.fromstring(joint.find("origin").get("xyz"), sep=" ")
-                for joint in mounts
-            ]
-        )
-        return parent, positions.mean(axis=0), Rotation.identity()
-    if arm_type == "v2.0":
-        joint = robot.find("joint[@name='openarm_body_arm_origin_joint']")
-        origin = joint.find("origin")
-        return (
-            joint.find("parent").get("link"),
-            np.fromstring(origin.get("xyz"), sep=" "),
-            Rotation.from_euler("xyz", np.fromstring(origin.get("rpy"), sep=" ")),
-        )
-    raise ValueError(f"unsupported arm_type {arm_type!r}")
+def _shoulder_midpoint(robot):
+    """Midpoint of the two shoulder mounts in base_footprint coordinates."""
+    parents = {joint.find("child").attrib["link"]: joint for joint in robot.findall("joint")}
+    positions = []
+    for side in SIDES:
+        link = f"openarm_{side}_link0"
+        position = np.zeros(3)
+        while link != "base_footprint":
+            joint = parents[link]
+            origin = joint.find("origin")
+            rotation = Rotation.from_euler("xyz", np.fromstring(origin.attrib["rpy"], sep=" "))
+            position = rotation.apply(position) + np.fromstring(origin.attrib["xyz"], sep=" ")
+            link = joint.find("parent").attrib["link"]
+        positions.append(position)
+    return np.mean(positions, axis=0)
 
 
 def _transform(parent, child, pose, stamp):
@@ -109,9 +99,6 @@ class TfBridge(Node):
         self.button_states = {}
         self.status_pub = self.create_publisher(String, "/vr/status", LATCHED)
         self.target_times = dict.fromkeys(self.targets, -float("inf"))
-        self.arm_type = self.declare_parameter(
-            "arm_type", "v1.0", ParameterDescriptor(read_only=True)
-        ).value
         self.tf = TransformBroadcaster(self)
         self.static_tf = StaticTransformBroadcaster(self)
         self.create_subscription(
@@ -141,14 +128,12 @@ class TfBridge(Node):
             self.button_states[name] = data
 
     def description(self, msg):
-        parent, position, rotation = _arm_origin_transform(
-            ElementTree.fromstring(msg.data), self.arm_type
-        )
+        position = _shoulder_midpoint(ElementTree.fromstring(msg.data))
         self.static_tf.sendTransform(
             _transform(
-                parent,
+                "base_footprint",
                 "vr_arm_origin",
-                [*position, *rotation.as_quat(scalar_first=True)],
+                [*position, 1, 0, 0, 0],
                 self.get_clock().now().to_msg(),
             )
         )

@@ -76,11 +76,9 @@ class OpenArmHW : public hardware_interface::SystemInterface {
       const std::vector<std::string>& start, const std::vector<std::string>& stop) override;
 
  private:
-  // V10 default configuration
   static constexpr char HW_IF_KP[] = "kp";
   static constexpr char HW_IF_KD[] = "kd";
 
-  // Default motor configuration for V10
   const std::vector<openarm::damiao_motor::MotorType> DEFAULT_MOTOR_TYPES = {
       openarm::damiao_motor::MotorType::DM8009,  // Joint 1
       openarm::damiao_motor::MotorType::DM8009,  // Joint 2

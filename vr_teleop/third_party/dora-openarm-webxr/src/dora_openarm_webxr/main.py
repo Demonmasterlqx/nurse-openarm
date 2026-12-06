@@ -51,6 +51,8 @@ import os
 import pathlib
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
+from xml.etree import ElementTree
 
 import dora
 import numpy as np
@@ -77,8 +79,8 @@ _MAX_LINEAR_SPEED = 1.0
 _MAX_ANGULAR_SPEED = 6.0
 _POSE_TIMEOUT = 0.0
 _POSE_MODE = "neck"
-_END_EFFECTOR = "pinch_gripper"
 _BATCH_INPUTS = False
+_HAND_OUTPUTS = True
 
 
 # Relative pose is computed from the viewer position.
@@ -97,12 +99,10 @@ _FRAME_OFFSET_CELL: np.ndarray = np.array([-0.085, 0, -0.14], dtype=np.float32)
 # pose here meant hardcoding one headset's handle geometry; the aim pose leaves
 # every runtime to state its own.
 #
-# This turn maps the aim frame onto the end effector one, which points the
-# gripper along its own -z and opens it across y.
-_CONTROLLER_TO_EE: Rotation = Rotation.from_euler("z", 90, degrees=True)
-# The v1 TCP lies along hand +z and the fingers open along y. A neutral aim
-# puts hand +x up, matching the natural wrist orientation with the elbow bent.
-_CONTROLLER_TO_HAND = _CONTROLLER_TO_EE * Rotation.from_euler("x", 180, degrees=True)
+# The hand TCP lies along +Z and the fingers open along Y.
+_CONTROLLER_TO_HAND = Rotation.from_euler("z", 90, degrees=True) * Rotation.from_euler(
+    "x", 180, degrees=True
+)
 
 
 # Eyes to the neck's rotation axis, in the headset's own frame: -Z is forward
@@ -437,28 +437,20 @@ def _check_pivot_offset(offset, diagnostics):
 app = FastAPI()
 
 
-def _map_trigger_to_gripper(trigger: float, side: str) -> float:
-    """Map a trigger value (0.0–1.0) to the active finger joint in its model units."""
-    trigger = float(np.clip(trigger, 0.0, 1.0))
-    if _END_EFFECTOR == "parallel_link":
-        return 0.044 * (1.0 - trigger)
-    if side == "right":
-        open_deg, closed_deg = -45.0, 10.0
-    elif side == "left":
-        open_deg, closed_deg = 45.0, -10.0
-    else:
-        raise ValueError(f"Unsupported gripper side: {side!r}")
-    return float(np.deg2rad(open_deg + trigger * (closed_deg - open_deg)))
+@cache
+def _finger_travel(side):
+    from ament_index_python.packages import get_package_share_path
+
+    urdf = get_package_share_path("nursing_openarm_model") / "urdf/nursing_openarm.urdf"
+    limit = ElementTree.parse(urdf).find(f"joint[@name='openarm_{side}_finger_joint1']/limit")
+    return float(limit.attrib["upper"])
 
 
 def _adjust_pose(hand, translation, rotation):
     """Map a native WebXR aim pose to the unsmoothed IK tool pose."""
     position = translation + rotation.apply(hand[:3])
     aim = Rotation.from_quat(hand[3:], scalar_first=True)
-    tool = (
-        _CONTROLLER_TO_HAND if _END_EFFECTOR == "parallel_link" else _CONTROLLER_TO_EE
-    )
-    orientation = rotation * aim * tool
+    orientation = rotation * aim * _CONTROLLER_TO_HAND
     return np.array(
         [*position, *orientation.as_quat(scalar_first=True)], dtype=np.float32
     )
@@ -571,14 +563,15 @@ def _map_frame(response, state, timestamp):
             poses[f"controller_{side}"] = hand
             trigger = response.get(f"trigger_{side}")
             if (
-                reference
+                _HAND_OUTPUTS
+                and reference
                 and trigger is not None
                 and stamped
                 and not state.pivot_calibration.collecting
             ):
                 state.targets[side] = (
                     _adjust_pose(hand, position, rotation),
-                    _map_trigger_to_gripper(trigger, side),
+                    _finger_travel(side) * (1.0 - np.clip(trigger, 0.0, 1.0)),
                     sample_us * 1000,
                 )
     for button in _BUTTONS:
@@ -1011,18 +1004,11 @@ def main():
         action="store_true",
         help="Send smoothed targets and sampled inputs on tracking_frame, and button transitions on button_changes.",
     )
-    parser.add_argument(
-        "--end-effector",
-        choices=("pinch_gripper", "parallel_link"),
-        default="pinch_gripper",
-        help="Select the tool pointing axis and trigger-to-joint mapping.",
-    )
     video.add_arguments(parser)
 
-    global args, _END_EFFECTOR, _BATCH_INPUTS
+    global args, _BATCH_INPUTS
     args = parser.parse_args()
     _BATCH_INPUTS = args.batch_inputs
-    _END_EFFECTOR = args.end_effector
     if args.video_workers < 0:
         parser.error("--video-workers must be non-negative")
     for name in ("max_linear_speed", "max_angular_speed", "pose_timeout"):
@@ -1101,8 +1087,10 @@ def main():
     if _POSE_MODE == "neck":
         _configure_neck_pivot(pose_configuration, args.neck_pivot_file)
 
-    global node
+    global node, _HAND_OUTPUTS
     node = dora.Node()
+    outputs = node.node_config()["outputs"]
+    _HAND_OUTPUTS = bool({"pose_left", "pose_right", "tracking_frame"}.intersection(outputs))
 
     asyncio.run(_main_async())
 

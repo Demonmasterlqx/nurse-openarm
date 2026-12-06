@@ -466,7 +466,7 @@ N250 上的实测（假硬件，DeepSeek）：说完 → 识别终稿 0.1–0.8 
 
 ```bash
 # 1. 假硬件控制链（含 VR IK）
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
 # 2. Conversation App，scripted 后端，无相机与通知服务
 cd conversation_app && uv run nurse-conversation --profile basic --backend scripted --text
 ```

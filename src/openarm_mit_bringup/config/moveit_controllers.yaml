@@ -7,7 +7,7 @@ trajectory_execution:
   allowed_execution_duration_scaling: 1.2
   allowed_goal_duration_margin: 0.5
   # Real MIT tracking leaves a few mrad of static error under gravity; 0.01 rad (10 mm on the
-  # v1 prismatic gripper) keeps MoveIt from rejecting a settled start state.
+  # prismatic gripper) keeps MoveIt from rejecting a settled start state.
   allowed_start_tolerance: 0.01
 
 moveit_simple_controller_manager:

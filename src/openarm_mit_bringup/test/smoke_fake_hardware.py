@@ -29,7 +29,7 @@ JTC = 'left_joint_trajectory_controller'
 JOINTS = [f'openarm_left_joint{i}' for i in range(1, 8)]
 
 
-def check(node, arm_type):
+def check(node):
     listing = wait_for_chain(node)
     for side in ('left', 'right'):
         assert not node.get_publishers_info_by_topic(f'/{side}_mit_controller/reference')
@@ -67,6 +67,9 @@ def check(node, arm_type):
         assert reply.successful, reply.reason
 
     until(node, 'initial MIT telemetry', lambda: len(state) == 7 and JOINTS[3] in measured)
+    for end in ('front', 'rear'):
+        for side in ('left', 'right'):
+            assert measured[f'{end}_{side}_wheel_joint'] == 0.0
     modes, right = {}, {}
     for side in ('left', 'right'):
         node.create_subscription(String, f'/{side}_mit_controller/control_mode',
@@ -167,7 +170,7 @@ def check(node, arm_type):
                                                                  msg.interface_values[0].values)), 1)
     finger_ref = node.create_publisher(Float64, gripper + '/reference', 1)
     until(node, 'gripper reference subscription', lambda: finger_ref.get_subscription_count() == 1)
-    endpoint, error, kp = (0.044, 0.0036, 15.0) if arm_type == 'v1.0' else (-0.7854, 0.19635, 5.0)
+    endpoint, error, kp = 0.044, 0.0036, 15.0
     finger_ref.publish(Float64(data=2 * endpoint))
     until(node, 'gripper reaches its URDF limit', lambda: state_fields.get('goal') == endpoint
           and state_fields['kp'] == kp and state_fields['allowed_error'] == error
@@ -186,12 +189,11 @@ def check(node, arm_type):
         assert outcome.status == GoalStatus.STATUS_SUCCEEDED, (side, outcome.result)
     left_finger = node.create_publisher(Float64, '/left_gripper_controller/reference', 1)
     until(node, 'left gripper fixture subscriber', lambda: left_finger.get_subscription_count())
-    left_endpoint = abs(endpoint)  # Both left grippers open in the positive direction.
-    left_finger.publish(Float64(data=left_endpoint))
+    left_finger.publish(Float64(data=endpoint))
     fingers = [f'openarm_{s}_finger_joint1' for s in ('left', 'right')]
     until(node, 'both arms and grippers at a nonzero pose', lambda:
           abs(measured[JOINTS[3]] - .25) < 1e-5 and abs(measured['openarm_right_joint4'] - .35) < 1e-5
-          and abs(measured[fingers[0]] - left_endpoint) < 1e-5
+          and abs(measured[fingers[0]] - endpoint) < 1e-5
           and abs(measured[fingers[1]] - endpoint) < 1e-5)
     initial = {j: measured[j] for j in (JOINTS[3], 'openarm_right_joint4', *fingers)}
     subprocess.run(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home'], check=True, timeout=30)

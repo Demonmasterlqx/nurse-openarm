@@ -12,77 +12,18 @@ channel, and the head camera leaves on video tracks. Poses are dropped
 rather than retransmitted, because only the newest pose is worth
 anything to a robot.
 
-## Install
-
-```bash
-pip install dora-openarm-webxr
-```
-
 ## Setup
 
-This dora-rs node starts a Web server because WebXR runs as JavaScript
-in the Web browser on a VR device. The VR device connects to this
-server to stream its pose and controller state.
-
-WebXR requires HTTPS of any page it runs in, so a node that serves the
-page itself needs a certificate. A self-signed certificate is enough
-because the dora-rs node and the VR device communicate only within your
-local network. You can generate one with
-[`example/prepare_tls.sh`](example/prepare_tls.sh):
-
-```bash
-git clone https://github.com/enactic/dora-openarm-webxr.git
-cd dora-openarm-webxr
-example/prepare_tls.sh ${YOUR_HOST_NAME}
-```
-
-Replace `${YOUR_HOST_NAME}` with a host name that your VR device can
-resolve. A `.local` host name configured automatically by Avahi is a
-convenient choice. You can check whether your `.local` host name is
-available with the following command:
-
-```bash
-avahi-resolve --name $(hostname).local
-```
-
-If it resolves to your host's IP address, you can generate the
-self-signed certificate with the following command line:
-
-```bash
-example/prepare_tls.sh $(hostname).local
-```
-
-This writes `server.crt` and `server.key` (and the `root.*` files used
-to sign them) into the `example/` directory.
-
-You can run
-[`example/dataflow_mujoco.yaml`](example/dataflow_mujoco.yaml) with the
-generated self-signed certificate by the following command lines:
-
-```bash
-pip install dora-rs-cli
-dora build example/dataflow_mujoco.yaml
-TLS_CERTIFICATE_FILE=server.crt TLS_KEY_FILE=server.key dora run example/dataflow_mujoco.yaml
-```
-
-Open http://localhost:8000/ on the local machine for
-[dora-openarm-data-collection-ui](https://github.com/enactic/dora-openarm-data-collection-ui).
-
-Open `https://$(hostname).local:8443/` in the Web browser on your VR
-device, not in the browser on your local machine. Because the
-certificate is self-signed, the Web browser shows a security
-warning. You can continue to the page from its "Advanced" options.
-
-Press the "Start" button on the page to start teleoperation with your
-VR device.
+This repository includes the WebXR node from Enactic, adapted to the nursing
+robot. The [teleoperation guide](../../README.md) covers installation, headset
+certificates and the `webxr`, `webxr_camera` and `camera_preview` dataflows.
 
 ## Pose timing
 
 From 0.6.0, hand pose output requires a `tick` input. Each received XR
 frame maps its controller poses into the IK frame. Each tick filters and
 publishes the latest mapped targets. There is no trajectory interpolation or
-extra worker. The examples use `dora/timer/millis/2` (500 Hz) and matching
-IK `--tick-hz 500` with kinematics >=0.2.2 / openarm-control >=0.4.0.
+extra worker. The teleoperation flows publish at 100 Hz.
 
 Filtering matches dora-openarm-vr: One Euro parameters are
 `min_cutoff=2.0`, `beta=0.04`, `d_cutoff=1.5`, using actual monotonic time
@@ -108,8 +49,6 @@ buttons, triggers, joysticks, headset and raw controller poses, `pose_world`
 and calibration samples follow received frames.
 
 ## WebRTC-only mode
-
-Use `--end-effector parallel_link` for the v1 hand frame (+Z toward the TCP) and a 0.044 m full opening on both sides. The default `pinch_gripper` uses the v2 tool frame (−Z toward the fingers) and signed finger angles.
 
 By default this node serves the page itself, which is why it needs a
 certificate. Pass `--offer` (or set `OFFER`) to run it as a pure WebRTC
@@ -165,10 +104,7 @@ The node accepts JPEG images on the `camera_head_right` input and
 forwards them to the VR device, where they are drawn on a panel locked
 to the room: straight ahead of where the headset was when the session
 started, at eye height. Both eyes see the same image, and the panel
-stays put when the operator moves their head. See
-[`example/dataflow_mujoco_camera.yaml`](example/dataflow_mujoco_camera.yaml)
-and
-[`example/dataflow_mujoco_camera_stereo.yaml`](example/dataflow_mujoco_camera_stereo.yaml).
+stays put when the operator moves their head. See the [camera dataflow](../../dataflows/webxr_camera.yaml).
 
 How the panel is drawn is described by a view configuration file,
 passed with `--view-configuration-file`. The node reads it once when
@@ -240,8 +176,7 @@ measures. Without it the Y button is an ordinary button: nothing is
 collected and the hands never stop.
 
 ```bash
-TLS_CERTIFICATE_FILE=server.crt TLS_KEY_FILE=server.key \
-  CALIBRATION=true dora run example/dataflow_mujoco.yaml
+CALIBRATION=true vr_teleop/scripts/run.sh webxr
 ```
 
 1. Start a session as above. The headset shows what to do, so the
@@ -322,7 +257,7 @@ the headset is tracked, even while the controllers are off.
 | ------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `status`                              | `string`                   | `"ready"` when a WebXR session is started.                                                                                                                                                                                                                                                                               |
 | `vr_receive_times`                    | `int64`                    | The timestamp in nanoseconds when a frame is received from the VR device.                                                                                                                                                                                                                                                |
-| `pose_right`                          | struct: `pose: float32[8]` | `[x, y, z, qw, qx, qy, qz, gripper]` in the scene's `arm_origin` site frame. Position is in meters; gripper is the active finger position (rad for `pinch_gripper`, m for `parallel_link`).                                                                                                                              |
+| `pose_right`                          | struct: `pose: float32[8]` | `[x, y, z, qw, qx, qy, qz, gripper]` in the scene's `arm_origin` site frame. Position and active finger travel are in metres.                                                                                                                              |
 | `pose_left`                           | struct: `pose: float32[8]` | The left controller, in the same format as `pose_right`.                                                                                                                                                                                                                                                                 |
 | `pose_reference`                      | struct: `pose: float32[7]` | The pose of the headset, in the WebXR reference space (x right, y up, -z forward). The hand poses are made relative to this pose, so it is unrotated and unsmoothed and left in the WebXR frame for consumers that drive something from head motion such as a neck.                                                      |
 | `controller_left`, `controller_right` | struct: `pose: float32[7]` | Raw WebXR aim poses in the same local space and quaternion order as `pose_reference`.                                                                                                                                                                                                                                    |

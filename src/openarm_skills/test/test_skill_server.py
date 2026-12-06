@@ -21,7 +21,7 @@ CONFIG = get_package_share_path("openarm_bimanual_moveit_config") / "config"
 
 @pytest.fixture(scope="module")
 def targets():
-    return named_states((CONFIG / "openarm_v1.0/openarm_bimanual.srdf").read_text())
+    return named_states((CONFIG / "openarm_bimanual.srdf").read_text())
 
 
 @pytest.mark.parametrize("side", ["left", "right"])
@@ -48,7 +48,7 @@ def test_named_goal(targets, side, suffix, state, positions, tolerance):
 
 
 def test_missing_state():
-    srdf = ElementTree.parse(CONFIG / "openarm_v1.0/openarm_bimanual.srdf").getroot()
+    srdf = ElementTree.parse(CONFIG / "openarm_bimanual.srdf").getroot()
     srdf.remove(srdf.find("group_state[@group='right_gripper'][@name='closed']"))
     with pytest.raises(ValueError, match="right_gripper/closed"):
         named_states(ElementTree.tostring(srdf))

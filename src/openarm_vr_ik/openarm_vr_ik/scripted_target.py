@@ -39,7 +39,7 @@ class ScriptedTarget(ArmNode):
         self.active = False
         self.measured = self.starts = None
         self.create_subscription(Bool, "/vr/active", self.engagement, LATCHED)
-        self.feedback_sub = self.configure_feedback(self.model_args(ik=False))
+        self.feedback_sub = self.configure_feedback()
         self.create_timer(self.period, self.tick)
 
     def engagement(self, msg):

@@ -1,7 +1,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise the installed calibration CLI on both v1 GenericSystems."""
+"""Exercise the installed calibration CLI on both GenericSystems."""
 
 import csv
 import os
@@ -20,8 +20,7 @@ import yaml
 from smoke_common import result, run_smoke, until, wait_for_chain
 
 
-def check(node, arm_type):
-    assert arm_type == 'v1.0'
+def check(node):
     wait_for_chain(node)  # Verifies that both plugins are GenericSystem before sending any reference.
     switch_debug_route(node, 'direct')
     states = {}

@@ -1,19 +1,8 @@
-# OpenArm Teleop
+# OpenArm Teleop reference
 
-OpenArm supports 1:1 teleoperation from a leader arm to a follower arm in two control modes. See the [documentation](https://docs.openarm.dev/teleop/) for details.
+The KDL dynamics implementation and follower friction coefficients come from
+[Enactic OpenArm Teleop](https://github.com/enactic/openarm_teleop). The local
+dynamics reference preallocates the KDL work buffers. The ROS controller uses
+its own chain implementation in `openarm_mit_controller/src/arm_dynamics.hpp`.
 
-## Related links
-
-- 📚 Read the [documentation](https://docs.openarm.dev/teleop/)
-- 💬 Join the community on [Discord](https://discord.gg/FsZaZ4z3We)
-- 📬 Contact us through <openarm@enactic.ai>
-
-## License
-
-Licensed under the Apache License 2.0. See [LICENSE.txt](LICENSE.txt) for details.
-
-Copyright 2025 Enactic, Inc.
-
-## Code of Conduct
-
-All participation in the OpenArm project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
+Copyright 2025–2026 Enactic, Inc. See [LICENSE.txt](LICENSE.txt) for Apache-2.0.

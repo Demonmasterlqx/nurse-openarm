@@ -17,23 +17,12 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 
-ARM_VERSIONS = {
-    alias: version
-    for version in (1, 2)
-    for prefix in ("", "openarm_")
-    for alias in (
-        f"{prefix}v{version}.0",
-        f"{prefix}v{version}0",
-        f"{prefix}v{version}_0",
-    )
-}
 BRINGUP_CONFIG = get_package_share_path("openarm_mit_bringup") / "config"
-DESCRIPTION = get_package_share_path("openarm_description")
+DESCRIPTION = get_package_share_path("nursing_openarm_model")
 
 
 def launch_description(nodes, rviz_default, calibration=False):
     def setup(context):
-        version = ARM_VERSIONS[LaunchConfiguration("arm_type").perform(context)]
         mappings = {
             name: LaunchConfiguration(name).perform(context)
             for name in (
@@ -48,9 +37,6 @@ def launch_description(nodes, rviz_default, calibration=False):
         }
         if mappings["left_can_interface"] == mappings["right_can_interface"]:
             raise ValueError("left_can_interface and right_can_interface must differ")
-        mappings.update(
-            robot_preset=f"v{version}/default_bimanual", ros2_control="true"
-        )
         options = {}
         if calibration:
             selected = LaunchConfiguration("grippers").perform(context)
@@ -58,12 +44,11 @@ def launch_description(nodes, rviz_default, calibration=False):
         else:
             options["after_controllers"] = [IncludeLaunchDescription(
                 str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
-                launch_arguments={"arm": f"v{version}", "input_source": LaunchConfiguration("input_source")}.items(),
+                launch_arguments={"input_source": LaunchConfiguration("input_source")}.items(),
                 condition=IfCondition(LaunchConfiguration("vr_ik")),
             )]
         return nodes(
-            version,
-            DESCRIPTION / "urdf/openarm.urdf.xacro",
+            DESCRIPTION / "urdf/nursing_openarm.ros2_control.xacro",
             mappings,
             LaunchConfiguration("control_mode").perform(context),
             **options,
@@ -80,9 +65,6 @@ def launch_description(nodes, rviz_default, calibration=False):
         ]
     return LaunchDescription(
         [
-            DeclareLaunchArgument(
-                "arm_type", default_value="v1.0", choices=list(ARM_VERSIONS)
-            ),
             DeclareLaunchArgument(
                 "control_mode",
                 default_value="impedance",
@@ -109,7 +91,7 @@ def launch_description(nodes, rviz_default, calibration=False):
     )
 
 
-def control_nodes(version, robot_description, control_mode, grippers=(), after_controllers=()):
+def control_nodes(robot_description, control_mode, grippers=(), after_controllers=()):
     names = [
         "left_mit_controller",
         "right_mit_controller",
@@ -118,9 +100,6 @@ def control_nodes(version, robot_description, control_mode, grippers=(), after_c
         "left_gripper_controller",
         "right_gripper_controller",
     ]
-    params = []
-    if version == 1:
-        params.extend(["-p", str(BRINGUP_CONFIG / "openarm_v1_tips.yaml")])
     overrides = {f"{side}_mit_controller.node_options_args":
                  ["--ros-args", "-p", f"initial_control_mode:={control_mode}"] for side in ("left", "right")}
     for side in grippers:
@@ -137,9 +116,9 @@ def control_nodes(version, robot_description, control_mode, grippers=(), after_c
         measurement_nodes.append(Node(package="openarm_mit_bringup", executable="measured_joint_states"))
         followers.append(Node(package="openarm_mit_bringup", executable="drive_controllers", output="screen"))
     spawner = Node(package="controller_manager", executable="spawner", output="screen",
-                   arguments=[*(["--inactive"] if real else []), *names, *params])
+                   arguments=[*(["--inactive"] if real else []), *names])
     broadcaster = Node(package="controller_manager", executable="spawner", output="screen",
-                       arguments=["joint_state_broadcaster"])
+                       arguments=["joint_state_broadcaster", "-p", str(DESCRIPTION / "config/passive_wheels.yaml")])
 
     def after(process, actions):
         def proceed(event, context):

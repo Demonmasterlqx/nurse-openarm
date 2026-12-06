@@ -139,7 +139,7 @@ def check(node, arms, states, output):
 
     def measured(msg):
         measured_names.clear()
-        measured_names.update(msg.name)
+        measured_names.update(name for name in msg.name if name.startswith('openarm_'))
 
     node.create_subscription(JointState, '/joint_states', measured, qos_profile_sensor_data)
     right.enabled[2] = 1  # A motor was powered before bringup discovered it.

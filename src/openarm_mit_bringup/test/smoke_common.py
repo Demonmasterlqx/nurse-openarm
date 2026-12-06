@@ -50,7 +50,6 @@ def require_fake_hardware(node):
 
 
 def wait_for_chain(node):
-    # Generating the v2 description precedes creation of the manager.
     listing = service(node, ListControllers, '/controller_manager/list_controllers', timeout=120)
     expected = {'joint_state_broadcaster', *(side + suffix for side in ('left', 'right')
                 for suffix in ('_mit_controller', '_joint_trajectory_controller', '_gripper_controller'))}
@@ -108,7 +107,6 @@ def check_exits(text, shutdown_offset, returncode):
 
 def run_smoke(launch_file, domain, description, check, control_mode="impedance", launch_args=()):
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument('--arm-type', choices=['v1.0', 'v2.0'], default='v1.0')
     parser.add_argument('--domain', type=int, default=domain)
     args = parser.parse_args()
     os.environ.update(ROS_DOMAIN_ID=str(args.domain), ROS_AUTOMATIC_DISCOVERY_RANGE='LOCALHOST')
@@ -118,11 +116,11 @@ def run_smoke(launch_file, domain, description, check, control_mode="impedance",
         require_empty_domain(node)
         with tempfile.TemporaryFile(mode='w+b') as output:
             launch = subprocess.Popen(['ros2', 'launch', 'openarm_mit_bringup', launch_file, 'rviz:=false',
-                'use_fake_hardware:=true', 'control_mode:=' + control_mode, 'arm_type:=' + args.arm_type,
+                'use_fake_hardware:=true', 'control_mode:=' + control_mode,
                 *launch_args], start_new_session=True, stdout=output, stderr=subprocess.STDOUT,
                 env={**os.environ, 'RCUTILS_COLORIZED_OUTPUT': '0'})
             try:
-                check(node, args.arm_type)
+                check(node)
             finally:
                 shutdown_offset = os.fstat(output.fileno()).st_size
                 launch.send_signal(signal.SIGINT)

@@ -14,7 +14,7 @@
 
 ```bash
 ss -ltnp | grep 8443
-pkill -INT -f "dora run vr_teleop/dataflows/v1/webxr.yaml"   # 按实际启动的 dataflow 填
+pkill -INT -f "dora run vr_teleop/dataflows/webxr.yaml"   # 按实际启动的 dataflow 填
 ```
 
 ### `uv: command not found`、找不到 `codex`、找不到 `cargo`

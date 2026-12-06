@@ -9,11 +9,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from openarm_mit_common import control_nodes, launch_description
 
 
-def launch_nodes(version, xacro, mappings, control_mode, grippers):
-    if version != 1:
-        raise ValueError("friction calibration requires v1")
+def launch_nodes(xacro, mappings, control_mode, grippers):
     return control_nodes(
-        version, {"robot_description": load_xacro(xacro, mappings)}, control_mode, grippers
+        {"robot_description": load_xacro(xacro, mappings)}, control_mode, grippers
     )
 
 

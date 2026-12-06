@@ -7,20 +7,17 @@ import pytest
 from openarm_vr_ik.mapping import Gripper, limit_reference
 
 
-@pytest.mark.parametrize("sign", [-1, 1])
-@pytest.mark.parametrize("prismatic", [False, True])
-def test_gripper(sign, prismatic):
-    endpoint = 0.044 if prismatic else sign * 0.7854
-    ik_open = 0.044 if prismatic else sign * np.pi / 4
-    gripper = Gripper(ik_open, endpoint)
-    for fraction in (0, 0.25, 0.5, 1):
-        position = fraction * endpoint
-        q = fraction * ik_open
-        assert gripper.to_ros(q) == pytest.approx(position)
-        assert gripper.to_ik(position) == pytest.approx(q)
-    assert gripper.to_ros(-0.2 * ik_open) == 0
-    assert gripper.to_ros(2 * ik_open) == endpoint
-    assert gripper.to_ik(2 * endpoint) == pytest.approx(gripper.ik_open)
+@pytest.mark.parametrize(
+    "fraction, expected", [(-0.2, 0.0), (0.0, 0.0), (0.5, 0.5), (2.0, 1.0)]
+)
+def test_gripper(fraction, expected):
+    gripper = Gripper(ik_open=0.044, ros_open=0.04)
+    assert gripper.to_ros(fraction * gripper.ik_open) == pytest.approx(
+        expected * gripper.ros_open
+    )
+    assert gripper.to_ik(fraction * gripper.ros_open) == pytest.approx(
+        expected * gripper.ik_open
+    )
 
 
 @pytest.mark.parametrize(

@@ -11,7 +11,7 @@ from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from moveit_msgs.action import ExecuteTrajectory, MoveGroup
 from moveit_msgs.msg import (BoundingVolume, Constraints, JointConstraint, MoveItErrorCodes,
                              OrientationConstraint, PositionConstraint)
-from moveit_msgs.srv import GetPositionFK
+from moveit_msgs.srv import GetPositionFK, GetStateValidity
 from rclpy.action import ActionClient
 from rclpy.qos import qos_profile_action_status_default
 from rclpy.parameter_client import AsyncParameterClient
@@ -45,7 +45,7 @@ def pose_goal(link, stamped):
             absolute_z_axis_tolerance=0.005, weight=1.0)])
 
 
-def check(node, arm_type):
+def check(node):
     wait_for_chain(node)
     move = ActionClient(node, MoveGroup, '/move_action')
     assert move.wait_for_server(timeout_sec=30), '/move_action'
@@ -61,7 +61,19 @@ def check(node, arm_type):
     measured = {}
     node.create_subscription(JointState, '/joint_states',
                              lambda msg: measured.update(zip(msg.name, msg.position)), qos_profile_sensor_data)
-    until(node, 'initial joint feedback', lambda: set(LEFT + RIGHT) <= measured.keys())
+    wheels = {f'{end}_{side}_wheel_joint' for end in ('front', 'rear') for side in ('left', 'right')}
+    until(node, 'arm and passive wheel states', lambda: set(LEFT + RIGHT) | wheels <= measured.keys())
+    assert all(measured[j] == 0.0 for j in wheels)
+
+    validity = service(node, GetStateValidity, '/check_state_validity')
+    request = GetStateValidity.Request()
+    request.robot_state.is_diff = True
+    assert result(node, validity.call_async(request)).valid, 'initial state is in collision'
+    request.robot_state.joint_state = JointState(name=['openarm_right_joint2'], position=[-0.2])
+    reply = result(node, validity.call_async(request))
+    contacts = [{c.contact_body_1, c.contact_body_2} for c in reply.contacts]
+    assert not reply.valid and {'rack_link', 'openarm_right_link7'} in contacts, contacts
+    print('Four parked wheels present. MoveIt detects right wrist contact with the rack.')
 
     # /move_action can accept requests before MoveIt's controller client discovers the JTC.
     # Probe that connection at the measured pose before sending the first moving goal.
@@ -157,11 +169,11 @@ def check(node, arm_type):
           f'peak sampled speed {max(abs(v) for q, v in moving):.4f} rad/s.')
 
     fk = service(node, GetPositionFK, '/compute_fk')
-    tip = 'openarm_right_hand' if arm_type == 'v1.0' else 'openarm_right_ee_base_link'
+    tip = 'openarm_right_hand'
 
     def right_pose(positions):
         request = GetPositionFK.Request()
-        request.header.frame_id = 'openarm_body_link0'
+        request.header.frame_id = 'base_footprint'
         request.fk_link_names = [tip]
         request.robot_state.is_diff = True
         request.robot_state.joint_state = JointState(name=RIGHT, position=positions)
@@ -181,7 +193,7 @@ def check(node, arm_type):
     print(f'Right arm measured FK error: {distance:.6f} m, {angle:.6f} rad.')
 
     finger = 'openarm_left_finger_joint1'
-    opening = 0.025 if arm_type == 'v1.0' else 0.25
+    opening = 0.025
     statuses = set()
     node.create_subscription(GoalStatusArray, '/left_gripper_controller/gripper_cmd/_action/status',
                              lambda msg: statuses.update(s.status for s in msg.status_list),

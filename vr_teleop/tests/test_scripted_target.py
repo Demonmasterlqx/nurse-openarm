@@ -10,12 +10,12 @@ from std_msgs.msg import Bool
 
 from openarm_vr_ik.mapping import Gripper, SIDES
 from openarm_vr_ik.scripted_target import ScriptedTarget
-from test_model_consistency import kin_for, V1_XML
+from test_model_consistency import kin_for
 
 
 def test_circle_restarts_at_first_measurement_after_each_engagement(monkeypatch):
     node = ScriptedTarget.__new__(ScriptedTarget)
-    node.kin = kin_for(V1_XML)
+    node.kin = kin_for()
     node.feedback_sub = None
     monkeypatch.setattr(node, "subscribe_joint_states", Mock())
     monkeypatch.setattr(node, "destroy_subscription", Mock())
@@ -61,7 +61,7 @@ def test_smoke_detects_idle_transition_reference_gap_and_late_hold():
         check_tracking([(0.0, True)], {"right": [0.05]}, 0.0, 0.2)
     check_tracking([(0.0, True)], refs, 0.0, 0.2)
     with pytest.raises(AssertionError, match="lost source"):
-        check_loss_delay(5.0, 5.25)
+        check_loss_delay(5.0, 5.25, 0.1)
 
 
 def test_smoke_checks_hardware_before_enabling_or_launching(monkeypatch, tmp_path):
@@ -76,7 +76,7 @@ def test_smoke_checks_hardware_before_enabling_or_launching(monkeypatch, tmp_pat
     launch = Mock()
     monkeypatch.setattr(check_scripted.subprocess, "Popen", launch)
     with pytest.raises(RuntimeError, match="GenericSystem"):
-        check_scripted.check(node, tmp_path / "script.log", "v1.0")
+        check_scripted.check(node, tmp_path / "script.log")
     node.create_publisher.assert_not_called()
     launch.assert_not_called()
 

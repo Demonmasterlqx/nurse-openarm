@@ -1,8 +1,8 @@
-# OpenArm v1 双臂关怀动作
+# 护理车 OpenArm 双臂关怀动作
 
 `care_motion_player` 直接向两侧 JTC 发布手臂轨迹，向夹爪控制器发布开度。节点从实测姿态移动到动作首帧。进场结束后，两臂全部 14 个关节与首帧的误差均 ≤ 0.1 rad、速度绝对值均 ≤ 0.1 rad/s 才发布动作正文。等待宽限为 1 s。
 
-标称时长从到达 `rest` 起算，拥抱 20.0 s、递物 21.8 s、敬礼 8.8 s、挥手 12.56 s、以下犯上 21.4 s。
+标称时长从到达 `rest` 起算，拥抱 22.8 s、递物 24.6 s、敬礼 9.6 s、挥手 12.56 s、以下犯上 21.4 s。
 
 在工作区根目录构建并启动假硬件。
 
@@ -10,7 +10,7 @@
 source /opt/ros/jazzy/setup.bash
 colcon build --base-paths src --symlink-install --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
 ```
 
 在另一终端加载 `source setup.bash` 后运行播放器。按 Ctrl+C 请求减速停止。

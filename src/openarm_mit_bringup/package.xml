@@ -33,7 +33,7 @@
   <exec_depend>moveit_simple_controller_manager</exec_depend>
   <exec_depend>openarm_bimanual_moveit_config</exec_depend>
   <exec_depend>openarm_control_msgs</exec_depend>
-  <exec_depend>openarm_description</exec_depend>
+  <exec_depend>nursing_openarm_model</exec_depend>
   <exec_depend>openarm_hardware</exec_depend>
   <exec_depend>openarm_gripper_controller</exec_depend>
   <exec_depend>openarm_mit_controller</exec_depend>

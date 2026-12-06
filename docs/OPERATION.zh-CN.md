@@ -10,7 +10,7 @@
 
 ```bash
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
 ```
 
 ### 真机
@@ -25,7 +25,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 us
 
 ```bash
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=false
 ```
 
 启动时只有关节状态广播器 active，双臂和夹爪保持失能。在另一终端显式发起使能，等待左右侧分别回报，再检查两侧 MIT、手臂 JTC、夹爪控制器均为 active。
@@ -42,12 +42,11 @@ ros2 control list_controllers --chained-interfaces
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
-| `arm_type` | `v1.0` | `v1.0` 或 `v2.0` |
 | `use_fake_hardware` | `true` | 真机设为 `false` |
 | `left_can_interface` / `right_can_interface` | `can1` / `can0` | 左右参数须为不同接口 |
 | `control_mode` | `impedance` | MIT 初始控制律，可设为 `gravity` 进入拖动示教 |
 | `feedback_timeout_action` | `stop` | 某个关节超过 `feedback_timeout_ms`（默认 20 ms）没有反馈时：`warn` 仅用于诊断，广播器仍可用新时间戳发布旧轴值。回零、护理和 VR 的反馈时效判断依赖默认 `stop`；`stop` 停用这一侧整臂，电机失能后手臂会变软 |
-| `vr_ik` | `true` | 随控制链启动对应臂型的 IK |
+| `vr_ik` | `true` | 随控制链启动双臂 IK |
 | `rviz` | `false` | 设为 `true` 时打开 RViz |
 
 ### 加 MoveIt
@@ -55,7 +54,7 @@ ros2 control list_controllers --chained-interfaces
 MoveIt 入口自带控制链，不要和上面的 launch 同时启动。运动控制器完成配置后启动 `move_group` 和 VR IK。真机运动前按上节显式使能。各来源直接提交轨迹。操作者负责协调 VR、护理动作和 MoveIt 的执行时间。启动初期 `/move_action` 可能先于 MoveIt 到 JTC 的连接可用。若首个目标报告 `Action client not connected to action server`，该段轨迹尚未下发。确认对应 JTC 为 active 并核对实测姿态后再发送。
 
 ```bash
-ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=false
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=false
 # 没有显示器时追加 rviz:=false
 ```
 
@@ -70,20 +69,19 @@ ros2 run openarm_mit_bringup openarm_mode impedance    # 恢复阻抗
 
 ## 2. VR 遥操作
 
-在终端 1 按第 1 节启动控制链。两个入口默认都启动对应臂型的 `openarm_vr_ik`。真机完成电机使能后，结束正在执行的轨迹，保持两侧 JTC 激活。在终端 2 启动头显 dataflow。
+在终端 1 按第 1 节启动控制链。两个入口默认都启动双臂 `openarm_vr_ik`。真机完成电机使能后，结束正在执行的轨迹，保持两侧 JTC 激活。在终端 2 启动头显 dataflow。
 
 ```bash
-vr_teleop/scripts/run.sh v1 webxr
+vr_teleop/scripts/run.sh webxr
 ```
 
 | dataflow | 用途 |
 | --- | --- |
-| `v1 webxr` | 头显遥操作，不显示视频 |
-| `v1 webxr_camera` | 头显遥操作，同时在头显里显示头部相机画面 |
-| `v1 camera_preview` | 只有相机和 WebXR，不接机械臂，用来单独检查画面 |
-| `v2 webxr` | v2 臂，此时控制链要用 `arm_type:=v2.0` |
+| `webxr` | 头显遥操作，不显示视频 |
+| `webxr_camera` | 头显遥操作，同时在头显里显示头部相机画面 |
+| `camera_preview` | 只有相机和 WebXR，不接机械臂，用来单独检查画面 |
 
-`run.sh` 后面的参数传给 `dora run`。假硬件上先在终端 1 的 bringup 命令加入 `input_source:=scripted`，再在终端 2 加载 `setup.bash`，执行 `ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true` 画圆，见[验收步骤](../vr_teleop/docs/validation.md)。
+`run.sh` 后面的参数传给 `dora run`。假硬件上先在终端 1 的 bringup 命令加入 `input_source:=scripted`，再在终端 2 加载 `setup.bash`，执行 `ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true` 画圆，见[验收步骤](../vr_teleop/docs/validation.md)。
 
 ### 头显操作
 
@@ -137,7 +135,7 @@ IK 默认暂停。右手 **B** 通过 `/vr/webxr/toggle` 切换使能。两侧 J
 这个 dataflow 不需要启动控制链。
 
 ```bash
-vr_teleop/scripts/run.sh v1 camera_preview
+vr_teleop/scripts/run.sh camera_preview
 ```
 
 在主机上检查 HTTPS 服务是否可用：
@@ -154,7 +152,7 @@ curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n
 
 | 坐标系 | 父坐标系 | 含义 |
 | --- | --- | --- |
-| `vr_arm_origin` | `openarm_body_link0` | 静态变换，与 IK 模型的 `arm_origin` 重合（两肩中点，v1、v2 都是 `(0, 0, 0.697) m`） |
+| `vr_arm_origin` | `base_footprint` | 静态变换，与 IK 模型的 `arm_origin` 重合（两肩中点，由 URDF 安装变换计算） |
 | `vr_world` | `vr_arm_origin` | 把 WebXR 本地参考空间换成 REP-103 的轴向（x 前、y 左、z 上）。它会随头显位置变化 |
 | `vr_head` | `vr_world` | 头显 |
 | `vr_{left,right}_controller` | `vr_world` | 手柄的原始瞄准位姿 |
@@ -169,17 +167,17 @@ source setup.bash
 rviz2 -d vr_teleop/config/rviz/vr_teleop.rviz
 ```
 
-这个 RViz 配置的 Fixed Frame 是 `openarm_body_link0`，里面有 RobotModel 和 TF 两个显示项。末端坐标系在 v1 上是 `openarm_*_hand`，在 v2 上是 `openarm_*_ee_base_link`。
+这个 RViz 配置的 Fixed Frame 是 `base_footprint`，里面有 RobotModel 和 TF 两个显示项。末端坐标系是 `openarm_*_hand`。
 
 查看单个变换：
 
 ```bash
-ros2 run tf2_ros tf2_echo openarm_body_link0 vr_right_target
+ros2 run tf2_ros tf2_echo base_footprint vr_right_target
 ```
 
 ## 5. 护理动作
 
-v1 阻抗模式下运行 `ros2 run openarm_care_motions care_motion_player wave`。语音应用调用同一播放器，向两侧 JTC 和夹爪控制器发布指令。参数、进场与取消见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
+阻抗模式下运行 `ros2 run openarm_care_motions care_motion_player wave`。语音应用调用同一播放器，向两侧 JTC 和夹爪控制器发布指令。参数、进场与取消见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
 
 ## 6. 运行时检查
 

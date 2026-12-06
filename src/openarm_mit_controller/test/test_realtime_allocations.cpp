@@ -33,7 +33,7 @@
 
 namespace {
 constexpr int kCycles = 1000;
-constexpr char kTip[] = "openarm_left_ee_base_link";
+constexpr char kTip[] = "openarm_left_hand";
 using Controller = controller_interface::ChainableControllerInterface;
 using controller_interface::return_type;
 using hardware_interface::CommandInterface;
@@ -46,7 +46,7 @@ TEST(RealtimeAllocations, Dynamics) {
   KDL::Tree tree;
   KDL::Chain chain;
   ASSERT_TRUE(kdl_parser::treeFromFile(TEST_URDF, tree));
-  ASSERT_TRUE(tree.getChain("openarm_body_link0", kTip, chain));
+  ASSERT_TRUE(tree.getChain("rack_link", kTip, chain));
   openarm_mit_controller::ArmDynamics dynamics(chain);
   const auto allocations = AllocationsDuring([&] {
     for (int i = 0; i < kCycles; ++i) dynamics.compute(true, true, true);
@@ -56,7 +56,7 @@ TEST(RealtimeAllocations, Dynamics) {
 
 std::vector<unsigned int> ArmIndices(const KDL::Tree& tree, const std::string& tip) {
   KDL::Chain arm;
-  tree.getChain("openarm_body_link0", tip, arm);
+  tree.getChain("rack_link", tip, arm);
   std::vector<unsigned int> indices;
   for (const auto& link : arm.segments) {
     if (link.getJoint().getType() != KDL::Joint::Fixed)
@@ -83,12 +83,9 @@ class ControllerAllocations : public ::testing::Test {
 
   virtual std::string InitialMode() const { return "impedance"; }
 
-  virtual const char* Urdf() const { return TEST_URDF; }
-  virtual const char* Tip() const { return kTip; }
-
   void SetUp() override {
     controller = loader.createSharedInstance("openarm_mit_controller/MitController");
-    std::ifstream urdf(Urdf());
+    std::ifstream urdf(TEST_URDF);
     ASSERT_TRUE(urdf.is_open());
     controller_interface::ControllerInterfaceParams params;
     params.controller_name = "left_mit_controller";
@@ -100,7 +97,7 @@ class ControllerAllocations : public ::testing::Test {
       joints.push_back("openarm_left_joint" + std::to_string(i));
     }
     params.node_options.parameter_overrides({
-        {"joints", joints}, {"tip_link", Tip()}, {"initial_control_mode", InitialMode()},
+        {"joints", joints}, {"tip_link", kTip}, {"initial_control_mode", InitialMode()},
         {"friction.breakaway", std::vector<double>(7, 0.6)}, {"coriolis_scale", 0.7},
         {"inertia_scale", 0.8}, {"gravity_scale", 0.2}, {"friction_scale", 0.4}});
     ASSERT_EQ(controller->init(params), return_type::OK);
@@ -156,11 +153,11 @@ class ControllerAllocations : public ::testing::Test {
 
     // Inverse dynamics on the full tree keeps the two finger branches separate.
     KDL::Tree tree;
-    ASSERT_TRUE(kdl_parser::treeFromFile(Urdf(), tree));
+    ASSERT_TRUE(kdl_parser::treeFromFile(TEST_URDF, tree));
     KDL::TreeIdSolver_RNE full_tree(tree, KDL::Vector(0, 0, -9.81));
     const auto n = tree.getNrOfJoints();
     KDL::JntArray q(n), v(n), zero(n), unit(n), gravity_torque(n), moving(n), accelerated(n);
-    const auto indices = ArmIndices(tree, Tip());
+    const auto indices = ArmIndices(tree, kTip);
     for (const auto axis : indices) {
       q(axis) = 0.05;
       v(axis) = 0.125;
@@ -265,11 +262,11 @@ class ControllerAllocations : public ::testing::Test {
     CheckCycles(1);
 
     KDL::Tree tree;
-    ASSERT_TRUE(kdl_parser::treeFromFile(Urdf(), tree));
-    const auto indices = ArmIndices(tree, Tip());
+    ASSERT_TRUE(kdl_parser::treeFromFile(TEST_URDF, tree));
+    const auto indices = ArmIndices(tree, kTip);
     KDL::JntArray angles(tree.getNrOfJoints());
     for (size_t i = 0; i < pose.size(); ++i) angles(indices[i]) = pose[i];
-    const auto& root = tree.getSegment("openarm_body_link0")->second;
+    const auto& root = tree.getSegment("rack_link")->second;
     constexpr double step = 1e-5;
     for (size_t i = 0; i < pose.size(); ++i) {
       auto& angle = angles(indices[i]);
@@ -304,12 +301,7 @@ class ControllerAllocations : public ::testing::Test {
 
 TEST_F(ControllerAllocations, SubscriberUpdates) { CheckUpdates(false); }
 TEST_F(ControllerAllocations, ChainedUpdates) { CheckUpdates(true); }
-TEST_F(ControllerAllocations, V2GravityIncludesClosedFingers) { CheckClosedGripperGravity(); }
-class V1Controller : public ControllerAllocations {
-  const char* Urdf() const override { return TEST_V1_URDF; }
-  const char* Tip() const override { return "openarm_left_hand"; }
-};
-TEST_F(V1Controller, GravityIncludesClosedFingers) { CheckClosedGripperGravity(); }
+TEST_F(ControllerAllocations, GravityIncludesClosedFingers) { CheckClosedGripperGravity(); }
 
 TEST_F(ControllerAllocations, RejectsNonfiniteParameterBatchAndRetainsCommands) {
   const auto node = controller->get_node();
@@ -376,7 +368,7 @@ TEST_F(ControllerAllocations, ClampsRawHardwarePositionWithoutManagerLimiter) {
   ASSERT_TRUE(references[0]->set_value(9.0));
   ASSERT_TRUE(references[9]->set_value(-9.0));
   CheckCycles(1);
-  const auto model = urdf::parseURDFFile(Urdf());
+  const auto model = urdf::parseURDFFile(TEST_URDF);
   ASSERT_TRUE(model);
   EXPECT_EQ(*commands[0]->get_optional(), model->getJoint("openarm_left_joint1")->limits->upper);
   EXPECT_EQ(*commands[15]->get_optional(), model->getJoint("openarm_left_joint4")->limits->lower);

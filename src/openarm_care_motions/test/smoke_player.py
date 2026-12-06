@@ -1,4 +1,4 @@
-"""Check topic playback, arrival timeout and Ctrl+C on two v1 GenericSystems."""
+"""Check topic playback, arrival timeout and Ctrl+C on two GenericSystems."""
 
 import signal
 import subprocess
@@ -17,8 +17,7 @@ from openarm_mit_bringup.robot_model import joint_values
 from openarm_mit_bringup.smoke_common import run_smoke, until, wait_for_chain
 
 
-def check(node, arm_type):
-    assert arm_type == "v1.0"
+def check(node):
     wait_for_chain(node)
     observations, commands = [], {s: [] for s in (*SIDES, "disconnected")}
     player = (

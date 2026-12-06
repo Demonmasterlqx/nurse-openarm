@@ -26,8 +26,8 @@
 
 /**/left_mit_controller:
   ros__parameters:
-    root_link: openarm_body_link0
-    tip_link: openarm_left_ee_base_link
+    root_link: rack_link
+    tip_link: openarm_left_hand
     joints:
       - openarm_left_joint1
       - openarm_left_joint2
@@ -75,21 +75,25 @@
       openarm_left_joint6: {goal: 0.02}
       openarm_left_joint7: {goal: 0.02}
 
+# Both grippers limit motor-side PD torque to 15.0 × 23.8 × 0.0036 = 1.2852 N·m.
 /**/left_gripper_controller:
   ros__parameters:
     joint: openarm_left_finger_joint1
-    motor_per_joint_unit: 1.0
-    max_velocity: 2.62
-    max_position_error: 0.19635
-    goal_tolerance: 0.005
-    stall_velocity_threshold: 0.005
+    stiffness: 15.0
+    motor_per_joint_unit: 23.8
+    max_velocity: 0.15
+    max_position_error: 0.0036
+    goal_tolerance: 0.003
+    stall_velocity_threshold: 0.0005
     stall_timeout: 0.2
-    friction_error_scale: 0.01
+    friction_breakaway: 0.5
+    friction_error_scale: 0.0005
 
 /**/right_mit_controller:
   ros__parameters:
-    root_link: openarm_body_link0
-    tip_link: openarm_right_ee_base_link
+    root_link: rack_link
+    tip_link: openarm_right_hand
+    friction.breakaway: [0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0]  # 真机标定待定
     joints:
       - openarm_right_joint1
       - openarm_right_joint2
@@ -140,10 +144,12 @@
 /**/right_gripper_controller:
   ros__parameters:
     joint: openarm_right_finger_joint1
-    motor_per_joint_unit: 1.5
-    max_velocity: 2.62
-    max_position_error: 0.19635
-    goal_tolerance: 0.005
-    stall_velocity_threshold: 0.005
+    stiffness: 15.0
+    motor_per_joint_unit: 23.8
+    max_velocity: 0.15
+    max_position_error: 0.0036
+    goal_tolerance: 0.003
+    stall_velocity_threshold: 0.0005
     stall_timeout: 0.2
-    friction_error_scale: 0.01
+    friction_breakaway: 0.38
+    friction_error_scale: 0.0005

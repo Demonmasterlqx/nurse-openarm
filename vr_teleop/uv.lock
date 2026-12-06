@@ -350,42 +350,17 @@ wheels = [
 ]
 
 [[package]]
-name = "openarm-control"
-version = "0.6.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "daqp" },
-    { name = "mink" },
-    { name = "mujoco" },
-    { name = "numpy" },
-    { name = "openarm-mujoco" },
-    { name = "pyyaml" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/30/c3/a6bf1e8f0438c9e5122174339680b47d8babdbb31c2e1c2f7da2a19edccf/openarm_control-0.6.0.tar.gz", hash = "sha256:c9d67679ca335e910f0d90e0d4541afcd0dcc2f27db3ab798c5d9dce40e99edb", size = 39951, upload-time = "2026-11-04T06:06:00.194Z" }
-
-[[package]]
-name = "openarm-mujoco"
-version = "2.0.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "mujoco" },
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/dc/48/cf9034a180929b07ab11efd0f7c7d0b361c385dfa755bfafc8521f32fba8/openarm_mujoco-2.0.1.tar.gz", hash = "sha256:8823defa462c0540b4225871ca3423d8ba4156b6b155859117ff1b71d8e7730d", size = 5694891, upload-time = "2026-07-27T06:40:55.407Z" }
-
-[[package]]
 name = "openarm-vr-teleop"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "daqp" },
     { name = "dora-openarm-webxr" },
     { name = "dora-rs" },
     { name = "dora-rs-cli" },
     { name = "mink" },
     { name = "mujoco" },
     { name = "numpy" },
-    { name = "openarm-control" },
-    { name = "openarm-mujoco" },
     { name = "pyarrow" },
     { name = "scipy" },
 ]
@@ -398,14 +373,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "daqp", specifier = "==0.11.2" },
     { name = "dora-openarm-webxr", editable = "third_party/dora-openarm-webxr" },
     { name = "dora-rs", specifier = "==0.5.0" },
     { name = "dora-rs-cli", specifier = "==0.5.0" },
     { name = "mink", specifier = "==1.2.0" },
     { name = "mujoco", specifier = "==3.8.1" },
     { name = "numpy", specifier = "==1.26.4" },
-    { name = "openarm-control", specifier = "==0.6.0" },
-    { name = "openarm-mujoco", specifier = "==2.0.1" },
     { name = "pyarrow", specifier = "==22.0.0" },
     { name = "scipy", specifier = "==1.15.3" },
 ]

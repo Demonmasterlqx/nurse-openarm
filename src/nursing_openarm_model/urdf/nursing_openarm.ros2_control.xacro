@@ -1,0 +1,70 @@
+<?xml version="1.0"?>
+<!-- Copyright 2026 Enactic, Inc. SPDX-License-Identifier: Apache-2.0 -->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="nursing_openarm_model">
+  <xacro:include filename="nursing_openarm.urdf"/>
+  <xacro:arg name="use_fake_hardware" default="true"/>
+  <xacro:arg name="fake_sensor_commands" default="false"/>
+  <xacro:arg name="left_can_interface" default="can1"/>
+  <xacro:arg name="right_can_interface" default="can0"/>
+  <xacro:arg name="can_fd" default="true"/>
+  <xacro:arg name="feedback_timeout_ms" default="20"/>
+  <xacro:arg name="missing_motor_warning_cycles" default="100"/>
+  <xacro:arg name="feedback_timeout_action" default="warn"/>
+
+  <xacro:macro name="controlled_joint" params="name index">
+    <joint name="${name}">
+      <param name="idx">${index}</param>
+      <command_interface name="position"/>
+      <command_interface name="velocity"/>
+      <command_interface name="effort"/>
+      <command_interface name="kp"/>
+      <command_interface name="kd"/>
+      <state_interface name="position"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="velocity"><param name="initial_value">0.0</param></state_interface>
+      <state_interface name="effort"><param name="initial_value">0.0</param></state_interface>
+    </joint>
+  </xacro:macro>
+
+  <xacro:macro name="arm_system" params="side can_interface">
+    <ros2_control name="openarm_${side}_hardware_interface" type="system">
+      <hardware>
+        <xacro:if value="$(arg use_fake_hardware)">
+          <plugin>mock_components/GenericSystem</plugin>
+          <param name="mock_sensor_commands">$(arg fake_sensor_commands)</param>
+          <param name="position_state_following_offset">0.0</param>
+        </xacro:if>
+        <xacro:unless value="$(arg use_fake_hardware)">
+          <plugin>openarm_hardware/OpenArmHW</plugin>
+          <param name="arm_prefix">${side}_</param>
+          <param name="hand">true</param>
+          <param name="ee_type">parallel_link</param>
+          <param name="feedback_timeout_ms">$(arg feedback_timeout_ms)</param>
+          <param name="missing_motor_warning_cycles">$(arg missing_motor_warning_cycles)</param>
+          <param name="feedback_timeout_action">$(arg feedback_timeout_action)</param>
+          <param name="kp1">70.0</param><param name="kd1">2.75</param>
+          <param name="kp2">70.0</param><param name="kd2">2.5</param>
+          <param name="kp3">70.0</param><param name="kd3">2.0</param>
+          <param name="kp4">60.0</param><param name="kd4">2.0</param>
+          <param name="kp5">10.0</param><param name="kd5">0.7</param>
+          <param name="kp6">10.0</param><param name="kd6">0.6</param>
+          <param name="kp7">10.0</param><param name="kd7">0.5</param>
+          <param name="kp_hand">5.0</param><param name="kd_hand">0.1</param>
+        </xacro:unless>
+        <param name="can_interface">${can_interface}</param>
+        <xacro:if value="$(arg can_fd)"><param name="can_fd">true</param></xacro:if>
+        <xacro:unless value="$(arg can_fd)"><param name="can_fd">false</param></xacro:unless>
+      </hardware>
+      <xacro:controlled_joint name="openarm_${side}_joint1" index="1"/>
+      <xacro:controlled_joint name="openarm_${side}_joint2" index="2"/>
+      <xacro:controlled_joint name="openarm_${side}_joint3" index="3"/>
+      <xacro:controlled_joint name="openarm_${side}_joint4" index="4"/>
+      <xacro:controlled_joint name="openarm_${side}_joint5" index="5"/>
+      <xacro:controlled_joint name="openarm_${side}_joint6" index="6"/>
+      <xacro:controlled_joint name="openarm_${side}_joint7" index="7"/>
+      <xacro:controlled_joint name="openarm_${side}_finger_joint1" index="8"/>
+    </ros2_control>
+  </xacro:macro>
+
+  <xacro:arm_system side="left" can_interface="$(arg left_can_interface)"/>
+  <xacro:arm_system side="right" can_interface="$(arg right_can_interface)"/>
+</robot>

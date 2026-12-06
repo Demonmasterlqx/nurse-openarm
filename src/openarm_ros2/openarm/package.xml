@@ -25,7 +25,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>openarm_bringup</exec_depend>
-  <exec_depend>openarm_description</exec_depend>
+  <exec_depend>nursing_openarm_model</exec_depend>
   <exec_depend>openarm_hardware</exec_depend>
   <exec_depend>openarm_bimanual_moveit_config</exec_depend> 
   <test_depend>ament_lint_auto</test_depend>

@@ -16,8 +16,8 @@ from scipy.spatial.transform import Rotation
 from std_msgs.msg import Bool, Float32
 
 from vr_teleop import vr_ros2_pub
-from vr_teleop.vr_ros2_pub import TfBridge, TF_FRAMES, _arm_origin_transform
-from test_model_consistency import MODEL_CASES, V1_XML, kin_for, load_urdf
+from vr_teleop.vr_ros2_pub import TfBridge, TF_FRAMES, _shoulder_midpoint
+from test_model_consistency import kin_for, load_urdf, shoulder_midpoint
 
 
 def web_pose(position, angles):
@@ -36,11 +36,9 @@ def rigid(message):
 
 
 @pytest.mark.parametrize("mode", ["neck", "relative"])
-@pytest.mark.parametrize("tool", ["parallel_link", "pinch_gripper"])
-def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
+def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode):
     # Read the actual Dora outputs at the first sample, before smoothing introduces lag.
     monkeypatch.setattr(webxr, "_POSE_MODE", mode)
-    monkeypatch.setattr(webxr, "_END_EFFECTOR", tool)
     node = Mock()
     monkeypatch.setattr(webxr, "node", node)
     state = webxr._ConnectionState()
@@ -63,6 +61,10 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
         if call.args[0] == "pose_right"
     ] == [2799000000] * 2
     outputs = {call.args[0]: call.args[1] for call in node.send_output.call_args_list}
+    for side, trigger in (("left", 0.5), ("right", 0.2)):
+        limit = load_urdf().find(f"joint[@name='openarm_{side}_finger_joint1']/limit")
+        opening = outputs[f"pose_{side}"].field("pose")[0].as_py()[7]
+        assert opening == pytest.approx(float(limit.attrib["upper"]) * (1 - trigger))
     bridge = Mock()
     pending = {
         name: outputs[name.replace("target_", "pose_")].field("pose")[0].as_py()
@@ -85,8 +87,7 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
         np.testing.assert_allclose(world[:3, :3], np.eye(3), atol=1e-6)
     basis = np.array([[0, 0, -1], [-1, 0, 0], [0, 1, 0]])
     tool_turn = Rotation.from_euler("z", 90, degrees=True)
-    if tool == "parallel_link":
-        tool_turn *= Rotation.from_euler("x", 180, degrees=True)
+    tool_turn *= Rotation.from_euler("x", 180, degrees=True)
     for side in ("left", "right"):
         controller = world @ transforms[f"vr_{side}_controller"]
         offset = np.linalg.inv(controller) @ transforms[f"vr_{side}_target"]
@@ -96,8 +97,7 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode, tool):
         )
 
 
-def test_neutral_parallel_link_aim_matches_bent_elbow_hands(monkeypatch):
-    monkeypatch.setattr(webxr, "_END_EFFECTOR", "parallel_link")
+def test_neutral_parallel_link_aim_matches_bent_elbow_hands():
     neutral = [0, 0, 0, 1, 0, 0, 0]
     transform = webxr.arm_from_xr(
         neutral, "neck", webxr._NECK_PIVOT_OFFSET, webxr._FRAME_OFFSET_CELL
@@ -106,37 +106,22 @@ def test_neutral_parallel_link_aim_matches_bent_elbow_hands(monkeypatch):
 
     joints = np.zeros(8)
     joints[3] = np.pi / 2
-    hands = kin_for(V1_XML).fk_bimanual(joints, joints)
+    hands = kin_for().fk_bimanual(joints, joints)
     for hand in hands:
         # q and -q represent the same hand orientation in arm_origin.
         np.testing.assert_allclose(abs(target[3:] @ hand[3:]), 1, rtol=0, atol=1e-6)
 
 
-@pytest.mark.parametrize("arm_type,xml,tip", MODEL_CASES)
-def test_static_origin_matches_ik_model(arm_type, xml, tip):
-    robot = load_urdf(arm_type)
-    parent, position, rotation = _arm_origin_transform(robot, arm_type)
-    assert parent == "openarm_body_link0"
-    data = kin_for(xml).setup.data
-    # Both models center the site between the mounts. Their v2 shoulder
-    # spacings differ by 2 mm; the midpoint is shared.
-    suffix = "link0" if arm_type == "v1.0" else "base_link"
-    mounts = [f"openarm_{side}_{suffix}" for side in ("left", "right")]
-    origins = [robot.find(f"joint/child[@link='{m}']/../origin") for m in mounts]
-    urdf_center = np.mean(
-        [np.fromstring(o.get("xyz"), sep=" ") for o in origins], axis=0
-    )
-    mjcf_center = np.mean([data.body(m).xpos for m in mounts], axis=0)
-    site = data.site("arm_origin")
-    np.testing.assert_allclose(
-        position - urdf_center, site.xpos - mjcf_center, atol=1e-7
-    )
-    # Express both orientations relative to the same shoulder.
-    shoulder = Rotation.from_euler("xyz", np.fromstring(origins[0].get("rpy"), sep=" "))
-    expected = data.body(mounts[0]).xmat.reshape(3, 3).T @ site.xmat.reshape(3, 3)
-    np.testing.assert_allclose(
-        (shoulder.inv() * rotation).as_matrix(), expected, atol=1e-7
-    )
+def test_static_origin_matches_ik_model():
+    urdf = load_urdf()
+    site = kin_for().setup.data.site("arm_origin")
+    np.testing.assert_allclose(_shoulder_midpoint(urdf), site.xpos, atol=1e-12)
+    np.testing.assert_allclose(site.xmat.reshape(3, 3), np.eye(3), atol=1e-12)
+    # Exercise the parent transforms even though the production rack frame is aligned.
+    origin = urdf.find("joint[@name='rack_joint']/origin")
+    origin.set("xyz", "0.3 -0.4 0.2")
+    origin.set("rpy", "0.2 -0.3 0.5")
+    np.testing.assert_allclose(_shoulder_midpoint(urdf), shoulder_midpoint(urdf), atol=1e-12)
 
 
 @pytest.fixture
@@ -148,9 +133,6 @@ def bridge(monkeypatch):
     monkeypatch.setattr(vr_ros2_pub, "TransformBroadcaster", Mock())
     monkeypatch.setattr(vr_ros2_pub, "StaticTransformBroadcaster", Mock())
     monkeypatch.setattr(vr_ros2_pub.Node, "__init__", lambda self, name: None)
-    monkeypatch.setattr(
-        TfBridge, "declare_parameter", Mock(return_value=SimpleNamespace(value="v1.0"))
-    )
     subscriptions = {}
     monkeypatch.setattr(
         TfBridge,

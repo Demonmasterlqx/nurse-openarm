@@ -25,6 +25,7 @@ from openarm_control_msgs.msg import EndEffectorTarget
 from openarm_vr_ik.mapping import JOINTS, SIDES
 from openarm_vr_ik.scripted_target import PERIOD
 from openarm_vr_ik.qos import LATEST
+from rcl_interfaces.srv import GetParameters
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
@@ -38,12 +39,12 @@ sys.path.insert(0, str(get_package_share_path("openarm_mit_bringup") / "test"))
 from smoke_common import result, until, wait_for_chain
 
 
-def check_circle(samples, targets, start, arm_type):
-    urdf = load_urdf(arm_type)
+def check_circle(samples, targets, start):
+    urdf = load_urdf()
     window = [(t, q) for t, q in samples if start <= t < start + 2 * PERIOD]
     assert window[-1][0] - window[0][0] > 2 * PERIOD - 0.1
     for i, side in enumerate(SIDES):
-        arm = UrdfArm(urdf, side, "hand" if arm_type == "v1.0" else "ee_base_link")
+        arm = UrdfArm(urdf, side)
         actual = np.array([arm.fk(q[i]) for _, q in window])
         ts, poses = zip(*targets[side])
         indices = np.searchsorted(ts, [t for t, _ in window], side="right") - 1
@@ -123,10 +124,10 @@ def check_tracking(transitions, references, start, end):
         )
 
 
-def check_loss_delay(last_target, hold):
-    # 100 ms target expiry plus up to 100 ms for host scheduling and DDS delivery.
+def check_loss_delay(last_target, hold, target_timeout):
+    # Allow up to 100 ms for host scheduling and DDS delivery after expiry.
     delay = hold - last_target
-    assert 0 <= delay <= 0.2, f"lost source to hold {delay:.3f} s"
+    assert 0 <= delay <= target_timeout + 0.1, f"lost source to hold {delay:.3f} s"
 
 
 def check_action(node, samples):
@@ -161,7 +162,7 @@ def check_action(node, samples):
     )
 
 
-def check(node, logfile, arm_type):
+def check(node, logfile):
     wait_for_chain(node)
     samples, activities, transitions = [], [], []
     reference_times = {side: [] for side in SIDES}
@@ -257,6 +258,10 @@ def check(node, logfile, arm_type):
 
     until(node, "bringup IK", lambda: node.get_node_names().count("openarm_vr_ik") == 1)
     until(node, "IK enable subscriber", lambda: enable.get_subscription_count() == 1)
+    params = node.create_client(GetParameters, "/openarm_vr_ik/get_parameters")
+    assert params.wait_for_service(timeout_sec=5)
+    reply = result(node, params.call_async(GetParameters.Request(names=["target_timeout"])))
+    target_timeout = reply.values[0].double_value
     enable.publish(Bool(data=True))
     with logfile.open("w") as log:
         launch = subprocess.Popen(
@@ -265,7 +270,6 @@ def check(node, logfile, arm_type):
                 "launch",
                 "openarm_vr_ik",
                 "vr_ik.launch.py",
-                f"arm:={arm_type.split('.')[0]}",
                 "ik:=false",
                 "scripted:=true",
             ],
@@ -314,7 +318,7 @@ def check(node, logfile, arm_type):
             assert Path(f"/proc/{pid}/comm").read_text().strip() == "scripted_target"
             os.kill(pid, signal.SIGSTOP)
             try:
-                deadline = time.monotonic() + 0.3
+                deadline = time.monotonic() + target_timeout + 0.2
                 while time.monotonic() < deadline:
                     executor.spin_once(timeout_sec=0.05)
                 assert transitions and not transitions[-1][1], (
@@ -329,7 +333,7 @@ def check(node, logfile, arm_type):
                 paused = {s: held(s, lost) for s in SIDES}
                 for side, stamp in paused.items():
                     last_target = targets[side][-1][0]
-                    check_loss_delay(last_target, stamp)
+                    check_loss_delay(last_target, stamp, target_timeout)
                     print(
                         f"{side} lost-source timeout, last target to zero endpoint={(stamp - last_target) * 1000:.2f} ms"
                     )
@@ -378,7 +382,7 @@ def check(node, logfile, arm_type):
                     os.killpg(launch.pid, signal.SIGKILL)
                     launch.wait()
     check_tracking(transitions, reference_times, start, start + 2 * PERIOD)
-    check_circle(samples, targets, start, arm_type)
+    check_circle(samples, targets, start)
     print(
         "JTCs stayed active and both MIT controllers chained through streaming, timeout and action."
     )
@@ -387,12 +391,11 @@ def check(node, logfile, arm_type):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("launch_log", type=Path)
-    parser.add_argument("--arm-type", choices=["v1.0", "v2.0"], default="v1.0")
     args = parser.parse_args()
     rclpy.init()
     node = rclpy.create_node("verify_scripted_teleop")
     try:
-        check(node, args.launch_log, args.arm_type)
+        check(node, args.launch_log)
     finally:
         node.destroy_node()
         rclpy.shutdown()

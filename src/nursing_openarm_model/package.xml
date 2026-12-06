@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>nursing_openarm_model</name>
+  <version>9.0.0</version>
+  <description>NursingRM v9.0 mobile platform with two OpenArm v1 arms and parallel-link grippers.</description>
+  <maintainer email="maintainer@example.invalid">NursingRM model maintainers</maintainer>
+  <license>Apache-2.0 (OpenArm descriptions and meshes)</license>
+  <license>LicenseRef-NursingRM (vehicle CAD, no redistribution terms supplied)</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>robot_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher_gui</exec_depend>
+  <exec_depend>xacro</exec_depend>
+  <exec_depend>rviz2</exec_depend>
+  <test_depend>ament_cmake_pytest</test_depend>
+  <test_depend>python3-yaml</test_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

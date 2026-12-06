@@ -8,7 +8,7 @@ openarm_mit_controller:
     validation: {fixed_size<>: [7], unique<>: null}
   root_link:
     type: string
-    default_value: openarm_body_link0
+    default_value: rack_link
     read_only: true
   tip_link:
     type: string
@@ -43,7 +43,7 @@ openarm_mit_controller:
   gravity_mode:
     damping:
       type: double_array
-      # About one tenth of the v1 impedance damping for hand guiding.
+      # About one tenth of the impedance damping for hand guiding.
       default_value: [0.275, 0.25, 0.2, 0.2, 0.07, 0.06, 0.05]
       validation: {fixed_size<>: [7], finite_nonnegative_elements: null}
   gravity_scale:

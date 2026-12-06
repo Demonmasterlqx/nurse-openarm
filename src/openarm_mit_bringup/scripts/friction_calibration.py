@@ -2,7 +2,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
-"""Calibrate a single v1 joint through its active teleop controller."""
+"""Calibrate a single joint through its active teleop controller."""
 
 import argparse
 import csv
@@ -30,7 +30,7 @@ from std_msgs.msg import Float64, String
 from trajectory_msgs.msg import JointTrajectoryPoint
 import yaml
 
-FINGER_RATIO = -1.0472 / 0.044  # v1 motor radians per metre of finger travel
+FINGER_RATIO = -1.0472 / 0.044  # Motor radians per metre of finger travel
 HALF_RATED = (10., 10., 4.5, 4.5, 1.5, 1.5, 1.5, 1.5) * 2
 RATIOS = ((1.,) * 7 + (FINGER_RATIO,)) * 2
 JOINTS = [f'openarm_{side}_{joint}' for side in ('left', 'right')
@@ -89,7 +89,7 @@ class Calibration(Node):
         self.mock = len(devices) == 2 and all(d.plugin_name == 'mock_components/GenericSystem' for d in devices)
         if len(devices) != 2 or any(d.state.label != 'active' for d in devices) or not (
                 self.mock or all(d.plugin_name == 'openarm_hardware/OpenArmHW' for d in devices)):
-            raise RuntimeError('Expected two active OpenArm v1 hardware components')
+            raise RuntimeError('Expected two active OpenArm hardware components')
         controllers = {c.name: c for c in self.service(ListControllers, 'list_controllers').controller}
         for side in ('left', 'right'):
             mit = controllers[f'{side}_mit_controller']
@@ -108,7 +108,7 @@ class Calibration(Node):
         for side in ('left', 'right'):
             finger = model.find(f"joint[@name='openarm_{side}_finger_joint1']")
             if finger is None or finger.get('type') != 'prismatic':
-                raise ValueError('Expected the v1 parallel-link grippers')
+                raise ValueError('Expected parallel-link grippers')
         if not self.mock:
             for d in devices:
                 hw = model.find(f"ros2_control[@name='{d.name}']/hardware")

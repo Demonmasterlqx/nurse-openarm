@@ -119,7 +119,7 @@ colcon test --packages-select openarm_mit_controller openarm_gripper_controller 
 
 ## 4. 分支
 
-主仓库的工作分支是 `doctor-openarm`。`openarm_ros2`、`openarm_description`、`openarm_teleop`、`dora-openarm-webxr` 这四个上游项目已经并入主仓库，不再是子模块，普通 `git clone` 就能拿到全部代码。相对上游的补丁见[根 README](../README.md#上游代码的本地补丁)。
+护理车模型、`openarm_ros2`、`openarm_teleop` 的参考材料与 `dora-openarm-webxr` 已经并入主仓库，不再是子模块，普通 `git clone` 就能拿到全部代码。相对上游的补丁见[根 README](../README.md#上游代码的本地补丁)。
 
 ## 5. VR 遥操作的 Python 环境
 
@@ -254,7 +254,7 @@ LD_LIBRARY_PATH=$HOME/opt/intel-media/lib LIBVA_DRIVERS_PATH=$HOME/opt/intel-med
 
 ### 7.4 编码参数
 
-带相机的两个 dataflow（`v1/webxr_camera`、`v1/camera_preview`）默认用 `--codec h264`。不加这个参数时，相机节点按 `jpeg` 输出，也就是原样转发 JPEG，由 WebXR 节点在 CPU 上做软件编码。可以拿它来对比，或者在 GPU 不可用时作为后备。
+带相机的两个 dataflow（`webxr_camera`、`camera_preview`）默认用 `--codec h264`。不加这个参数时，相机节点按 `jpeg` 输出，也就是原样转发 JPEG，由 WebXR 节点在 CPU 上做软件编码。可以拿它来对比，或者在 GPU 不可用时作为后备。
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |

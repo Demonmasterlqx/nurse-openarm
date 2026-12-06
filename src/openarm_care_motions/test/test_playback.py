@@ -104,7 +104,7 @@ def test_both_arms_confirm_entry_before_half_speed_body(monkeypatch):
     plant.run()
     (_, start, entry), (published, body_start, body) = plant.commands
     assert published >= start + round(entry.times[-1] * 1e9) + 200_000_000
-    assert body_start > published and body.times[-1] == pytest.approx(43.6)
+    assert body_start > published and body.times[-1] == pytest.approx(2 * plant.frames[-1]["time"])
     assert any(
         side == 0 and value == 0.044 and stamp > body_start
         for stamp, side, value in plant.fingers

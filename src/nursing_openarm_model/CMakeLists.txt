@@ -1,0 +1,14 @@
+cmake_minimum_required(VERSION 3.8)
+project(nursing_openarm_model)
+
+find_package(ament_cmake REQUIRED)
+
+install(DIRECTORY urdf meshes launch rviz config DESTINATION share/${PROJECT_NAME})
+install(FILES README.md preview.png preview_zero.png LICENSE.OpenArm DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_control_description test/test_control_description.py)
+endif()
+
+ament_package()

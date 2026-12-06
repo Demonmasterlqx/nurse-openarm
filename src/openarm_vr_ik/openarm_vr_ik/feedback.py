@@ -6,7 +6,7 @@ import time
 from xml.etree import ElementTree
 
 import numpy as np
-from openarm_control import Kinematics, register_common_args, register_ik_args, setup_from_args
+from openarm_vr_ik.solver import ArmSetup, Kinematics, register_ik_args
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -23,8 +23,8 @@ def stamp_ns(stamp):
     return stamp.sec * 1_000_000_000 + stamp.nanosec
 
 
-def kinematics_from_description(args, robot, ik_params=None):
-    setup = setup_from_args(args)
+def kinematics_from_description(robot, ik_params=None):
+    setup = ArmSetup()
     # The IK solver snapshots the model limits at construction.
     for side in SIDES:
         for name in JOINTS[side][:7]:
@@ -41,19 +41,17 @@ class ArmNode(Node):
             name, default, ParameterDescriptor(read_only=True)
         ).value
 
-    def model_args(self, *, ik):
+    def ik_args(self):
         parser = argparse.ArgumentParser()
-        register_common_args(parser)
-        if ik:
-            register_ik_args(parser)
-            parser.set_defaults(tick_hz=DEFAULT_TICK_HZ)
+        register_ik_args(parser)
+        parser.set_defaults(tick_hz=DEFAULT_TICK_HZ)
         args = parser.parse_args([])
         for name, default in vars(args).items():
             if default is not None:
                 setattr(args, name, self.parameter(name, default))
         return args
 
-    def configure_feedback(self, args, ik_params=None):
+    def configure_feedback(self, ik_params=None):
         self.grippers = {}
         self.measured_at = -float("inf")
         self.feedback_timeout = self.parameter("feedback_timeout", 0.1)
@@ -64,7 +62,7 @@ class ArmNode(Node):
             if self.grippers:
                 return
             robot = ElementTree.fromstring(msg.data)
-            self.kin = kinematics_from_description(args, robot, ik_params)
+            self.kin = kinematics_from_description(robot, ik_params)
             for side in SIDES:
                 limit = robot.find(f"joint[@name='{JOINTS[side][-1]}']/limit")
                 endpoint = max(

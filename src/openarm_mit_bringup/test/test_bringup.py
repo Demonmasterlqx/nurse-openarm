@@ -251,11 +251,12 @@ def test_launch_configures_motion_controllers_without_homing(monkeypatch, real):
     plugin = "openarm_hardware/OpenArmHW" if real else "mock_components/GenericSystem"
     follower = object()
     first, second, _, manager, *measurements, broadcaster = common.control_nodes(
-        1, robot_description(plugin), "gravity", after_controllers=[follower])
+        robot_description(plugin), "gravity", after_controllers=[follower])
     assert [n.executable for n in measurements] == (["measured_joint_states"] if real else [])
     context = SimpleNamespace(is_shutdown=False)
     ok = SimpleNamespace(returncode=0)
-    assert broadcaster.arguments == ["joint_state_broadcaster"] and first[0] == broadcaster
+    assert broadcaster.arguments == ["joint_state_broadcaster", "-p", str(common.DESCRIPTION / "config/passive_wheels.yaml")]
+    assert first[0] == broadcaster
     motion, ready = second
     assert first[1](ok, context) == [motion]
     assert ("--inactive" in motion.arguments) == real

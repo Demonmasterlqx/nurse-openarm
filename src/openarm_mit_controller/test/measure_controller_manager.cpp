@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Run with the v2 bimanual controllers YAML. TEST_URDF is generated with GenericSystem.
+// Run with the bimanual controllers YAML. TEST_URDF is generated with GenericSystem.
 #include <pthread.h>
 
 #include <algorithm>

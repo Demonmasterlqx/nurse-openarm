@@ -43,7 +43,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(controller_manager REQUIRED)
   find_package(ros2_control_test_assets REQUIRED)
-  find_package(openarm_description REQUIRED)
+  find_package(nursing_openarm_model REQUIRED)
   find_program(XACRO xacro REQUIRED)
   ament_add_gtest(test_feedforward test/test_feedforward.cpp)
   target_include_directories(test_feedforward PRIVATE src)
@@ -52,27 +52,23 @@ if(BUILD_TESTING)
   target_link_libraries(test_load_controller mit_controller_parameters controller_manager::controller_manager
     ros2_control_test_assets::ros2_control_test_assets)
 
-  foreach(version v1 v2)
-    set(test_${version}_urdf "${CMAKE_CURRENT_BINARY_DIR}/test_${version}_bimanual.urdf")
-    add_custom_target(test_${version}_urdf
-      COMMAND ${XACRO} "${openarm_description_DIR}/../urdf/openarm.urdf.xacro"
-        robot_preset:=${version}/default_bimanual ros2_control:=true use_fake_hardware:=true
-        -o "${test_${version}_urdf}"
-      BYPRODUCTS "${test_${version}_urdf}" VERBATIM)
-  endforeach()
+  set(test_urdf "${CMAKE_CURRENT_BINARY_DIR}/test_nursing_openarm.urdf")
+  add_custom_target(test_robot_description
+    COMMAND ${XACRO} "${nursing_openarm_model_DIR}/../urdf/nursing_openarm.ros2_control.xacro"
+      use_fake_hardware:=true -o "${test_urdf}"
+    BYPRODUCTS "${test_urdf}" VERBATIM)
   add_executable(measure_controller_manager test/measure_controller_manager.cpp)
-  target_compile_definitions(measure_controller_manager PRIVATE TEST_URDF="${test_v2_urdf}")
+  target_compile_definitions(measure_controller_manager PRIVATE TEST_URDF="${test_urdf}")
   target_link_libraries(measure_controller_manager controller_manager::controller_manager rcpputils::rcpputils)
-  add_dependencies(measure_controller_manager test_v2_urdf)
+  add_dependencies(measure_controller_manager test_robot_description)
   ament_add_gtest(test_realtime_allocations test/test_realtime_allocations.cpp)
   target_include_directories(test_realtime_allocations PRIVATE src)
-  target_compile_definitions(test_realtime_allocations PRIVATE TEST_URDF="${test_v2_urdf}"
-    TEST_V1_URDF="${test_v1_urdf}")
+  target_compile_definitions(test_realtime_allocations PRIVATE TEST_URDF="${test_urdf}")
   target_link_libraries(test_realtime_allocations urdfdom::urdfdom_model kdl_parser::kdl_parser ${orocos_kdl_LIBRARIES} Eigen3::Eigen
     controller_interface::controller_interface hardware_interface::hardware_interface
     pluginlib::pluginlib rclcpp::rclcpp rcpputils::rcpputils ${lifecycle_msgs_TARGETS}
     ${control_msgs_TARGETS} ${openarm_control_msgs_TARGETS} ${trajectory_msgs_TARGETS})
-  add_dependencies(test_realtime_allocations test_v1_urdf test_v2_urdf ${PROJECT_NAME})
+  add_dependencies(test_realtime_allocations test_robot_description ${PROJECT_NAME})
 endif()
 
 ament_package()

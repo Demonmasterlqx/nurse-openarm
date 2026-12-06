@@ -14,7 +14,7 @@ from control_msgs.msg import (
 )
 from controller_manager_msgs.msg import ControllerState
 from trajectory_msgs.msg import JointTrajectoryPoint
-from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
+from openarm_vr_ik.solver.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from rclpy.duration import Duration
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Empty, Header, String
@@ -60,7 +60,7 @@ def ik(monkeypatch, request):
     model = kin.setup.model
     model.joint.side_effect = lambda name: SimpleNamespace(range=np.array([0.0, 0.044]))
     model.actuator.return_value.ctrlrange = np.zeros(2)
-    monkeypatch.setattr(feedback_module, "setup_from_args", Mock(return_value=kin.setup))
+    monkeypatch.setattr(feedback_module, "ArmSetup", Mock(return_value=kin.setup))
     kin.solve.return_value = np.tile([10.0] * 7 + [0.044], 2)
     monkeypatch.setattr(feedback_module, "Kinematics", Mock(return_value=kin))
     listing = Mock()
@@ -322,7 +322,7 @@ def test_invalid_target_does_not_refresh_last_good_sample(ik, field, value):
 def test_velocity_limits_rejected_at_parameter_boundary(monkeypatch, limits):
     monkeypatch.setattr(ArmNode, "__init__", lambda self, name: None)
     monkeypatch.setattr(
-        ArmNode, "model_args", Mock(return_value=SimpleNamespace(tick_hz=500))
+        ArmNode, "ik_args", Mock(return_value=SimpleNamespace(tick_hz=500))
     )
     monkeypatch.setattr(ArmNode, "parameter", lambda self, name, default: limits)
     with pytest.raises(ValueError, match="velocity_limits"):

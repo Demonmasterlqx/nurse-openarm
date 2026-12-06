@@ -1,0 +1,40 @@
+# Copyright 2026 linge
+# SPDX-License-Identifier: Apache-2.0
+
+communication:
+  _unstable_local: UnixDomain
+
+nodes:
+  - id: camera
+    path: ../nodes/head_camera/build/openarm-orbbec-camera
+    args: --serial CP0T963000FC --codec h264
+    env:
+      LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib
+      LIBVA_DRIVER_NAME: iHD
+      LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
+    inputs:
+      session: webxr/status
+    outputs: [image]
+
+  - id: webxr
+    path: dora-openarm-webxr
+    args: >-
+      --pose-timeout 0.2 --batch-inputs
+      --view-configuration-file ../config/views/camera.yaml
+    inputs:
+      teleop_state: {source: vr-ros2-pub/teleop_state, queue_size: 1}
+      tick: {source: dora/timer/millis/10, queue_size: 1}
+      # Inter frames need their predecessors across short scheduling stalls.
+      camera_head_right: {source: camera/image, queue_size: 4}
+    outputs:
+      - status
+      - tracking_frame
+      - button_changes
+
+  - id: vr-ros2-pub
+    path: openarm-vr-ros2-pub
+    outputs: [teleop_state]
+    inputs:
+      status: {source: webxr/status, queue_size: 1}
+      tracking_frame: {source: webxr/tracking_frame, queue_size: 1}
+      button_changes: {source: webxr/button_changes, queue_size: 10}

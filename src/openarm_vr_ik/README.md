@@ -39,43 +39,38 @@ bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enabl
 - 主动暂停、控制链变化、双手失联、反馈或有效输出超时及正常退出时，正在跟踪的 IK 向两臂发最后参考，并用最近的有效测量保持两爪，随后发布 `/vr/active=false` 并停止输出。
 - VR 依赖硬件默认 `feedback_timeout_action=stop`。`warn` 下 `/joint_states` 的整帧时间戳可能掩盖某一轴的旧采样，IK 无法据此判定逐轴新鲜度。
 - 每侧首步采用 `1 / tick_hz`，后续位置步长受实际输出间隔、轨迹到达时间和 10 ms 上限约束。JTC 对只含位置的点在一个定时器周期内作线性插值，并在到达端点后保持零速度。
-- 夹爪从所选 MJCF 和实际 URDF 的主动指关节分别读取带符号全开端点，按开度比例互换。零表示闭合。v1 两侧全开均为 0.044 m，v2 左侧为 +π/4 rad、右侧为 −π/4 rad。
+- 夹爪从 MJCF 和实际 URDF 的主动指关节分别读取带符号全开端点，按开度比例互换。零表示闭合。两侧全开均为 0.044 m。
 
 ## 模型与参数
 
-`arm` 选择 [v1.yaml](config/v1.yaml) 或 [v2.yaml](config/v2.yaml)。v2 的模型和坐标系沿用 `openarm_control` 默认值。两版在初始化求解器前均从 `/robot_description` 读取双臂各七轴的位置上下限，应用到 MuJoCo 关节与位置执行器。
+[ik.yaml](config/ik.yaml) 配置双臂 IK。节点在初始化求解器前从 `/robot_description` 读取两臂各七轴的位置上下限，应用到 MuJoCo 关节与位置执行器。包内 MJCF 由 `nursing_openarm_model/urdf/nursing_openarm.urdf` 生成。`openarm_vr_ik/solver` 使用 Enactic OpenArm Control 0.6.0 的 Apache-2.0 求解代码，保留关节制动、奇异性限速、零空间姿态和动能正则项；模型加载和关节索引适配整车。[许可](LICENSE.OpenArm)
 
-| 参数 | v1 | v2 | 含义 |
-| --- | --- | --- | --- |
-| `xml` | 包内 `models/openarm_v1_bimanual.xml` | `openarm_mujoco/v2/cell.xml` | MuJoCo 模型 |
-| `frame_right` / `frame_left` | `right_ee_control_point` / `left_ee_control_point` | 同 v1 | 右 / 左末端控制点 |
-| `origin_frame` | `arm_origin` | 同 v1 | 目标位姿的参考系 |
-| `keyframe` | `home` | 同 v1 | 模型初始关键帧 |
-| `mode` | `bimanual` | 同 v1 | 双臂求解 |
-| `tick_hz` | 100 Hz | 同 v1 | IK 和脚本的定时器频率。求解步长和 JTC 点的 `time_from_start` 均为 `1 / tick_hz` |
-| `max_iters` | 1 | 同 v1 | 每次求解的迭代上限 |
-| `damping` | 0.1 | 同 v1 | 求解器全局正则化系数 |
-| `posture_cost` | 0.0 | 同 v1 | 姿态任务权重，0 为关闭 |
-| `lm_damping` | 0.01 | 同 v1 | 各任务的 LM 阻尼 |
-| `limit_velocity` | `true` | 同 v1 | 启用求解器的关节位置和速度限制 |
-| `enabled` | `false` | 同 v1 | 初始使能，运行时通过 `/vr/enable_request` 切换 |
-| `target_timeout` | 0.5 s | 同 v1 | 从该侧最后一次有效跟踪采样计时 |
-| `feedback_timeout` | 0.1 s | 同 v1 | 自最近完整、有效关节帧的采样时间起计时 |
-| `solve_timeout` | 0.1 s | 同 v1 | 从接管或最近有效输出计时，达到期限即丢弃当拍解并停车 |
-| `velocity_limits` | `[2, 2, 3.14, 3.14, 6.3, 6.3, 6.3]` | 同 v1 | 输出限幅，单位 rad/s，默认取自 `openarm_control` |
+| 参数 | 默认值 | 含义 |
+| --- | --- | --- |
+| `tick_hz` | 100 Hz | IK 和脚本的定时器频率。求解步长和 JTC 点的 `time_from_start` 均为 `1 / tick_hz` |
+| `max_iters` | 1 | 每次求解的迭代上限 |
+| `damping` | 0.1 | 求解器全局正则化系数 |
+| `posture_cost` | 0.0 | 姿态任务权重，0 为关闭 |
+| `lm_damping` | 0.01 | 各任务的 LM 阻尼 |
+| `limit_velocity` | `true` | 启用求解器的关节位置和速度限制 |
+| `enabled` | `false` | 初始使能，运行时通过 `/vr/enable_request` 切换 |
+| `target_timeout` | 0.5 s | 从该侧最后一次有效跟踪采样计时 |
+| `feedback_timeout` | 0.1 s | 自最近完整、有效关节帧的采样时间起计时 |
+| `solve_timeout` | 0.1 s | 从接管或最近有效输出计时，达到期限即丢弃当拍解并停车 |
+| `velocity_limits` | `[2, 2, 3.14, 3.14, 6.3, 6.3, 6.3]` | 输出限幅，单位 rad/s |
 
-100 ms 是接受目标、测量和解的期限。单线程求解期间定时器及订阅回调会延后。首轮 N250 假硬件曾记录单次求解墙钟 125.221 ms、线程 CPU 10.739 ms。
+单线程求解期间定时器及订阅回调会延后。
 
 ## 启动
 
-按[安装文档](../../docs/SETUP.zh-CN.md)准备 `vr_teleop/.venv` 并构建工作区。每个 ROS 终端从仓库根目录执行 `source setup.bash`，安装的两个可执行文件会直接使用该虚拟环境。`ros2 run openarm_vr_ik ik_node` 使用节点自身的默认参数，下列 launch 会加载对应臂型的 YAML。
+按[安装文档](../../docs/SETUP.zh-CN.md)准备 `vr_teleop/.venv` 并构建工作区。每个 ROS 终端从仓库根目录执行 `source setup.bash`，安装的两个可执行文件会直接使用该虚拟环境。`ros2 run openarm_vr_ik ik_node` 使用节点自身的默认参数，下列 launch 会加载包内 `config/ik.yaml`。
 
 ```bash
 # 脚本验收，在回零后启动选择 scripted 的 IK
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=true input_source:=scripted
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true input_source:=scripted
 
 # 在第二个终端给上述假硬件发布画圆目标
-ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
+ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true
 ```
 
 脚本在空闲期间发布实测位姿，收到 `/vr/active=true` 后以新测量重新确定圆心及夹爪相位。另开终端请求使能，脚本退出时自动请求暂停。
@@ -84,8 +79,8 @@ ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1 ik:=false scripted:=true
 ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 ```
 
-独立调试时可在 bringup 命令末尾加 `vr_ik:=false`，然后单独启动 IK。`arm` 可选 `v1`（默认）或 `v2`，`ik` 默认为 `true`，`scripted` 默认为 `false`，同一 launch 中 `scripted:=true` 会同时选择脚本源。独立启动时先启动控制链。
+独立调试时可在 bringup 命令末尾加 `vr_ik:=false`，然后单独启动 IK。`ik` 默认为 `true`，`scripted` 默认为 `false`，同一 launch 中 `scripted:=true` 会同时选择脚本源。独立启动时先启动控制链。
 
 ```bash
-ros2 launch openarm_vr_ik vr_ik.launch.py arm:=v1
+ros2 launch openarm_vr_ik vr_ik.launch.py
 ```

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Regenerate the four checked-in joint-space definitions."""
+"""Regenerate the five checked-in joint-space definitions."""
 
 import argparse
 from pathlib import Path
@@ -8,6 +8,11 @@ from openarm_care_motions.design import design
 from openarm_care_motions.model import Model
 
 COMMENTS = {
+    "raise": "Raise the open hand and the opposite fist.",
+    "under": "Turn the active palm down below the supporting fist.",
+    "over": "Turn the active fingers upward above the fist.",
+    "hold_under": "Hold the lower pose.",
+    "hold_over": "Hold the upper pose.",
     "carry": "Bring the object forward at waist height.",
     "fold": "Fold the forearm upward toward the forehead.",
     "outer_arc": "Pass between the outside and the center of the swing.",

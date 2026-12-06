@@ -2,7 +2,7 @@
 
 # OpenArm 双臂 MIT 控制链启动包
 
-在工作区根目录加载环境，按用途选一个入口。两个入口都启动 `robot_state_publisher`、1 kHz 的 `controller_manager` 和对应臂型的 [VR IK](../openarm_vr_ik/README.md)。
+在工作区根目录加载环境，按用途选一个入口。两个入口都启动 `robot_state_publisher`、1 kHz 的 `controller_manager` 和 [VR IK](../openarm_vr_ik/README.md)。
 
 ```bash
 cd /home/minipc/openarm
@@ -14,16 +14,15 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware
 
 ```bash
 # 同时启动 move_group 和带 MotionPlanning 面板的 RViz
-ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=false arm_type:=v1.0
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=false
 
-# 无显示器时，例如使用 v1 模型
+# 无显示器时
 ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
-  arm_type:=v1.0 use_fake_hardware:=true rviz:=false
+  use_fake_hardware:=true rviz:=false
 ```
 
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
-| `arm_type` | `v1.0` | 选 `v1.0` 或 `v2.0`。也接受 `v10`、`v1_0`、`v20`、`v2_0` 以及带 `openarm_` 前缀的写法 |
 | `use_fake_hardware` | `true` | 两侧均使用 `mock_components/GenericSystem` |
 | `left_can_interface`、`right_can_interface` | `can1`、`can0` | 左右臂 CAN 接口名 |
 | `can_fd` | `true` | 传给描述包的 CAN FD 开关 |
@@ -33,11 +32,11 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `control_mode` | `impedance` | 两侧 MIT 的初始控制律，可选 `gravity` 进入拖动示教；两侧 JTC 均按常规激活 |
 | `vr_ik` | `true` | 启动 `openarm_vr_ik`，等待双手目标 |
 | `input_source` | `webxr` | 常驻 IK 的输入源，画圆验收使用 `scripted` |
-| `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用对应版本的规划面板 |
+| `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用整车规划面板 |
 
 ## 真机使能与失能
 
-启动时双臂失能，只激活 `joint_state_broadcaster`。控制管理器配置好两侧 MIT、手臂 JTC 和夹爪控制器后，MoveIt 和 VR IK 即可启动。即使所有电机离线或 CAN 口缺失，硬件组件也保持 `ACTIVE`。CAN 口消失或变为 `DOWN` 时，该侧停止运动输出，失能结果为 `unconfirmed`。端口恢复后驱动自动重连、请求失能并重新采样，须再次显式使能才能运动。`/joint_states` 只包含已取得位置测量的关节。启动时不发送回零轨迹或夹爪闭合目标。
+启动时双臂失能，只激活 `joint_state_broadcaster`。控制管理器配置好两侧 MIT、手臂 JTC 和夹爪控制器后，MoveIt 和 VR IK 即可启动。即使所有电机离线或 CAN 口缺失，硬件组件也保持 `ACTIVE`。CAN 口消失或变为 `DOWN` 时，该侧停止运动输出，失能结果为 `unconfirmed`。端口恢复后驱动自动重连、请求失能并重新采样，须再次显式使能才能运动。`/joint_states` 发布已测得的手臂和夹爪关节，以及用于显示的四个被动车轮零位。启动时不发送回零轨迹或夹爪闭合目标。
 
 在另一个已加载工作区环境的终端操作。失能后电机失去主动支撑，先承托手臂。
 
@@ -67,11 +66,11 @@ CLI 分别打印左右侧的电机回报。只有本次请求在两侧都获确�
 
 手臂 JTC 做样条插值，MIT 在每个控制周期写入位置、速度、前馈力矩和 kp/kd。管理器按 URDF 限制最终命令。控制律和直接话题用法见[控制器说明](../openarm_mit_controller/README.md)。
 
-上游 `openarm_bimanual_moveit_config/demo.launch.py` 使用 100 Hz 的直接位置控制，MoveIt 侧把夹爪配置为 `GripperCommand`，实际启动的夹爪 JTC 提供 `FollowJointTrajectory`。本入口从本包加载四个 action 的映射。SRDF、运动学、关节限位、Pilz 笛卡尔限位和 RViz 配置取自上游对应版本，规划管线沿用 OMPL。[本包的执行配置](config/moveit_controllers.yaml)
+`openarm_bimanual_moveit_config/demo.launch.py` 通过 JTC 直接控制关节。本 MIT 入口从本包加载四个 action 的映射，与独立 MoveIt 共用整车 SRDF、运动学、限位和 RViz 配置，规划使用 OMPL。[本包的执行配置](config/moveit_controllers.yaml)
 
-两个入口通过 `openarm_description/urdf/openarm.urdf.xacro` 和 `v1/default_bimanual` 或 `v2/default_bimanual` 生成模型。MoveIt 入口只展开一次，再将同一份 XML 提供给 `move_group` 和控制链。Jazzy 的管理器从 `robot_state_publisher` 发布的 `/robot_description` 取得硬件模型。v1 继续使用 `openarm_{left,right}_hand` 作为 MIT 动力学链末端。
+两个入口通过 `nursing_openarm_model/urdf/nursing_openarm.ros2_control.xacro` 为整车 URDF 添加手臂和夹爪的硬件接口。MoveIt 和控制链使用同一描述。整车坐标系为 `base_footprint`，MIT 动力学链从 `rack_link` 到 `openarm_{left,right}_hand`。
 
-执行时间上限为规划时长的 `1.2` 倍加 `0.5 s`。额外的 20% 随轨迹时长增长，固定余量覆盖短轨迹的 action 通信及完成通知。执行前允许的关节起点偏差为 `0.01`，旋转关节对应 10 mrad，v1 平移夹爪对应 10 mm。这样能容纳小幅测量差异，同时拦截起点明显不符的轨迹。
+执行时间上限为规划时长的 `1.2` 倍加 `0.5 s`。额外的 20% 随轨迹时长增长，固定余量覆盖短轨迹的 action 通信及完成通知。执行前允许的关节起点偏差为 `0.01`，旋转关节对应 10 mrad，平移夹爪对应 10 mm。这样能容纳小幅测量差异，同时拦截起点明显不符的轨迹。
 
 ## 调试用 MIT 直发
 
@@ -93,7 +92,7 @@ ros2 run openarm_mit_bringup openarm_debug_route chained
 从 gravity 恢复 impedance 前先停止其他参考发布者。CLI 确认两侧服务就绪，读取实测位置，向链式 JTC 发送带关节名的零速保持点并等待其回报该参考；非链式时 MIT 在恢复阻抗的控制周期锁存实测参考。两侧服务返回后分别核对实际控制律。
 
 
-## v1 摩擦标定
+## 摩擦标定
 
 启动 `openarm_friction.launch.py`，真机执行 `openarm_enable enable` 并确认控制器 active，再执行 `openarm_debug_route direct`。标定要求两侧 MIT 为独立模式，参考话题仅允许标定程序自身发布。该入口关闭 VR。标定夹爪时加 `grippers:=left` 或 `grippers:=right`（两侧均测用 `both`）；选定夹爪在载入时使用零 `friction_breakaway`，MIT 参数保持当前值。结束后按常规入口重启以恢复夹爪补偿。手臂关节标定期间临时关闭同侧 MIT 的两项摩擦 scale，退出时恢复并回读核实。保护触发后以新鲜实测保持当前位置，等待操作员处置。
 
@@ -115,8 +114,6 @@ export ROS_LOG_DIR="$log_dir/ros"
 mkdir -p "$ROS_LOG_DIR"
 tests="$(ros2 pkg prefix --share openarm_mit_bringup)/test"
 /usr/bin/python3 -u "$tests/smoke_drive_enable.py"
-/usr/bin/python3 -u "$tests/smoke_moveit.py" --arm-type v1.0 2>&1 | tee "$log_dir/moveit-v1.log"
-/usr/bin/python3 -u "$tests/smoke_moveit.py" --arm-type v2.0 2>&1 | tee "$log_dir/moveit-v2.log"
-/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" --arm-type v1.0 2>&1 | tee "$log_dir/control-v1.log"
-/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" --arm-type v2.0 2>&1 | tee "$log_dir/control-v2.log"
+/usr/bin/python3 -u "$tests/smoke_moveit.py" 2>&1 | tee "$log_dir/moveit.log"
+/usr/bin/python3 -u "$tests/smoke_fake_hardware.py" 2>&1 | tee "$log_dir/control.log"
 ```

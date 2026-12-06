@@ -14,6 +14,7 @@
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
+  <exec_depend>nursing_openarm_model</exec_depend>
   <exec_depend>openarm_control_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>

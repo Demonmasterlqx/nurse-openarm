@@ -12,7 +12,7 @@
 3. 打开机械臂底层控制系统
     ```bash
     source setup.bash
-    ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py arm_type:=v1.0 use_fake_hardware:=false 
+    ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=false
     ```
 4. 电机使能
     ```bash
@@ -21,7 +21,7 @@
     ```
 5. 开启 vr + 串流（可选）
     ```bash
-    vr_teleop/scripts/run.sh v1 webxr_camera
+    vr_teleop/scripts/run.sh webxr_camera
     ```
     只用 USB 时，唤醒头显，在另一个终端启动 WebRTC 中继，并保持两个终端运行：
     ```bash

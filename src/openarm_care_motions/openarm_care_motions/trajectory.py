@@ -1,19 +1,37 @@
 """Quintic Hermite splines. Columns: left J1–7, right J1–7, left/right fingers."""
 
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 from scipy.interpolate import BPoly
 
 from openarm_mit_bringup.robot_model import FINGERS as FINGERS, JOINTS as JOINTS, SIDES as SIDES
 
+from .model import Model
+
 MIRROR = np.array([-1, -1, -1, 1, -1, -1, -1])
 MARGIN = 0.05
 HUG_GAP = 0.25
 OPEN = 0.044
 SAMPLE_PERIOD = 0.02
-# Sums of the downstream URDF offsets to hand_tcp bound each Jacobian column.
-TCP_RADII = np.array([0.6911, 0.6311, 0.56485, 0.4111, 0.3156, 0.1951, 0.1951])
+
+
+@cache
+def tcp_radii():
+    """Bound each Jacobian column by the downstream URDF offsets to the TCP."""
+    model = Model()
+    radii = np.empty(14)
+    for side in SIDES:
+        link = f"openarm_{side}_hand_tcp"
+        length = 0.0
+        while link != model.root_link:
+            parent, zero, kind, index, *_ = model.chains[link]
+            if kind == "revolute":
+                radii[index] = length
+            length += np.linalg.norm(zero[:3, 3])
+            link = parent
+    return radii
 
 
 @dataclass(frozen=True)
@@ -70,7 +88,7 @@ def generate(frames, speed_scale=1.0, current=None, profile="near_person"):
             2.0,
             max(1.875 * delta / limits.joint_velocity),
             np.sqrt(10 / np.sqrt(3) * max(delta) / limits.acceleration),
-            1.875 * max(delta.reshape(2, 7) @ TCP_RADII) / limits.tcp_speed,
+            1.875 * (delta * tcp_radii()).reshape(2, 7).sum(axis=1).max() / limits.tcp_speed,
         )
         times = np.r_[0.0, times + entry]
         q = np.vstack((current, q))

@@ -11,8 +11,8 @@ import rclpy
 from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
 from controller_manager_msgs.msg import ControllerManagerActivity
 from controller_manager_msgs.srv import ListControllers
-from openarm_control import ik_params_from_args
-from openarm_control.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
+from openarm_vr_ik.solver import ik_params_from_args
+from openarm_vr_ik.solver.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from openarm_control_msgs.msg import EndEffectorTarget
 from rclpy.duration import Duration
 from rclpy.signals import SignalHandlerOptions
@@ -27,7 +27,7 @@ from openarm_vr_ik.qos import LATCHED, LATEST
 class IkNode(ArmNode):
     def __init__(self):
         super().__init__("openarm_vr_ik")
-        args = self.model_args(ik=True)
+        args = self.ik_args()
         self.period = 1 / args.tick_hz
         self.limits = np.array(
             self.parameter("velocity_limits", ARM_JOINT_VELOCITY_LIMITS_RAD_S)
@@ -67,7 +67,7 @@ class IkNode(ArmNode):
         self.targets = {}
         self.impedance = set()
         self.arm, self.finger = {}, {}
-        self.configure_feedback(args, ik_params_from_args(args))
+        self.configure_feedback(ik_params_from_args(args))
         for side in SIDES:
             self.create_subscription(
                 String,

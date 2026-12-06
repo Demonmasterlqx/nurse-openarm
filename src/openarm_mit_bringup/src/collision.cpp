@@ -3,24 +3,33 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include <fcl/geometry/bvh/BVH_model.h>
+#include <fcl/geometry/shape/cylinder.h>
 #include <fcl/narrowphase/collision.h>
 #include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
 namespace py = pybind11;
 using Mesh = fcl::BVHModel<fcl::OBBRSSd>;
+using Cylinder = std::pair<double, double>;
+using Shape = std::variant<Cylinder, py::array_t<double>>;
 using Pair = std::array<size_t, 2>;
 
-// Vertices are already scaled and expressed in their URDF link frames.
+// Geometry is expressed in each URDF collision frame.
 class CollisionMeshes {
  public:
-  CollisionMeshes(const std::vector<py::array_t<double>>& triangles,
+  CollisionMeshes(const std::vector<Shape>& geometry,
                   const std::vector<Pair>& pairs) : pairs_(pairs) {
-    for (const auto& array : triangles) {
-      auto p = array.unchecked<3>();
+    for (const auto& shape : geometry) {
+      if (const auto* cylinder = std::get_if<Cylinder>(&shape)) {
+        auto solid = std::make_shared<fcl::Cylinderd>(cylinder->first, cylinder->second);
+        objects_.emplace_back(std::make_unique<fcl::CollisionObjectd>(solid));
+        continue;
+      }
+      auto p = std::get<py::array_t<double>>(shape).unchecked<3>();
       auto mesh = std::make_shared<Mesh>();
       mesh->beginModel();
       for (py::ssize_t i = 0; i < p.shape(0); ++i) {
@@ -62,6 +71,6 @@ class CollisionMeshes {
 
 PYBIND11_MODULE(_openarm_collision, m) {
   py::class_<CollisionMeshes>(m, "CollisionMeshes")
-    .def(py::init<const std::vector<py::array_t<double>>&, const std::vector<Pair>&>())
+    .def(py::init<const std::vector<Shape>&, const std::vector<Pair>&>())
     .def("first_contact", &CollisionMeshes::first_contact);
 }

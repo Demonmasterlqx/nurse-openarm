@@ -29,6 +29,9 @@ class _FakeNode:
     def __init__(self):
         self.outputs = []
 
+    def node_config(self):
+        return {"outputs": ["pose_right", "pose_left"]}
+
     def send_output(self, output_id, value, metadata=None):
         self.outputs.append((output_id, value))
 
@@ -54,6 +57,7 @@ class _FakeTransport:
 def node(monkeypatch):
     fake = _FakeNode()
     monkeypatch.setattr(main, "node", fake)
+    monkeypatch.setattr(main, "_finger_travel", lambda side: 0.044)
     monkeypatch.setattr(main, "webrtc_server", _FakeTransport())
     return fake
 
@@ -228,8 +232,7 @@ def _hand_frame(sequence=1):
 
 
 @pytest.mark.parametrize("trigger", [0.0, 0.5, 1.0])
-def test_parallel_link_aim_and_opening(node, monkeypatch, trigger):
-    monkeypatch.setattr(main, "_END_EFFECTOR", "parallel_link")
+def test_parallel_link_aim_and_opening(node, trigger):
     state = main._ConnectionState()
     main._process_frame(
         dict(_hand_frame(), trigger_right=trigger, trigger_left=trigger), state
@@ -359,7 +362,7 @@ def test_neck_mode_keeps_target_fixed_when_head_rotates_about_pivot(monkeypatch)
     expected_position = (
         main._ROBOT_ROTATION.apply(hand_position - pivot) + main._FRAME_OFFSET_CELL
     )
-    expected_rotation = main._ROBOT_ROTATION * hand_rotation * main._CONTROLLER_TO_EE
+    expected_rotation = main._ROBOT_ROTATION * hand_rotation * main._CONTROLLER_TO_HAND
     for angles in ([0, 0, 0], [25, 60, -15]):
         head_rotation = main.Rotation.from_euler("xyz", angles, degrees=True)
         head_position = pivot - head_rotation.apply(main._NECK_PIVOT_OFFSET)
@@ -381,7 +384,7 @@ def test_relative_mode_follows_reference_frame_and_ignores_neck(monkeypatch):
         main._ROBOT_ROTATION.apply(relative_position) + main._FRAME_OFFSET_CELL
     )
     expected_rotation = (
-        main._ROBOT_ROTATION * relative_rotation * main._CONTROLLER_TO_EE
+        main._ROBOT_ROTATION * relative_rotation * main._CONTROLLER_TO_HAND
     )
     for angles, head_position in (([0, 0, 0], [0, 0, 0]), ([25, 60, -15], [1, 2, 3])):
         head_rotation = main.Rotation.from_euler("xyz", angles, degrees=True)

@@ -11,7 +11,7 @@
 
 `side` 支持 `left`、`right`、`both`。`both` 先左后右依次执行。`speed_scale` 取值 `(0, 1]`，同时缩放 MoveIt 规划的速度和加速度。
 
-## 在 v1.0 假硬件上启动
+## 在护理车假硬件上启动
 
 在两个终端中分别载入工作区并设置本地域。
 
@@ -24,7 +24,7 @@ export ROS_DOMAIN_ID=58 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 第一个终端启动控制器和 MoveIt。
 
 ```bash
-ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py arm_type:=v1.0 use_fake_hardware:=true rviz:=false
+ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py use_fake_hardware:=true rviz:=false
 ```
 
 第二个终端启动技能服务。
@@ -34,5 +34,3 @@ ros2 launch openarm_skills skill_server.launch.py
 ```
 
 技能服务每次执行一个请求，同时到达的其他技能返回 `BUSY`。取消时只撤销本请求的 MoveGroup 目标。5 秒内无法确认接受或停止时返回 `TIMEOUT`。最后一组已经完成时返回 `SUCCESS`。`/openarm/skill_server/state` 发布当前技能、请求 ID、进度和执行状态。
-
-当前 v2.0 SRDF 缺少夹爪的 `open` 和 `closed` 状态，服务启动时会报告缺项。

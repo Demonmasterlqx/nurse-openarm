@@ -15,7 +15,10 @@ def test_camera_view_preserves_hand_mapping(monkeypatch, tmp_path):
     poses = []
     for file, view in [("none.yaml", "none"), ("camera.yaml", "mono")]:
         reload(webxr)  # Startup applies YAML overrides to module-level defaults.
-        monkeypatch.setattr(webxr.dora, "Node", Mock())
+        outputs = ["status"] if view == "mono" else ["tracking_frame"]
+        dora_node = Mock()
+        dora_node.node_config.return_value = {"outputs": outputs}
+        monkeypatch.setattr(webxr.dora, "Node", lambda: dora_node)
         monkeypatch.setattr(webxr, "_main_async", AsyncMock())
         monkeypatch.setattr(
             sys,
@@ -31,6 +34,7 @@ def test_camera_view_preserves_hand_mapping(monkeypatch, tmp_path):
             ],
         )
         webxr.main()
+        assert webxr._HAND_OUTPUTS == (view == "none")
         config = webxr.video.view_configuration()
         assert config["view"] == view and "pose" not in config
         poses.append(
@@ -41,3 +45,4 @@ def test_camera_view_preserves_hand_mapping(monkeypatch, tmp_path):
             )
         )
     assert poses[0] == poses[1]
+    reload(webxr)

@@ -7,14 +7,10 @@ from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
 from launch.substitutions import IfElseSubstitution, LaunchConfiguration
 from launch_ros.actions import Node
-from launch_ros.parameter_descriptions import ParameterFile
 
 
 def generate_launch_description():
-    config = get_package_share_path("openarm_vr_ik") / "config"
-    params = ParameterFile(
-        [str(config) + "/", LaunchConfiguration("arm"), ".yaml"], allow_substs=True
-    )
+    params = get_package_share_path("openarm_vr_ik") / "config/ik.yaml"
     common = dict(
         package="openarm_vr_ik",
         output="screen",
@@ -22,7 +18,6 @@ def generate_launch_description():
     )
     return LaunchDescription(
         [
-            DeclareLaunchArgument("arm", default_value="v1", choices=["v1", "v2"]),
             DeclareLaunchArgument(
                 "ik", default_value="true", choices=["true", "false"]
             ),

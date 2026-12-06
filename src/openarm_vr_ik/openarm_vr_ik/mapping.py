@@ -18,7 +18,7 @@ JOINTS = {
 
 @dataclass(frozen=True)
 class Gripper:
-    """Signed fully open endpoints. Both models close at zero."""
+    """Active finger travel in the IK and ROS descriptions, in metres."""
 
     ik_open: float
     ros_open: float

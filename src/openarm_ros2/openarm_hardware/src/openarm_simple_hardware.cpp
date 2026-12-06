@@ -46,10 +46,9 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
   it = info.hardware_parameters.find("arm_prefix");
   arm_prefix_ = (it != info.hardware_parameters.end()) ? it->second : "";
 
-  // Parse gripper enable (default: true for V10)
   it = info.hardware_parameters.find("hand");
   if (it == info.hardware_parameters.end()) {
-    hand_ = true;  // Default to true for V10
+    hand_ = true;
   } else {
     // Handle both "true"/"True" and "false"/"False"
     std::string value = it->second;
@@ -57,10 +56,9 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
     hand_ = (value == "true");
   }
 
-  // Parse CAN-FD enable (default: true for V10)
   it = info.hardware_parameters.find("can_fd");
   if (it == info.hardware_parameters.end()) {
-    can_fd_ = true;  // Default to true for V10
+    can_fd_ = true;
   } else {
     // Handle both "true"/"True" and "false"/"False"
     std::string value = it->second;
@@ -110,7 +108,6 @@ bool OpenArmHW::parse_config(const hardware_interface::HardwareInfo& info) {
     if (!gain("kp" + std::to_string(i + 1), 500, kp_[i]) ||
         !gain("kd" + std::to_string(i + 1), 5, kd_[i])) return false;
   }
-  // Parse ee_type (default: parallel_link for v10)
   it = info.hardware_parameters.find("ee_type");
   const auto ee_type = it != info.hardware_parameters.end() ? it->second : "parallel_link";
   const auto ratio = gripper_transmission(ee_type, hand_);

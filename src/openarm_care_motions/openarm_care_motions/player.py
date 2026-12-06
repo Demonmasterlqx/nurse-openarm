@@ -1,4 +1,4 @@
-"""Play one v1 care motion through the arm and gripper command topics."""
+"""Play one care motion through the arm and gripper command topics."""
 
 import argparse
 from dataclasses import asdict

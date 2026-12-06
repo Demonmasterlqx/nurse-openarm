@@ -19,7 +19,7 @@ FINGERS = [f"openarm_{s}_finger_joint1" for s in SIDES]
 
 POSE_TOLERANCE = 0.01  # rad, care motion arm position tolerance
 STOPPED_SPEED = 0.05  # rad/s, JTC stopped velocity tolerance
-FINGER_TOLERANCE = 0.003  # m, v1 care motion start tolerance
+FINGER_TOLERANCE = 0.003  # m, care motion start tolerance
 
 
 def joint_values(names, values, required):
@@ -77,7 +77,10 @@ def origin(element):
 
 
 class Model:
-    def __init__(self, xml):
+    def __init__(self, xml=None):
+        if xml is None:
+            package = get_package_share_path("nursing_openarm_model")
+            xml = (package / "urdf/nursing_openarm.urdf").read_text()
         self.root = ET.fromstring(xml)
         names = JOINTS + FINGERS
         self.chains = {}
@@ -85,15 +88,23 @@ class Model:
             name, kind = j.get("name"), j.get("type")
             mimic = j.find("mimic")
             driver = mimic.get("joint") if mimic is not None else name
+            if kind == "fixed":
+                source = None
+            elif kind == "continuous":
+                source = driver
+            else:
+                source = names.index(driver)
             self.chains[j.find("child").get("link")] = (
                 j.find("parent").get("link"),
                 origin(j.find("origin")),
                 kind,
-                names.index(driver) if kind != "fixed" else None,
+                source,
                 vector(j.find("axis"), "xyz") if kind != "fixed" else None,
                 float(mimic.get("multiplier", 1)) if mimic is not None else 1.0,
                 float(mimic.get("offset", 0)) if mimic is not None else 0.0,
             )
+        links = {link.get("name") for link in self.root.findall("link")}
+        (self.root_link,) = links - self.chains.keys()
         self.bounds = np.array(
             [
                 [
@@ -104,20 +115,24 @@ class Model:
             ]
         )
 
-    def fk(self, q, links):
+    def fk(self, q, links, *, passive=None):
+        """Link frames in the URDF root, with passive wheels parked at zero by default."""
         q = np.atleast_2d(q)
-        poses = {"world": np.broadcast_to(np.eye(4), (len(q), 4, 4))}
+        passive = {} if passive is None else passive
+        poses = {self.root_link: np.broadcast_to(np.eye(4), (len(q), 4, 4))}
 
         def pose(link):
             if link not in poses:
                 parent, zero, kind, i, axis, multiplier, offset = self.chains[link]
                 transform = pose(parent) @ zero
-                if kind == "revolute":
+                if kind in ("revolute", "continuous"):
+                    if kind == "continuous":
+                        angle = np.broadcast_to(passive.get(i, 0.0), len(q))
+                    else:
+                        angle = q[:, i] * multiplier + offset
                     transform[:, :3, :3] = (
                         transform[:, :3, :3]
-                        @ Rotation.from_rotvec(
-                            (q[:, i, None] * multiplier + offset) * axis
-                        ).as_matrix()
+                        @ Rotation.from_rotvec(angle[:, None] * axis).as_matrix()
                     )
                 elif kind == "prismatic":
                     transform[:, :3, 3] += (transform[:, :3, :3] @ axis) * (
@@ -137,25 +152,31 @@ def stl_triangles(path):
         return np.fromfile(f, dtype, count)["vertices"]
 
 
+def collision_geometry(collision):
+    """Read collision-local STL triangles (metres) or a cylinder (radius, length)."""
+    geometry, = collision.find("geometry")
+    if geometry.tag == "mesh":
+        package, filename = geometry.attrib["filename"].removeprefix("package://").split("/", 1)
+        return stl_triangles(get_package_share_path(package) / filename) * np.fromstring(
+            geometry.get("scale", "1 1 1"), sep=" "
+        )
+    if geometry.tag == "cylinder":
+        return float(geometry.attrib["radius"]), float(geometry.attrib["length"])
+    raise ValueError(f"Unsupported collision geometry {geometry.tag}")
+
+
 class CollisionCheck:
     def __init__(self, model):
         self.model = model
-        self.links, triangles = [], []
+        self.links, geometry, local = [], [], []
         for link in model.root.findall("link"):
             for c in link.findall("collision"):
-                mesh = c.find("geometry/mesh")
-                local = origin(c.find("origin"))
-                if mesh is None:
-                    raise ValueError(f"Unsupported collision geometry on {link.get('name')}")
-                package, filename = mesh.attrib["filename"].removeprefix("package://").split("/", 1)
-                xyz = stl_triangles(get_package_share_path(package) / filename) * np.fromstring(
-                    mesh.get("scale", "1 1 1"), sep=" "
-                )
-                triangles.append(xyz @ local[:3, :3].T + local[:3, 3])
                 self.links.append(link.get("name"))
+                geometry.append(collision_geometry(c))
+                local.append(origin(c.find("origin")))
+        self.local = np.stack(local)
         config = get_package_share_path("openarm_bimanual_moveit_config")
-        version = 1 if "openarm_left_hand_tcp" in model.chains else 2
-        srdf = ET.parse(config / f"config/openarm_v{version}.0/openarm_bimanual.srdf")
+        srdf = ET.parse(config / "config/openarm_bimanual.srdf")
 
         def rigid_body(link):
             while link in model.chains and model.chains[link][2] == "fixed":
@@ -173,12 +194,12 @@ class CollisionCheck:
             if rigid_body(self.links[i]) != rigid_body(self.links[j])
             and frozenset((self.links[i], self.links[j])) not in excluded
         ]
-        self.meshes = CollisionMeshes(triangles, pairs)
+        self.meshes = CollisionMeshes(geometry, pairs)
 
     def check_collisions(self, q, t, poses=None):
         if poses is None:
             poses = self.model.fk(q, self.links)
-        hit = self.meshes.first_contact(np.stack([poses[k] for k in self.links], axis=1))
+        hit = self.meshes.first_contact(np.stack([poses[k] for k in self.links], axis=1) @ self.local)
         if hit is not None:
             sample, i, j = hit
             raise ValueError(f"collision at {t[sample]:.3f}s: {self.links[i]} / {self.links[j]}")

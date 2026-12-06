@@ -4,16 +4,16 @@ This workspace keeps the upstream controllers in this package for hardware diagn
 
 ## Diagnostic bringup
 
-Launch the OpenArm with v1.0 configuration and fake hardware:
+Launch the OpenArm on fake hardware:
 
 ```bash
 ros2 launch openarm_bringup openarm.bimanual.launch.py
 ```
 
-Launch the OpenArm with v1.0 configuration and real hardware:
+Launch the OpenArm on real hardware:
 
 ```bash
-ros2 launch openarm_bringup openarm.bimanual.launch.py arm_type:=v10 use_fake_hardware:=false
+ros2 launch openarm_bringup openarm.bimanual.launch.py use_fake_hardware:=false
 ```
 
 ## Launch Files
@@ -22,12 +22,12 @@ ros2 launch openarm_bringup openarm.bimanual.launch.py arm_type:=v10 use_fake_ha
 
 ## Key Parameters
 
-- `arm_type` - Arm type: `v1.0`/`v10`/`openarm_v1.0` or `v2.0`/`v20`/`openarm_v2.0` (default: openarm_v1.0)
 - `use_fake_hardware` - Use fake hardware instead of real hardware (default: true)
 - `right_can_interface` - CAN interface to use for the right arm (default: can0)
 - `left_can_interface` - CAN interface to use for the left arm (default: can1)
 - `can_fd` - Use CAN-FD. Set to `false` for CAN 2.0 (default: true)
 - `robot_controller` - Controller type: `joint_trajectory_controller` (default) or `forward_position_controller`
+- `rviz` - Show the vehicle model in RViz (default: true)
 - `arm_prefix` - Namespace for the robot's nodes and topics, for example `leader` (default: empty, no namespace)
 
 ## What Gets Launched
