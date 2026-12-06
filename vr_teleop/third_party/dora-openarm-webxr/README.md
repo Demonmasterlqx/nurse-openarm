@@ -100,8 +100,8 @@ This dora-rs node can also show the robot's head camera in the VR
 device, so that the operator sees the robot's workspace while
 teleoperating.
 
-The node accepts JPEG images on the `camera_head_right` input and
-forwards them to the VR device, where they are drawn on a panel locked
+The `camera_head_right` input accepts JPEG images or H.264 access units.
+The nursing camera dataflow sends H.264. The headset displays the video on a panel locked
 to the room: straight ahead of where the headset was when the session
 started, at eye height. Both eyes see the same image, and the panel
 stays put when the operator moves their head. See the [camera dataflow](../../dataflows/webxr_camera.yaml).
@@ -176,6 +176,7 @@ measures. Without it the Y button is an ordinary button: nothing is
 collected and the hands never stop.
 
 ```bash
+# From the nursing workspace root
 CALIBRATION=true vr_teleop/scripts/run.sh webxr
 ```
 
@@ -184,9 +185,8 @@ CALIBRATION=true vr_teleop/scripts/run.sh webxr
 2. Have the operator stand facing the workspace with their feet
    planted.
 3. Press and hold the **Y button** on the left controller. The run
-   starts at once: the panel turns green and the hands stop following,
-   though the gripper still follows the trigger, so leave the triggers
-   alone until the run is over.
+   starts immediately. The panel turns green and the nursing dataflow
+   pauses new arm and gripper targets while it collects calibration samples.
 4. Keeping the body still and the button down, turn the head slowly
    some 40 degrees **side to side**, twice over, and then some 40
    degrees **up and down**, twice over. Four to six seconds in all.
@@ -243,8 +243,8 @@ The pose tick is required. Camera and teleoperation state inputs are optional.
 | ------------------- | --------- | ------------------------------------------------------------------------------------------------ |
 | `tick`              | any       | Advances hand pose filtering and output, e.g. `dora/timer/millis/2` for 500 Hz.                  |
 | `teleop_state`      | struct    | Boolean fields `enabled` (VR requested) and `active` (IK has control), displayed in the headset. |
-| `camera_head_right` | `uint8[]` | A JPEG image of the robot's head camera.                                                         |
-| `camera_head_left`  | `uint8[]` | A JPEG image for the left eye. Only used by the stereo view.                                     |
+| `camera_head_right` | `uint8[]` | A JPEG image or H.264 access unit from the head camera.                                                         |
+| `camera_head_left`  | `uint8[]` | A JPEG image or H.264 access unit for the left eye in stereo view.                                     |
 
 ## Outputs
 

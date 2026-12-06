@@ -44,7 +44,7 @@ flowchart LR
 
 ## 快速开始（假硬件）
 
-先按[安装文档](docs/SETUP.zh-CN.md)构建工作区和 VR 虚拟环境。各终端均从仓库根目录运行。
+首次安装请按[安装文档](docs/SETUP.zh-CN.md)构建工作区和 VR 环境；已有工作区拉取整车模型后请按[已有工作区迁移](docs/SETUP.zh-CN.md#已有工作区迁移)刷新安装。各终端均从仓库根目录运行。
 
 ```bash
 # 终端 1 启动控制链和常驻 IK
@@ -146,5 +146,5 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 ## 现状
 
 - **实时性**：迁移前的真机已通过 MIT 保持、单关节运动、MoveIt 执行和脚本遥操作，每路 CAN 约 8k 帧/s。空载 cyclictest 最大延迟 35 µs，`ros2_control_node` 以 SCHED_FIFO 50 运行并锁页。MIT 控制器的 `update` 已验证全程零堆分配。
-- **VR**：Quest Pro 已接入，修复了 Quest Pro 手柄型号的识别问题。头部相机在核显上做 H264 硬件编码，在假硬件上开视频遥操作时 reference 约 158 Hz。VR 坐标系已经发布到 TF，可以在 RViz 里查看。在头显里看视频画面、开着视频操作真机，这两项还没实测。
+- **VR**：Quest Pro 已接入，修复了 Quest Pro 手柄型号的识别问题。头部相机在核显上做 H264 硬件编码，迁移前在假硬件上开视频遥操作时 reference 约 158 Hz。VR 坐标系已经发布到 TF，可以在 RViz 里查看。在头显里看视频画面、开着视频操作真机，这两项还没实测。
 - **待标定**：重力比例、拖动阻尼、右臂 joint2 静摩擦、平行夹爪的到位力矩和堵转力矩。科氏力和惯量前馈默认关闭。

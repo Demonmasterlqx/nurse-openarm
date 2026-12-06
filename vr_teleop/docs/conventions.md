@@ -13,6 +13,6 @@
 
 ## 夹爪单位与模型坐标
 
-WebXR 从整车 URDF 读取两侧 `finger_joint1` 的行程。扳机释放时全开（0.044 m），按到底时闭合（0 m）。IK 提取目标的第八项，按主动指的行程限制输出。硬件按校准参数将平移量换算为电机角。
+WebXR 从整车 URDF 读取两侧 `finger_joint1` 的行程。扳机释放时全开（0.044 m），按到底时闭合（0 m）。IK 提取目标的第八项，按主动指的行程限制输出。硬件按固定传动比 `−1.0472 / 0.044` rad/m 将平移量换算为电机角。
 
 `vr_arm_origin` 的坐标轴与 `base_footprint` 平行，原点位于两侧 `openarm_{side}_link0` 之间。桥沿 URDF 从 `base_footprint` 经 `base_link`、`rack_link` 计算肩座位姿。MuJoCo 的 `arm_origin` 和左右末端 site 分别对应这一中点及 `openarm_{side}_hand`。TCP 位于手部局部 `+Z` 方向。WebXR 用 `targetRaySpace` 的 `−Z` 表示指向，并绕工具本地 X 轴补偿 180°。手柄中立时，hand 的 `+X` 朝上、开合轴 `+Y` 朝右、`+Z` 朝前，与双臂 `joint4 = +90°`、其余关节为零时的腕部姿态一致。

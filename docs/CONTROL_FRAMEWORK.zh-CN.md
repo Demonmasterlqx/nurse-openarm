@@ -58,7 +58,7 @@ flowchart TD
 | `openarm_bringup` | 生成 URDF，启动状态发布、控制管理器、控制器与 RViz | `src/openarm_ros2/openarm_bringup/launch/openarm.bimanual.launch.py` |
 | `openarm_hardware` | 将 ros2_control 状态/命令接口连接到 CAN 库 | `src/openarm_ros2/openarm_hardware/src/openarm_simple_hardware.cpp` |
 | `openarm_bimanual_moveit_config` | 规划组、运动学、限位、碰撞配置，以及 MoveIt 到控制器的 action 映射 | `src/openarm_ros2/openarm_bimanual_moveit_config/launch/demo.launch.py` |
-| `nursing_openarm_model` | 整车几何、ros2_control 接口、硬件插件与增益 | `urdf/nursing_openarm.urdf`、`urdf/nursing_openarm.ros2_control.xacro` |
+| `nursing_openarm_model` | 整车几何、ros2_control 接口、硬件插件与增益 | [整车 URDF](../src/nursing_openarm_model/urdf/nursing_openarm.urdf)、[ros2_control xacro](../src/nursing_openarm_model/urdf/nursing_openarm.ros2_control.xacro) |
 | `libopenarm-can-dev` | 系统安装的 C++ CAN 驱动库，提供 `OpenArmCAN::openarm_can` | `/usr/include/openarm/` |
 
 普通 bringup 不启动 MoveIt。`demo.launch.py` 自行启动控制管理器、控制器、move_group 和 RViz，因此不要在同一命名空间同时启动两套入口。

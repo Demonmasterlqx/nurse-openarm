@@ -2,7 +2,7 @@
 
 # 启动与操作
 
-所有命令都在仓库根目录 `/home/minipc/openarm` 下执行。安装步骤见 [SETUP.zh-CN.md](SETUP.zh-CN.md)。
+所有命令都在仓库根目录 `/home/minipc/openarm` 下执行。首次安装见[安装与环境](SETUP.zh-CN.md)。从旧工作区拉取护理车模型后，先完成[已有工作区迁移](SETUP.zh-CN.md#已有工作区迁移)。
 
 ## 1. 控制链
 

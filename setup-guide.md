@@ -1,5 +1,7 @@
 # SETUP-GUIDE FOR OUR HARDWARE
 
+旧工作区拉取护理车模型后，先按[已有工作区迁移](docs/SETUP.zh-CN.md#已有工作区迁移)更新 ROS 包和 IK 环境，再执行下面的真机步骤。
+
 1. 用 USB 3.0 连接头显和 minipc。
 2. 使用如下命令开启 adb 以及端口穿透
     ```bash

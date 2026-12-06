@@ -17,7 +17,7 @@ scripted_target ─────┘                                      ├→ J
 
 | 话题 | ROS 消息 | 发布 → 订阅 | QoS |
 | --- | --- | --- | --- |
-| `/vr/{input_source}/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | VR 桥或脚本 → IK，位姿相对 `vr_arm_origin`，位置单位 m | BEST_EFFORT 1 |
+| `/vr/{input_source}/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | VR 桥或脚本 → IK，`openarm_{side}_hand` 相对 `vr_arm_origin` 的位姿；位置和主动指开度均用 m | BEST_EFFORT 1 |
 | `/vr/enable_request` | `std_msgs/Bool` | 外部操作员 → IK，全局绝对使能或暂停 | RELIABLE 1 |
 | `/vr/{input_source}/enable_request` | `std_msgs/Bool` | 当前源 → IK，绝对启停，源退出时发送 `false` | RELIABLE 10 |
 | `/vr/webxr/toggle` | `std_msgs/Empty` | B 每次上升沿 → IK，按执行器处理顺序切换 | RELIABLE 10 |
@@ -45,7 +45,7 @@ bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enabl
 
 [ik.yaml](config/ik.yaml) 配置双臂 IK。节点在初始化求解器前从 `/robot_description` 读取两臂各七轴的位置上下限，应用到 MuJoCo 关节与位置执行器。包内 MJCF 由 `nursing_openarm_model/urdf/nursing_openarm.urdf` 生成。`openarm_vr_ik/solver` 使用 Enactic OpenArm Control 0.6.0 的 Apache-2.0 求解代码，保留关节制动、奇异性限速、零空间姿态和动能正则项；模型加载和关节索引适配整车。[许可](LICENSE.OpenArm)
 
-| 参数 | 默认值 | 含义 |
+| 参数 | 经 `vr_ik.launch.py` 启动的值 | 含义 |
 | --- | --- | --- |
 | `tick_hz` | 100 Hz | IK 和脚本的定时器频率。求解步长和 JTC 点的 `time_from_start` 均为 `1 / tick_hz` |
 | `max_iters` | 1 | 每次求解的迭代上限 |
@@ -63,7 +63,7 @@ bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enabl
 
 ## 启动
 
-按[安装文档](../../docs/SETUP.zh-CN.md)准备 `vr_teleop/.venv` 并构建工作区。每个 ROS 终端从仓库根目录执行 `source setup.bash`，安装的两个可执行文件会直接使用该虚拟环境。`ros2 run openarm_vr_ik ik_node` 使用节点自身的默认参数，下列 launch 会加载包内 `config/ik.yaml`。
+按[安装文档](../../docs/SETUP.zh-CN.md)准备 `vr_teleop/.venv` 并构建工作区。每个 ROS 终端从仓库根目录执行 `source setup.bash`，安装的两个可执行文件会直接使用该虚拟环境。下列 launch 加载 `config/ik.yaml`，其中 `target_timeout` 为 0.5 s。直接运行 `ros2 run openarm_vr_ik ik_node` 时该参数默认为 0.1 s。
 
 ```bash
 # 脚本验收，在回零后启动选择 scripted 的 IK

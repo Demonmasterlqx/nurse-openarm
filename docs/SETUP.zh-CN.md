@@ -6,7 +6,7 @@
 
 只跑假硬件时，可以跳过第 1 节的电机部分、第 2 节的 RT 内核，以及第 6、7 节的相机和 GPU。
 
-先将本仓库克隆到本机。后续服务安装脚本和编译命令均在此目录运行。
+先将本仓库克隆到本机，检出包含 `src/nursing_openarm_model/urdf/nursing_openarm.urdf` 的版本。后续服务安装脚本和编译命令均在此目录运行。
 
 ```bash
 git clone <本仓库> /home/minipc/openarm
@@ -102,39 +102,70 @@ rosdep update --rosdistro jazzy
 
 ### 编译工作区
 
+在仓库根目录打开干净的构建 shell。控制主机的 `~/.bashrc` 会自动加载旧工作区，单独再执行 `source /opt/ros/jazzy/setup.bash` 仍会保留已加载的包路径。
+
 ```bash
 cd /home/minipc/openarm
+env -i HOME="$HOME" USER="$USER" LANG=C.UTF-8 PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" bash --noprofile --norc
 source /opt/ros/jazzy/setup.bash
-rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
-MAKEFLAGS=-j2 colcon build
-source setup.bash
-colcon test --packages-select openarm_mit_controller openarm_gripper_controller openarm_mit_bringup
 ```
 
-- 从仓库根目录运行时，`colcon_defaults.yaml` 将包发现范围设为 `src/`。构建使用系统 Python `/usr/bin/python3`、`RelWithDebInfo` 和符号链接安装。
-- 默认最多同时构建两个包。上面的 `MAKEFLAGS=-j2` 将每个包的 Make 编译任务也限制为两个，以降低小主机的内存占用。
-- **`setup.bash` 已写入 `~/.bashrc`。** 新开的交互式终端会自动加载 ROS 和本工作区。非交互的 SSH 命令不会加载 `~/.bashrc`，需要手动 `source setup.bash`。
+#### 已有工作区迁移
 
-从旧版控制链升级时，在停机维护窗口备份原 `build/`、`install/`，从只加载 `/opt/ros/jazzy` 的新 shell 按上面的命令全量重建。所有机器人节点和对话应用都应加载同一份新安装，避免旧 ROS 接口和可执行文件被继续发现。
+先按[编译工作区](#编译工作区)进入只加载 Jazzy 的干净 shell。首次安装可直接进入[构建与检查](#构建与检查)。已有工作区拉取护理车模型后，在停机维护窗口移走旧包的构建缓存和安装目录。下面的命令适用于本仓库默认的 colcon `isolated` 布局，只备份护理车包及已退役的描述包，保留工作区内的其他安装。
 
-## 4. 分支
+```bash
+(
+  set -e
+  test "$(cat install/.colcon_install_layout)" = isolated
+  packages=$(colcon list --packages-up-to openarm openarm_care_motions openarm_skills --names-only)
+  mkdir -p processing
+  backup=$(mktemp -d "$PWD/processing/nursing-packages.XXXXXX")
+  for tree in build install; do
+    mkdir -p "$backup/$tree"
+    for pkg in $packages openarm_description; do
+      if [[ -d "$tree/$pkg" ]]; then mv "$tree/$pkg" "$backup/$tree/"; fi
+    done
+  done
+  echo "$backup"
+)
+```
 
-护理车模型、`openarm_ros2`、`openarm_teleop` 的参考材料与 `dora-openarm-webxr` 已经并入主仓库，不再是子模块，普通 `git clone` 就能拿到全部代码。相对上游的补丁见[根 README](../README.md#上游代码的本地补丁)。
+#### 构建与检查
+
+继续使用同一 shell。先安装第 5 节的 `uv` 并同步锁定的 VR 环境。默认 bringup 启动 IK，`openarm_vr_ik` 在 CMake 配置时也要用这个环境注册 Python 测试。
+
+```bash
+rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
+vr_teleop/scripts/setup_venv.sh
+MAKEFLAGS=-j2 colcon build --packages-up-to openarm openarm_care_motions openarm_skills
+source setup.bash
+ros2 pkg prefix --share nursing_openarm_model
+test -s "$(ros2 pkg prefix --share nursing_openarm_model)/urdf/nursing_openarm.urdf"
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py --show-args
+colcon test --packages-select nursing_openarm_model openarm_mit_controller openarm_gripper_controller openarm_mit_bringup openarm_vr_ik --return-code-on-test-failure
+```
+
+模型路径应为 `/home/minipc/openarm/install/nursing_openarm_model/share/nursing_openarm_model`。`ros2 pkg prefix openarm_description` 应报告找不到包。构建完成后，在新运行终端加载 `source setup.bash`，使控制链、IK 和对话应用使用同一份安装。
+
+`colcon_defaults.yaml` 将包发现范围设为 `src/`，使用系统 Python `/usr/bin/python3`、`RelWithDebInfo` 和符号链接安装。默认最多同时构建两个包，`MAKEFLAGS=-j2` 将每个包的 Make 编译任务也限制为两个。
+
+## 4. 代码来源
+
+护理车模型与 ROS、VR 源码由主仓库直接管理。整车 CAD 与双臂网格的来源见[模型说明](../src/nursing_openarm_model/README.md#资源来源)，上游项目的本地补丁见[根 README](../README.md#上游代码的本地补丁)。
 
 ## 5. VR 遥操作的 Python 环境
 
-`vr_teleop/` 用 [uv](https://docs.astral.sh/uv/) 管理一个独立的虚拟环境，所有依赖版本都锁在 `vr_teleop/uv.lock` 里。
+`vr_teleop/` 用 [uv](https://docs.astral.sh/uv/) 管理独立环境。首次安装 `uv`：
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh     # 装到 ~/.local/bin/uv，当前版本 0.13.7
-export PATH=$HOME/.local/bin:$PATH                   # 非交互 SSH 默认找不到 uv
-cd /home/minipc/openarm
-vr_teleop/scripts/setup_venv.sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`setup_venv.sh` 会用系统的 `/usr/bin/python3.12` 建 `vr_teleop/.venv`，再执行 `uv sync --locked`。需要注意两点：
+[构建与检查](#构建与检查)中的 `vr_teleop/scripts/setup_venv.sh` 用 `/usr/bin/python3.12` 创建或复用 `vr_teleop/.venv`，按 `vr_teleop/uv.lock` 同步 Mink、MuJoCo 和 DAQP。源码和已有环境一并更新后，IK 从本包加载生成的整车 MJCF。
 
-- **`--system-site-packages`**：rclpy 和 ROS 消息类型直接用系统 ROS Jazzy 自带的，不重复安装。所以运行前必须先 `source setup.bash`，`vr_teleop/scripts/run.sh` 会自动加载。
+- `--system-site-packages` 让该环境使用 Jazzy 的 rclpy 和 ROS 消息类型。ROS 终端先运行 `source setup.bash`；`run.sh camera_preview` 只启动视频流，无需加载机器人工作区。
 - **numpy 必须保持 1.26.4**：系统 ROS 的 C 扩展是按 numpy 1.x 编译的。numpy 升到 2.x 后，rclpy 和消息类型会在导入时崩溃。所以不要往这个环境里装要求 numpy 2 的包，例如 `pyorbbecsdk2`。相机改用 C++ 节点，就是这个原因。
 
 venv 里写死了绝对路径。挪动 `vr_teleop/` 目录后，要先删掉 `vr_teleop/.venv` 再重新运行 `setup_venv.sh`。
@@ -142,8 +173,9 @@ venv 里写死了绝对路径。挪动 `vr_teleop/` 目录后，要先删掉 `vr
 检查方法：
 
 ```bash
-vr_teleop/.venv/bin/python -c "import numpy, vr_teleop; print(numpy.__version__)"   # 1.26.4
-source setup.bash && vr_teleop/.venv/bin/python -m pytest -q vr_teleop/tests
+source setup.bash
+vr_teleop/.venv/bin/python -c "import daqp, mink, mujoco; from openarm_vr_ik.solver import ArmSetup; ArmSetup()"
+vr_teleop/.venv/bin/python -m pytest -q vr_teleop/tests
 ```
 
 ## 6. 头部相机节点（可选）
@@ -183,7 +215,7 @@ CMake 默认从 `~/opt/dora-rs-0.5.0` 找 dora。放在别的位置时，配置�
 | JPEG 软件编码 | 19 fps | 116% | 115 Hz |
 | H264 硬件编码 | 30 fps | 42% | 158 Hz |
 
-CPU 一栏以一个核满载为 100%。
+表中数据采自护理车模型迁移前的控制链。CPU 一栏以一个核满载为 100%。
 
 ### 7.1 内核驱动：xe
 

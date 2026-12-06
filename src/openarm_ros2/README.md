@@ -2,11 +2,11 @@
 
 ROS 2 (Robot Operating System 2) is a modern, open-source framework for building robotic software: https://www.ros.org/
 
-This repository provides ROS 2 integration packages. See the [documentation](https://docs.openarm.dev/software/ros2/install) for details.
+This directory contains the ROS 2 integration packages used by the nursing vehicle. Follow the [workspace installation guide](../../docs/SETUP.zh-CN.md) to build or update the local packages and the [operation guide](../../docs/OPERATION.zh-CN.md) to start the vehicle.
 
 ## Related links
 
-- 📚 Read the [documentation](https://docs.openarm.dev/software/ros2/install)
+- 📚 Read the [upstream OpenArm documentation](https://docs.openarm.dev/software/ros2/install)
 - 💬 Join the community on [Discord](https://discord.gg/FsZaZ4z3We)
 - 📬 Contact us through <openarm@enactic.ai>
 

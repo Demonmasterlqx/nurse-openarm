@@ -32,7 +32,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | `control_mode` | `impedance` | 两侧 MIT 的初始控制律，可选 `gravity` 进入拖动示教；两侧 JTC 均按常规激活 |
 | `vr_ik` | `true` | 启动 `openarm_vr_ik`，等待双手目标 |
 | `input_source` | `webxr` | 常驻 IK 的输入源，画圆验收使用 `scripted` |
-| `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口使用双臂显示配置，MoveIt 入口使用整车规划面板 |
+| `rviz` | 控制入口 `false`，MoveIt 入口 `true` | 控制入口显示整车，MoveIt 入口使用整车规划面板 |
 
 ## 真机使能与失能
 
