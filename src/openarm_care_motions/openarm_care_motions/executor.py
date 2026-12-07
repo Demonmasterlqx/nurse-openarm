@@ -80,14 +80,17 @@ def arrival_error(measured, velocity, target, position_limit, speed_limit):
 
 
 class Playback:
-    def __init__(self, controllers, on_progress, canceled):
+    def __init__(self, controllers, on_progress, canceled, on_body_start=None, validate=None):
+        self.validate = validate
+        self.on_body_start = on_body_start
         self.io = controllers
         self.report = on_progress
         self.canceled = canceled
 
     def run(self, frames, name, speed):
-        self.profile = ACTION_PROFILES[name]
-        body = generate(frames, speed)
+        self.run_profile(frames, ACTION_PROFILES[name], speed)
+
+    def ready_sample(self):
         deadline = monotonic() + 5.0
         while True:
             if self.canceled():
@@ -95,18 +98,26 @@ class Playback:
             missing = self.io.missing_topics()
             sample = self.io.observation(self.io.clock.now())
             if not missing and sample is not None:
-                break
+                return sample
             if monotonic() >= deadline:
                 if missing:
                     raise TimeoutError(f"no subscriber on {', '.join(missing)}")
                 raise TimeoutError(f"{self.io.feedback_problem} before playback")
             self.io.spin()
-        _, current, velocity = sample
+
+    def run_profile(self, frames, profile, speed):
+        self.profile = profile
+        _, current, velocity = self.ready_sample()
+        if self.validate is not None:
+            frames = [dict(frame, grippers=current[14:].tolist()) for frame in frames]
+        body = generate(frames, speed)
         self.last_positions = current
         first = body.spline(0)
         entry = None
         if arrival_error(current, velocity, first, ENTRY_POSITION, ENTRY_SPEED):
             entry = generate(frames[:1], speed, current, self.profile)
+        if self.validate is not None:
+            self.validate(body, entry)
         self.total = body.times[-1] + (entry.times[-1] if entry is not None else 0.0)
         self.origin = monotonic()
         if entry is not None:
@@ -117,13 +128,33 @@ class Playback:
         if self.canceled():
             raise PlaybackCanceled("canceled before phase start")
         io = self.io
-        start = common_start(io.clock)
+        if self.validate is not None:
+            # Geometry checking can outlast feedback freshness. Recheck each phase's measured start.
+            _, measured, velocity = self.ready_sample()
+            expected = path.spline(0)
+            reason = arrival_error(measured, velocity, expected, ENTRY_POSITION, ENTRY_SPEED)
+            if reason or max(abs(measured[14:] - expected[14:])) > 0.0001:
+                raise PlaybackUnconfirmed(
+                    f"pose changed before {phase}: {reason or 'gripper aperture'}"
+                )
+        start = (
+            self.on_body_start()
+            if phase == "executing" and self.on_body_start is not None
+            else common_start(io.clock)
+        )
         duration = path.times[-1]
         end = start + Duration(seconds=duration)
         deadline = (
             monotonic() + (end - io.clock.now()).nanoseconds * 1e-9 + ARRIVAL_GRACE
         )
-        io.send_arms(path, start)
+        if self.canceled():
+            raise PlaybackCanceled("canceled before trajectory dispatch")
+        try:
+            io.send_arms(path, start)
+        except TimeoutError:
+            # Submission missed its deadline. Replace either pending arm at its measured pose.
+            self.stop(path, 0.0, offset / self.total)
+            raise
         events = iter(finger_events(path))
         event = next(events, None)
         target = path.spline(duration)

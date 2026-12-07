@@ -41,6 +41,7 @@ flowchart LR
 | [实时内核](docs/RT_KERNEL.zh-CN.md) | 内核配置、引导、实时权限和延迟实测 |
 | [VR 遥操作](vr_teleop/README.md) | dataflow、坐标与夹爪约定、头部相机、验收测试 |
 | [护理动作](docs/CARE_MOTIONS.zh-CN.md) | 预置护理动作的回放 |
+| [养老院双臂舞会](docs/DANCE_SHOW.zh-CN.md) | 十支舞、原创配乐、连演与录像 |
 
 ## 快速开始（假硬件）
 
