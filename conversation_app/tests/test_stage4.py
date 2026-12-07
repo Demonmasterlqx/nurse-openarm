@@ -152,9 +152,9 @@ async def test_webhook_desk_and_ack(http_service, status):
 BASE = dict(
     CHAT_BASE_URL="http://localhost/v1",
     CHAT_MODEL="llm",
-    ASR_WS_URL="ws://localhost/asr",
-    TTS_BASE_URL="http://localhost/v1",
-    TTS_MODEL="tts",
+    TENCENT_APP_ID="123",
+    TENCENT_SECRET_ID="id",
+    TENCENT_SECRET_KEY="key",
 )
 
 
@@ -163,7 +163,7 @@ def test_pipeline_required_settings(monkeypatch, tmp_path, missing):
     monkeypatch.chdir(tmp_path)
     for key, val in BASE.items():
         monkeypatch.setenv(key, val)
-    assert load_config(["--backend", "pipeline"]).tts_sample_rate == 24000
+    assert load_config(["--backend", "pipeline"]).tencent_app_id == "123"
     monkeypatch.delenv(missing)
     with pytest.raises(ValueError, match=missing):
         load_config(["--backend", "pipeline"])
@@ -186,7 +186,6 @@ def test_pipeline_audio_requires_local_vad(monkeypatch, tmp_path):
     [
         ("CHAT_BASE_URL", "CHAT_API_KEY"),
         ("CAREGIVER_WEBHOOK_URL", "CAREGIVER_WEBHOOK_TOKEN"),
-        ("TTS_BASE_URL", "TTS_API_KEY"),
     ],
 )
 def test_secret_transport(monkeypatch, tmp_path, url, key):
@@ -205,8 +204,6 @@ def test_secret_transport(monkeypatch, tmp_path, url, key):
     [
         ("CAMERA_SIZE", "0x900"),
         ("CAMERA_SIZE", "bad"),
-        ("TTS_SAMPLE_RATE", "16k"),
-        ("TTS_SAMPLE_RATE", "0"),
     ],
 )
 def test_invalid_settings(monkeypatch, tmp_path, key, value):

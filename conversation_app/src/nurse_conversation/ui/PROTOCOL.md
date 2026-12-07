@@ -19,7 +19,7 @@
 {
   "type": "snapshot",
   "profile": {"name": "nurse", "tools": ["wave", "salute", "..."], "speed_scale": 0.8},
-  "backend": {"name": "realtime", "connected": true, "detail": ""},
+  "backend": {"name": "pipeline", "connected": true, "detail": ""},
   "text_mode": false,
   "speech": {"user": false, "assistant": false},
   "robot": {"state": "idle", "motion": "", "request_id": "", "progress": 0.0},
@@ -52,7 +52,7 @@
 
 `event` 为 `events.to_json()` 的输出：`kind` 是类名，其余字段与 `events.py` 中的 dataclass 一致。
 
-`TranscriptDelta` 约定：同一 `item_id` 的非 final 消息只带增量文本，前端拼接；`final: true` 的消息带该条目的完整文本，前端用它替换。没有流式增量的来源（如文本输入、`scripted` 后端）直接发一条 final。
+`TranscriptDelta` 约定：同一 `item_id` 的非 final 消息默认追加文本，`replace: true` 表示用完整的临时字幕替换该条目；`final: true` 的消息带该条目的完整文本，前端用它替换。没有流式增量的来源（如文本输入、`scripted` 后端）直接发一条 final。
 
 `MotionStarting` 表示本会话已提交请求，即使尚未收到首帧反馈也可取消。`MotionRejected` 包含 `side`、`started_at`、`reason`、`message`，事件时间为完成时间。`MotionFailed.reason=unconfirmed` 表示执行或停稳未获确认。`ResponseError` 表示单次 AI 请求失败。
 

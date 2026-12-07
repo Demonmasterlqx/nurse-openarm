@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import json
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlsplit
@@ -12,7 +11,7 @@ from nurse_conversation.backends.realtime import RealtimeBackend
 
 
 @asynccontextmanager
-async def session(model="test model", audio=True):
+async def session(model="test model"):
     peers = asyncio.Queue()
 
     async def accept(ws):
@@ -24,7 +23,7 @@ async def session(model="test model", audio=True):
         url = f"ws://127.0.0.1:{port}/session?tenant=local&model=url-model"
         backend = RealtimeBackend(url, "test-key", model)
         config = ports.SessionConfig(
-            "护理助手", [{"type": "function", "name": "wave"}], "alloy", "", audio
+            "护理助手", [{"type": "function", "name": "wave"}], "", "", False
         )
         connecting = asyncio.create_task(backend.connect(config))
         ws = await peers.get()
@@ -37,13 +36,8 @@ async def session(model="test model", audio=True):
             "type": "session.update",
             "session": {
                 "instructions": config.instructions,
-                "voice": "alloy",
                 "tools": config.tools,
-                "modalities": ["text", "audio"] if audio else ["text"],
-                "input_audio_format": "pcm16",
-                "output_audio_format": "pcm16",
-                "turn_detection": {"type": "server_vad"},
-                "input_audio_transcription": {"model": "whisper-1"},
+                "modalities": ["text"],
             },
         }
         assert not connecting.done()
@@ -88,12 +82,6 @@ async def receive(ws):
 
 async def test_realtime_wire_protocol():
     async with session(model="") as (backend, ws, events):
-        pcm = bytes(range(240)) * 4
-        encoded = base64.b64encode(pcm).decode()
-        await backend.send_audio(pcm)
-        assert await receive(ws) == {"type": "input_audio_buffer.append", "audio": encoded}
-        await backend.clear_input()
-        assert await receive(ws) == {"type": "input_audio_buffer.clear"}
         await backend.inject("record", False)
         await backend.send_text("你好")
         for role, text in [("system", "record"), ("user", "你好")]:
@@ -103,54 +91,6 @@ async def test_realtime_wire_protocol():
                 "content": [{"type": "input_text", "text": text}],
             }
         assert (await receive(ws))["type"] == "response.create"
-        await ws.send(json.dumps({"type": "response.created", "response": {"id": "r"}}))
-        for msg, expected in [
-            (
-                {
-                    "type": "response.audio.delta",
-                    "response_id": "r",
-                    "item_id": "a",
-                    "content_index": 0,
-                    "delta": encoded,
-                },
-                ports.AudioOut(pcm),
-            ),
-            (
-                {"type": "response.audio_transcript.delta", "item_id": "a", "delta": "你"},
-                ports.Transcript("assistant", "a", "你", False),
-            ),
-            (
-                {"type": "response.audio_transcript.done", "item_id": "a", "transcript": "你好"},
-                ports.Transcript("assistant", "a", "你好", True),
-            ),
-            (
-                {
-                    "type": "conversation.item.input_audio_transcription.completed",
-                    "item_id": "u",
-                    "transcript": "hi",
-                },
-                ports.Transcript("user", "u", "hi", True),
-            ),
-            ({"type": "input_audio_buffer.speech_started", "item_id": "u"}, ports.SpeechStarted("u")),
-        ]:
-            await ws.send(json.dumps(msg))
-            assert await events.get() == expected
-        await backend.interrupt()
-        assert await receive(ws) == {"type": "response.cancel", "response_id": "r"}
-        truncate = {
-            "type": "conversation.item.truncate",
-            "item_id": "a",
-            "content_index": 0,
-            "audio_end_ms": 20,
-        }
-        assert await receive(ws) == truncate
-        await ws.send(json.dumps(done("r", "completed", [call("wave", "withdrawn")])))
-        assert await events.get() == ports.ResponseDone()
-        await ws.send(json.dumps({"type": "response.created", "response": {"id": "new"}}))
-        await ws.send(json.dumps({"type": "input_audio_buffer.speech_started"}))
-        assert await events.get() == ports.SpeechStarted()
-        await backend.interrupt()  # Previous audio is draining while another response is active.
-        assert await receive(ws) == truncate
         await ws.close()
         assert await events.get() is None
 
@@ -211,19 +151,17 @@ async def test_session_error_and_abnormal_close_are_distinct():
     async with session() as (_, ws, events):
         await ws.send(json.dumps({"type": "error", "error": {"message": "bad request"}}))
         assert await events.get() == ports.BackendError("bad request")
-        await ws.send(json.dumps({"type": "input_audio_buffer.speech_started"}))
-        assert await events.get() == ports.SpeechStarted()
         await ws.close(1011, "service failed")
         error = await events.get()
         assert error.fatal and "1011" in error.message and "service failed" in error.message
 
 
-async def test_server_vad_wins_concurrent_response_create():
+async def test_server_response_wins_concurrent_response_create():
     async with session() as (backend, ws, events):
         await backend.send_text("first")
         await receive(ws)
         creation = await receive(ws)
-        await ws.send(json.dumps({"type": "response.created", "response": {"id": "server-vad"}}))
+        await ws.send(json.dumps({"type": "response.created", "response": {"id": "server-response"}}))
         await ws.send(
             json.dumps(
                 {
@@ -239,7 +177,7 @@ async def test_server_vad_wins_concurrent_response_create():
         assert await events.get() == ports.BackendError("already active")
         await backend.inject("another turn", True)
         assert (await receive(ws))["item"]["role"] == "system"
-        await ws.send(json.dumps(done("server-vad", "completed")))
+        await ws.send(json.dumps(done("server-response", "completed")))
         assert await events.get() == ports.ResponseDone()
         assert (await receive(ws))["type"] == "response.create"
 
@@ -254,7 +192,7 @@ async def test_close_during_session_setup_reports_reason():
         backend = RealtimeBackend(f"ws://127.0.0.1:{port}", "", "")
         try:
             with pytest.raises(ConnectionError, match="1011.*setup failure"):
-                await backend.connect(ports.SessionConfig("", [], "", "", True))
+                await backend.connect(ports.SessionConfig("", [], "", "", False))
         finally:
             await backend.close()
 
@@ -280,7 +218,7 @@ async def test_waiting_turn_gets_reply_after_prior_creation_is_refused():
 
 
 async def test_text_session_and_image_after_tool_outputs():
-    async with session(audio=False) as (backend, ws, events):
+    async with session() as (backend, ws, events):
         for kind, key, final in [("delta", "delta", False), ("done", "text", True)]:
             await ws.send(
                 json.dumps({"type": "response.text." + kind, "item_id": "a", key: "你好"})

@@ -128,7 +128,7 @@ class ConversationHandler:
                 await self.audio.play(event.pcm)
             elif isinstance(event, ports.Transcript):
                 self.bus.publish(
-                    events.TranscriptDelta(event.role, event.item_id, event.text, event.final)
+                    events.TranscriptDelta(event.role, event.item_id, event.text, event.final, event.replace)
                 )
                 if event.role == "user" and event.final:
                     self._confirm_handover(event.text, event.item_id)

@@ -68,10 +68,11 @@ cd conversation_app && uv run nurse-conversation --backend chat --profile basic 
 - [ ] “用左手敬个礼”，执行中说“停一下” → 调用 `cancel_motion`，手臂停住。
 - [ ] “机械臂现在在做什么” → 回答空闲。
 
-## 5. 语音（需要 Realtime 或 pipeline 服务时再做）
+## 5. 语音（腾讯云识别与合成）
 
 ```bash
-PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-conversation --backend realtime --profile basic
+cd /home/minipc/openarm && source setup.bash
+cd conversation_app && uv run nurse-conversation --backend pipeline --profile basic
 ```
 
 - [ ] 机器人说话时不会把自己的声音当作用户输入（回声消除）。

@@ -1,122 +1,52 @@
 import asyncio
-from contextlib import asynccontextmanager
+import json
 
 from aiohttp import web
 import numpy as np
 import pytest
 
 from nurse_conversation import ports
-from nurse_conversation.backends.chat import ChatSession
-from nurse_conversation.backends.pipeline import FunAsrStream, PipelineBackend, SpeechSynth
 
 
-@asynccontextmanager
-async def pipeline(
-    http_service, chat_service, tts_handler=None, rate=24000, audio=True, *, timeout=8
-):
-    peers, packets = asyncio.Queue(), asyncio.Queue()
-
-    async def asr(request):
-        ws = web.WebSocketResponse()
-        await ws.prepare(request)
-        await peers.put(ws)
-        async for msg in ws:
-            await packets.put(msg.data if msg.type == web.WSMsgType.BINARY else msg.json())
-        return ws
-
-    routes = [web.get("/asr", asr)]
-    if tts_handler is not None:
-        routes.append(web.post("/audio/speech", tts_handler))
-    url = await http_service(routes)
-    chat_url, requests, replies = chat_service
-    backend = PipelineBackend(
-        FunAsrStream(url.replace("http:", "ws:") + "/asr"),
-        ChatSession(chat_url, "", "llm", None),
-        SpeechSynth(url, "", "tts", rate),
-        "configured",
-    )
-    try:
-        async with asyncio.timeout(timeout):
-            await backend.connect(ports.SessionConfig("", [], "profile", "", audio))
-            if audio:
-                ws = await peers.get()
-                assert await packets.get() == dict(
-                    mode="2pass",
-                    chunk_size=[5, 10, 5],
-                    chunk_interval=10,
-                    wav_name="openarm",
-                    is_speaking=True,
-                    wav_format="pcm",
-                    audio_fs=16000,
-                    itn=True,
-                )
-            else:
-                ws = None
-            yield backend, backend.events(), ws, packets, requests, replies
-    finally:
-        await backend.close()
-
-
-@pytest.mark.parametrize("rate", [16000, 22050])
-async def test_asr_and_ordered_streaming_tts(http_service, chat_service, stream, rate):
+async def test_asr_and_ordered_streaming_tts(tencent_pipeline, chat_service, stream):
     release_first, first_finished = asyncio.Event(), asyncio.Event()
-    samples = rate // 10
 
-    async def speak(request):
-        body = await request.json()
-        assert (
-            body["voice"] == "profile"
-            and body["model"] == "tts"
-            and body["response_format"] == "pcm"
-        )
-        if body["input"] == "一。":
+    async def speak(text, ws):
+        if text == "一。":
             value = 1500
         else:
-            assert body["input"] == "二！" and first_finished.is_set()
+            assert text == "二！" and first_finished.is_set()
             value = -2500
-        response = web.StreamResponse()
-        await response.prepare(request)
-        pcm = np.full(samples, value, dtype="<i2").tobytes()
-        await response.write(pcm[:117])
-        if body["input"] == "一。":
+        pcm = np.full(2400, value, dtype="<i2").tobytes()
+        await ws.send_bytes(pcm[:117])
+        if text == "一。":
             await release_first.wait()
-        await response.write(pcm[117:])
-        await response.write_eof()
-        if body["input"] == "一。":
+        await ws.send_bytes(pcm[117:])
+        if text == "一。":
             first_finished.set()
-        return response
 
-    async with pipeline(http_service, chat_service, speak, rate) as (
-        backend,
-        events,
-        ws,
-        packets,
-        requests,
-        replies,
-    ):
+    _, requests, replies = chat_service
+    async with tencent_pipeline(speak) as (backend, peers, packets, events):
         await backend.user_speech(True)
-        await backend.send_audio(np.full(480, -20000, dtype="<i2").tobytes())
-        np.testing.assert_array_equal(
-            np.frombuffer(await packets.get(), dtype="<i2"), np.full(320, -20000)
-        )
-        await ws.send_json(dict(mode="2pass-online", text="你"))
         started = await anext(events)
-        assert isinstance(started, ports.SpeechStarted) and started.item_id
-        first = await anext(events)
-        await ws.send_json({"mode": "2pass-online", "text": []})
-        error = await anext(events)
-        assert isinstance(error, ports.BackendError) and not error.fatal
-        assert "malformed chunk:" in error.message and await anext(events) == ports.ResponseDone()
+        assert isinstance(started, ports.SpeechStarted)
+        ws = await peers.get()
+        for _ in range(10):
+            await backend.send_audio(np.full(480, -20000, dtype="<i2").tobytes())
+        np.testing.assert_array_equal(
+            np.frombuffer(await packets.get(), dtype="<i2"), np.full(3200, -20000)
+        )
         await backend.user_speech(False)
-        await ws.send_json(dict(mode="2pass-online", text="好"))
-        await ws.send_json(dict(mode="2pass-offline", text="你好 "))
-        transcripts = [first, await anext(events), await anext(events)]
-        assert [(e.text, e.final) for e in transcripts] == [
-            ("你", False),
-            ("好", False),
-            ("你好", True),
-        ]
-        assert {e.item_id for e in transcripts} == {started.item_id}
+        assert json.loads(await packets.get()) == {"type": "end"}
+        await ws.send_json(
+            {"code": 0, "result": {"index": 0, "slice_type": 2, "voice_text_str": "你好"}}
+        )
+        await ws.send_json({"code": 0, "final": 1})
+        await ws.close()
+        assert await anext(events) == ports.Transcript(
+            "user", started.item_id, "你好", False, replace=True
+        )
+        assert await anext(events) == ports.Transcript("user", started.item_id, "你好", True)
         assert (await requests.get())["messages"][-1] == {"role": "user", "content": "你好"}
         await replies.put(stream({"content": "一。二"}) + stream({"content": "！"}, "stop"))
         audio = bytearray()
@@ -130,18 +60,6 @@ async def test_asr_and_ordered_streaming_tts(http_service, chat_service, stream,
                 assert isinstance(event, ports.Transcript)
         expected = np.repeat([1500, -2500], 2400)
         np.testing.assert_array_equal(np.frombuffer(audio, dtype="<i2"), expected)
-        await backend.clear_input()
-        assert await packets.get() == {"is_speaking": False}
-        segment = (await packets.get())["wav_name"]
-        await ws.send_json({"mode": "2pass-offline", "text": "stale", "wav_name": "openarm"})
-        await ws.send_json({"mode": "2pass-online", "text": "new", "wav_name": segment})
-        new = await anext(events)
-        assert isinstance(new, ports.SpeechStarted) and new.item_id != started.item_id
-        assert await anext(events) == ports.Transcript("user", new.item_id, "new", False)
-        await ws.close()
-        assert (await anext(events)).fatal
-        with pytest.raises(StopAsyncIteration):
-            await anext(events)
 
 
 @pytest.mark.parametrize(
@@ -154,7 +72,7 @@ async def test_asr_and_ordered_streaming_tts(http_service, chat_service, stream,
     ],
 )
 async def test_first_tts_segment_while_chat_streams(
-    http_service, chat_service, stream, prefix, delta, first
+    tencent_pipeline, chat_service, stream, prefix, delta, first
 ):
     spoken = []
     first_request = asyncio.Event()
@@ -168,12 +86,13 @@ async def test_first_tts_segment_while_chat_streams(
         await response.write(stream({"content": tail}, "stop"))
         return response
 
-    async def tts(request):
-        spoken.append((await request.json())["input"])
+    async def tts(text, ws):
+        spoken.append(text)
         first_request.set()
-        return web.Response(body=bytes(2))
+        await ws.send_bytes(bytes(2))
 
-    async with pipeline(http_service, chat_service, tts) as (backend, events, _, _, _, replies):
+    replies = chat_service[2]
+    async with tencent_pipeline(tts) as (backend, _, _, events):
         try:
             await replies.put(chat)
             await backend.send_text("你好")
@@ -186,16 +105,18 @@ async def test_first_tts_segment_while_chat_streams(
 
 
 @pytest.mark.parametrize("delay", [7, 21])
-async def test_tts_first_byte_read_timeout(http_service, chat_service, stream, delay):
+async def test_tts_first_byte_read_timeout(tencent_pipeline, chat_service, stream, delay):
     pcm = b"\x01\x00" * 320
 
-    async def synth(request):
-        await asyncio.sleep(delay)
-        return web.Response(body=pcm, content_type="audio/pcm")
+    async def synth(text, ws):
+        if delay > 20:
+            await ws.receive()
+        else:
+            await asyncio.sleep(delay)
+            await ws.send_bytes(pcm)
 
-    async with pipeline(http_service, chat_service, synth, timeout=30) as (
-        backend, events, _, _, _, replies
-    ):
+    replies = chat_service[2]
+    async with tencent_pipeline(synth, timeout=30) as (backend, _, _, events):
         await replies.put(stream({"content": "你好。"}, "stop"))
         clock = asyncio.get_running_loop()
         started = clock.time()
@@ -210,86 +131,29 @@ async def test_tts_first_byte_read_timeout(http_service, chat_service, stream, d
         assert await anext(events) == ports.ResponseDone()
 
 
-@pytest.mark.parametrize("end_before_offline", [False, True])
-async def test_local_vad_joins_asr_segments(http_service, chat_service, stream, end_before_offline):
-    async with pipeline(http_service, chat_service) as (backend, events, ws, _, requests, replies):
-        await backend.user_speech(True)
-        await ws.send_json(dict(mode="2pass-online", text="你"))
-        started = await anext(events)
-        assert isinstance(started, ports.SpeechStarted)
-        item = started.item_id
-        assert await anext(events) == ports.Transcript("user", item, "你", False)
-        await ws.send_json(dict(mode="2pass-offline", text="你好"))
-        assert await anext(events) == ports.Transcript("user", item, "好", False)
-        await ws.send_json(dict(mode="2pass-online", text="跟我"))
-        assert await anext(events) == ports.Transcript("user", item, "跟我", False)
-        if end_before_offline:
-            await backend.user_speech(False)
-        await ws.send_json(dict(mode="2pass-offline", text="跟我打个招呼吧"))
-        assert await anext(events) == ports.Transcript("user", item, "打个招呼吧", False)
-        if not end_before_offline:
-            assert backend.queue.empty() and requests.empty()
-            await backend.user_speech(False)
-        assert await anext(events) == ports.Transcript("user", item, "你好跟我打个招呼吧", True)
-        messages = (await requests.get())["messages"]
-        assert [m["content"] for m in messages if m["role"] == "user"] == ["你好跟我打个招呼吧"]
-        await replies.put(stream({}, "stop"))
-        assert await anext(events) == ports.ResponseDone()
-
-
-async def test_clear_input_discards_pending_turn(http_service, chat_service):
-    async with pipeline(http_service, chat_service) as (backend, events, ws, packets, requests, _):
-        await backend.user_speech(True)
-        await ws.send_json(dict(mode="2pass-offline", text="半句话"))
-        pending = await anext(events)
-        assert pending == ports.Transcript("user", pending.item_id, "半句话", False)
-        await backend.clear_input()
-        assert await packets.get() == {"is_speaking": False}
-        name = (await packets.get())["wav_name"]
-        await backend.user_speech(False)
-        assert requests.empty()
-        await ws.send_json(dict(mode="2pass-online", text="新", wav_name=name))
-        started = await anext(events)
-        assert isinstance(started, ports.SpeechStarted) and started.item_id != pending.item_id
-
-
-async def test_text_only_pipeline_skips_tts(http_service, chat_service, stream):
+async def test_text_only_pipeline_skips_tts(tencent_pipeline, chat_service, stream):
     calls = []
 
-    async def synth(request):
-        calls.append(await request.json())
-        return web.Response(body=b"")
+    async def synth(text, ws):
+        calls.append(text)
 
-    async with pipeline(http_service, chat_service, synth, 16000, audio=False) as (
-        backend,
-        events,
-        _,
-        _,
-        _,
-        replies,
-    ):
+    replies = chat_service[2]
+    async with tencent_pipeline(synth, audio=False) as (backend, _, _, events):
         await replies.put(stream({"content": "纯文本。"}, "stop"))
         await backend.send_text("hi")
         assert [(await anext(events)).final for _ in range(2)] == [False, True]
         assert await anext(events) == ports.ResponseDone() and not calls
 
 
-async def test_interrupt_cancels_tts_and_chat(http_service, chat_service, stream):
+async def test_interrupt_cancels_tts_and_chat(tencent_pipeline, chat_service, stream):
     stopped, release = asyncio.Event(), asyncio.Event()
     spoken = []
 
-    async def slow_tts(request):
-        spoken.append((await request.json())["input"])
-        transport = request.transport
-        response = web.StreamResponse()
-        await response.prepare(request)
-        await response.write(bytes(320))
-        try:
-            while not transport.is_closing():
-                await asyncio.sleep(0.01)
-        finally:
-            stopped.set()
-        return response
+    async def slow_tts(text, ws):
+        spoken.append(text)
+        await ws.send_bytes(bytes(320))
+        await ws.receive()
+        stopped.set()
 
     async def slow_chat(request):
         response = web.StreamResponse()
@@ -298,14 +162,8 @@ async def test_interrupt_cancels_tts_and_chat(http_service, chat_service, stream
         await release.wait()
         return response
 
-    async with pipeline(http_service, chat_service, slow_tts, 16000) as (
-        backend,
-        events,
-        _,
-        _,
-        requests,
-        replies,
-    ):
+    _, requests, replies = chat_service
+    async with tencent_pipeline(slow_tts) as (backend, _, _, events):
         try:
             await backend.send_text("first")
             await requests.get()
@@ -326,3 +184,28 @@ async def test_interrupt_cancels_tts_and_chat(http_service, chat_service, stream
             assert await anext(events) == ports.ResponseDone()
         finally:
             release.set()
+
+
+async def test_tencent_error_then_next_turn_succeeds(tencent_pipeline, chat_service, stream):
+    async def speak(text, ws):
+        if text == "第一句。":
+            await ws.send_json({"code": 10004, "message": "synthesis failed"})
+        else:
+            assert text == "A&B + C？"
+            await ws.send_bytes(bytes(4))
+
+    replies = chat_service[2]
+    async with tencent_pipeline(speak) as (backend, _, _, events):
+        for text in ("第一句。", "A&B + C？"):
+            await replies.put(stream({"content": text}, "stop"))
+            await backend.send_text("再试一次")
+            result = []
+            async for event in events:
+                if isinstance(event, ports.ResponseDone):
+                    break
+                if not isinstance(event, ports.Transcript):
+                    result.append(event)
+            if text == "第一句。":
+                assert result == [ports.BackendError("Tencent TTS (10004): synthesis failed")]
+            else:
+                assert result == [ports.AudioOut(bytes(4))]

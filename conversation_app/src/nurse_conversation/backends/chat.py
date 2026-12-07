@@ -281,6 +281,9 @@ class ChatTurns:
                 self.queue.put_nowait(event)
 
     async def send_text(self, text: str) -> None:
+        self._submit_text(text)
+
+    def _submit_text(self, text: str) -> None:
         self.chat.add_user(text)
         self.chat.reply_wanted.set()
 

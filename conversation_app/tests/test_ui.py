@@ -188,3 +188,10 @@ async def test_camera_memory_and_ack_protocol(configured):
                 "call_id": "c",
                 "result": {"status": "acknowledged" if configured else "unknown"},
             }
+
+
+def test_browser_replaces_asr_hypothesis(browser):
+    for text in ("北", "别动", "别动左手"):
+        update = events.TranscriptDelta("user", "turn", text, False, replace=True)
+        browser(f"applyEvent({json.dumps(events.to_json(update))})")
+        assert browser('state.items.get("turn").body.textContent') == text

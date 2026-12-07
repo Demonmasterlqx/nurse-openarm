@@ -13,13 +13,15 @@ APP = Path(__file__).resolve().parents[1]
 
 def test_credentials_and_deployment_options(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="realtime requires --text"):
+        load_config(["--backend", "realtime"])
     monkeypatch.setenv("REALTIME_API_KEY", "test-only")
     monkeypatch.setenv("REALTIME_WS_URL", "ws://inference.example/session")
     with pytest.raises(ValueError, match="wss"):
-        load_config(["--backend", "realtime"])
+        load_config(["--backend", "realtime", "--text"])
     monkeypatch.setenv("REALTIME_WS_URL", "wss://inference.example/session")
     monkeypatch.setenv("UI_ALLOWED_ORIGINS", "https://a.example, https://b.example")
-    config = load_config(["--backend", "realtime"])
+    config = load_config(["--backend", "realtime", "--text"])
     assert config.ui_origins == ("https://a.example", "https://b.example")
     monkeypatch.delenv("CHAT_BASE_URL", raising=False)
     with pytest.raises(ValueError, match="CHAT_BASE_URL"):

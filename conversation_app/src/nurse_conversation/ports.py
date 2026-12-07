@@ -53,6 +53,7 @@ class Transcript:
     item_id: str
     text: str
     final: bool
+    replace: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,10 +120,7 @@ class ConversationBackend(Protocol):
     async def user_speech(self, active: bool) -> None:
         """Local VAD edge from the microphone (True: the user started talking).
 
-        The handler forwards every UserSpeechStarted / UserSpeechEnded. Backends
-        with their own turn detection (Realtime server VAD, chat text turns)
-        ignore it. PipelineBackend uses it to decide when a user turn is over,
-        because FunASR may split one sentence into several offline results.
+        The speech pipeline uses these edges to open and finish Tencent ASR turns.
         """
 
     async def interrupt(self) -> None:

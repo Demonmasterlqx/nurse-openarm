@@ -21,12 +21,9 @@ class Config:
     chat_api_key: str
     chat_model: str
     chat_temperature: float | None
-    asr_ws_url: str
-    tts_base_url: str
-    tts_api_key: str
-    tts_model: str
-    tts_voice: str
-    tts_sample_rate: int
+    tencent_app_id: str
+    tencent_secret_id: str
+    tencent_secret_key: str
     camera_device: str
     camera_size: tuple[int, int]
     memory_path: Path
@@ -59,14 +56,11 @@ def load_config(argv: list[str] | None = None) -> Config:
     args = parser.parse_args(argv)
     if args.backend not in backends:
         raise ValueError(f"unknown backend {args.backend}")
-    if args.backend == "chat" and not args.text:
-        raise ValueError("chat requires --text")
+    if args.backend in {"chat", "realtime"} and not args.text:
+        raise ValueError(f"{args.backend} requires --text")
     size = re.fullmatch(r"([1-9][0-9]*)x([1-9][0-9]*)", env("CAMERA_SIZE", "1280x720"))
     if not size:
         raise ValueError("CAMERA_SIZE requires WIDTHxHEIGHT")
-    rate = env("TTS_SAMPLE_RATE", "24000")
-    if not rate.isascii() or not rate.isdecimal() or int(rate) < 1:
-        raise ValueError("TTS_SAMPLE_RATE must be a positive integer")
     config = Config(
         backend=args.backend,
         realtime_ws_url=env("REALTIME_WS_URL", ""),
@@ -76,12 +70,9 @@ def load_config(argv: list[str] | None = None) -> Config:
         chat_api_key=env("CHAT_API_KEY", ""),
         chat_model=env("CHAT_MODEL", ""),
         chat_temperature=float(value) if (value := env("CHAT_TEMPERATURE")) else None,
-        asr_ws_url=env("ASR_WS_URL", ""),
-        tts_base_url=env("TTS_BASE_URL", ""),
-        tts_api_key=env("TTS_API_KEY", ""),
-        tts_model=env("TTS_MODEL", ""),
-        tts_voice=env("TTS_VOICE", ""),
-        tts_sample_rate=int(rate),
+        tencent_app_id=env("TENCENT_APP_ID", ""),
+        tencent_secret_id=env("TENCENT_SECRET_ID", ""),
+        tencent_secret_key=env("TENCENT_SECRET_KEY", ""),
         camera_device=env("CAMERA_DEVICE", ""),
         camera_size=tuple(map(int, size.groups())),
         memory_path=Path(
@@ -115,7 +106,9 @@ def load_config(argv: list[str] | None = None) -> Config:
     required = {
         "realtime": ("REALTIME_WS_URL",),
         "chat": ("CHAT_BASE_URL", "CHAT_MODEL"),
-        "pipeline": ("CHAT_BASE_URL", "CHAT_MODEL", "ASR_WS_URL", "TTS_BASE_URL", "TTS_MODEL"),
+        "pipeline": (
+            "CHAT_BASE_URL", "CHAT_MODEL", "TENCENT_APP_ID", "TENCENT_SECRET_ID", "TENCENT_SECRET_KEY"
+        ),
         "scripted": (),
     }
     for key in required[config.backend]:
@@ -124,7 +117,6 @@ def load_config(argv: list[str] | None = None) -> Config:
     for name, url, secret, scheme in (
         ("REALTIME_WS_URL", config.realtime_ws_url, config.realtime_api_key, "wss"),
         ("CHAT_BASE_URL", config.chat_base_url, config.chat_api_key, "https"),
-        ("TTS_BASE_URL", config.tts_base_url, config.tts_api_key, "https"),
         (
             "CAREGIVER_WEBHOOK_URL",
             config.caregiver_webhook_url,

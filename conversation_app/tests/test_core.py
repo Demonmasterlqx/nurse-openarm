@@ -348,12 +348,12 @@ def test_config(tmp_path, monkeypatch):
         "NURSE_PROFILE",
         "UI_PORT",
         "REALTIME_WS_URL",
-        "PIPELINE_ASR_URL",
+        "CHAT_BASE_URL",
     ):
         monkeypatch.delenv(key, raising=False)
     (tmp_path / ".env").write_text("NURSE_PROFILE=demo\nUI_PORT=9001\nNURSE_BACKEND=realtime\n")
     with pytest.raises(ValueError, match="REALTIME_WS_URL"):
-        load_config([])
+        load_config(["--text"])
     with pytest.raises(ValueError, match="pipeline"):
         load_config(["--backend", "pipeline"])
     config = load_config(["--backend", "scripted", "--ui-port", "9002", "--text", "--no-ui"])

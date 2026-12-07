@@ -1,4 +1,4 @@
-"""Realtime WebSocket backend, using the project's existing wire protocol."""
+"""Text-only Realtime WebSocket backend."""
 
 import asyncio
 import base64
@@ -10,12 +10,9 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
 from ..ports import (
-    SAMPLE_RATE,
-    AudioOut,
     BackendError,
     ResponseDone,
     SessionConfig,
-    SpeechStarted,
     ToolCall,
     Transcript,
 )
@@ -36,24 +33,16 @@ class RealtimeBackend:
         self.want_reply = False
         self.open_calls = set()
         self.images = []
-        self.audio_item = None
-        self.audio_bytes = 0
-        self.canceled = None
 
     async def connect(self, session: SessionConfig) -> None:
-        self.audio = session.audio
+        if session.audio:
+            raise ValueError("realtime requires --text")
         self.socket = await connect(self.url, additional_headers=self.headers)
         settings = dict(
             instructions=session.instructions,
             tools=session.tools,
-            modalities=["text", "audio"] if session.audio else ["text"],
-            input_audio_format="pcm16",
-            output_audio_format="pcm16",
-            turn_detection={"type": "server_vad"},
-            input_audio_transcription={"model": "whisper-1"},
+            modalities=["text"],
         )
-        if session.voice:
-            settings["voice"] = session.voice
         try:
             await self._send({"type": "session.update", "session": settings})
             async with asyncio.timeout(10):
@@ -87,12 +76,10 @@ class RealtimeBackend:
             await self._flush_reply()
 
     async def send_audio(self, pcm: bytes) -> None:
-        await self._send(
-            {"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode("ascii")}
-        )
+        raise NotImplementedError("realtime backend is text only")
 
     async def clear_input(self):
-        await self._send({"type": "input_audio_buffer.clear"})
+        raise NotImplementedError("realtime backend is text only")
 
     async def send_text(self, text: str) -> None:
         await self._message("user", text, True)
@@ -105,30 +92,17 @@ class RealtimeBackend:
                     case "response.created":
                         self.creating = None
                         self.active = event["response"]["id"]
-                    case "response.audio.delta" if self.audio:
-                        item = (event["response_id"], event["item_id"], event["content_index"])
-                        if item != self.audio_item:
-                            self.audio_item, self.audio_bytes = item, 0
-                        pcm = base64.b64decode(event["delta"], validate=True)
-                        self.audio_bytes += len(pcm)
-                        yield AudioOut(pcm)
-                    case "response.audio_transcript.delta" | "response.text.delta":
+                    case "response.text.delta":
                         yield Transcript("assistant", event["item_id"], event["delta"], False)
-                    case "response.audio_transcript.done":
-                        yield Transcript("assistant", event["item_id"], event["transcript"], True)
                     case "response.text.done":
                         yield Transcript("assistant", event["item_id"], event["text"], True)
-                    case "conversation.item.input_audio_transcription.completed":
-                        yield Transcript("user", event["item_id"], event["transcript"], True)
-                    case "input_audio_buffer.speech_started":
-                        yield SpeechStarted(event.get("item_id"))
                     case "response.done":
                         response = event["response"]
                         self.creating = None
                         if self.active == response["id"]:
                             self.active = None
                         calls = []
-                        if response["status"] == "completed" and response["id"] != self.canceled:
+                        if response["status"] == "completed":
                             calls = [
                                 i
                                 for i in response["output"]
@@ -153,7 +127,6 @@ class RealtimeBackend:
                     case "error":
                         error = event["error"]
                         if error.get("code") == "conversation_already_has_active_response":
-                            # Server VAD can create a response before our request reaches it.
                             self.want_reply = True
                             self.creating = error["event_id"]
                         elif self.creating and error.get("event_id") == self.creating:
@@ -200,22 +173,7 @@ class RealtimeBackend:
         pass
 
     async def interrupt(self) -> None:
-        if self.audio_item is None:
-            return
-        response_id, item_id, index = self.audio_item
-        messages = []
-        if self.active == response_id:
-            self.canceled = response_id
-            messages.append({"type": "response.cancel", "response_id": response_id})
-        messages.append(
-            {
-                "type": "conversation.item.truncate",
-                "item_id": item_id,
-                "content_index": index,
-                "audio_end_ms": self.audio_bytes * 1000 // (SAMPLE_RATE * 2),
-            }
-        )
-        await self._send(*messages)
+        pass
 
     async def close(self) -> None:
         if self.socket is not None:

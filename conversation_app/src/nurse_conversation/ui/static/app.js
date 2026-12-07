@@ -105,7 +105,7 @@ function applySnapshot(s) {
 function applyEvent(e) {
   switch (e.kind) {
     case "TranscriptDelta":
-      upsertTranscript(e.role, e.item_id, e.text, e.final, e.t);
+      upsertTranscript(e.role, e.item_id, e.text, e.final, e.t, e.replace);
       break;
     case "UserSpeechStarted": setSpeech("user", true); break;
     case "UserSpeechEnded": setSpeech("user", false); break;
@@ -182,7 +182,7 @@ function applyEvent(e) {
 
 // ---------------------------------------------------------------- transcript
 
-function upsertTranscript(role, itemId, text, final, t) {
+function upsertTranscript(role, itemId, text, final, t, replace = false) {
   let item = state.items.get(itemId);
   if (!item) {
     const meta = el("span", { class: "meta" }, `${roleName(role)} · ${clock(t)}`);
@@ -192,8 +192,7 @@ function upsertTranscript(role, itemId, text, final, t) {
     state.items.set(itemId, item);
     appendScrolled($("transcript"), li);
   }
-  // Non-final deltas append; the final message carries the complete text.
-  item.text = final ? text : item.text + text;
+  item.text = final || replace ? text : item.text + text;
   item.body.textContent = item.text;
   item.el.classList.toggle("partial", !final);
 }

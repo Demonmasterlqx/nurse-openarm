@@ -38,15 +38,13 @@ def make_backend(config: Config) -> ConversationBackend:
         )
         if config.backend == "chat":
             return ChatBackend(*chat_args)
-        from .backends.pipeline import FunAsrStream, PipelineBackend, SpeechSynth
+        from .backends.pipeline import PipelineBackend
+        from .backends.tencent_asr import TencentAsrStream
+        from .backends.tencent_tts import TencentTts
 
+        credentials = (config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
         return PipelineBackend(
-            FunAsrStream(config.asr_ws_url),
-            ChatSession(*chat_args),
-            SpeechSynth(
-                config.tts_base_url, config.tts_api_key, config.tts_model, config.tts_sample_rate
-            ),
-            config.tts_voice,
+            TencentAsrStream(*credentials), ChatSession(*chat_args), TencentTts(*credentials)
         )
     from .backends.scripted import ScriptedBackend
 

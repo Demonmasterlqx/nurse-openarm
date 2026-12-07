@@ -35,7 +35,7 @@
 | Web UI | ✓ | 对话记录、动作进度、取消、事件流、文本输入 |
 | 无模型仿真 | ✓ | `scripted` 后端 + 假硬件 |
 | 纯文本对接普通 LLM | ✓ | `chat` 后端，任意 OpenAI 兼容 chat completions |
-| 本地 ASR + LLM + TTS | ✓ | `pipeline` 后端：FunASR + chat completions + OpenAI 兼容 TTS |
+| 语音对话流水线 | ✓ | `pipeline` 使用腾讯云流式识别、chat completions 和腾讯云普通话合成 |
 | 摄像头与视觉理解 | ✓ | `camera` 工具抓一帧交给模型，Web UI 显示所拍画面 |
 | 长期记忆 | ✓ | `remember` / `forget`，JSON 文件，会话开始时写进说明 |
 | 呼叫护理人员 | ✓ | `call_caregiver`：Webhook 通知 + Web UI 醒目提示 + 人员确认回执 |
@@ -66,7 +66,7 @@ flowchart TD
 | 子系统 | 主要职责 | 实现方式 | 位置 |
 |---|---|---|---|
 | Conversation App | 人机交互、会话、工具调用 | Python + asyncio | 本目录 |
-| Realtime AI Backend | ASR、LLM、TTS | 本地模型或远程 API | 外部服务 |
+| AI 后端 | 语音识别、对话与合成 | 腾讯云语音服务及配置的 LLM | 外部服务 |
 | 护理动作播放器 | 关键帧插值、进场和执行 | 一次性 ROS 2 节点 | `src/openarm_care_motions` |
 | OpenArm Control System | 实时轨迹跟踪、电机控制 | 现有 C++ 控制链 | `src/openarm_mit_*` 等 |
 
@@ -115,7 +115,7 @@ flowchart LR
 | 核心 | `events` `event_bus` `ports` `profile` `task_manager` `conversation_handler` `assistance` `captures` `tools/*` | 无 | ✓，用假 port |
 | 适配器 | `backends/realtime` | Realtime WebSocket | 用本地假 WS 服务 |
 | | `backends/chat` | chat completions（HTTP SSE） | 用本地假 HTTP 服务 |
-| | `backends/pipeline` | FunASR WebSocket、chat completions、TTS HTTP | 用本地假服务 |
+| | `backends/pipeline` | 腾讯云 ASR / TTS WebSocket、chat completions | 用本地假服务 |
 | | `backends/scripted` | 无 | ✓ |
 | | `camera/v4l2` | V4L2 设备、ffmpeg | 需相机，或用 ffmpeg 测试源 |
 | | `memory/json_store` | 文件系统 | ✓，临时目录 |
@@ -155,9 +155,9 @@ Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个�
 
 | Backend | 实现 | 用途 |
 |---|---|---|
-| `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 远程 API 或兼容的本地服务 |
+| `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 纯文本对话，配合 `--text` |
 | `ChatBackend` | OpenAI 兼容 `/chat/completions`，流式 + tool calling | 纯文本，接任意普通 LLM（只能配合 `--text`） |
-| `PipelineBackend` | FunASR 流式 ASR + 同一套 chat completions + OpenAI 兼容 `/audio/speech` | 本地语音，不依赖 Realtime 协议 |
+| `PipelineBackend` | 腾讯云流式 ASR + 同一套 chat completions + 腾讯云普通话 TTS | 分句流式播放、支持插话 |
 | `ScriptedBackend` | 无模型，`/wave`、`/salute side=left` 直接转成 Tool 调用 | 仿真、UI 开发、测试 |
 
 `inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时让模型据此说话；Task Manager 用它回报动作结果。`attach_image(jpeg, note)` 让模型在下一次回复中看到相机画面。`SessionConfig.audio=False`（`--text`）时后端不产生音频。
@@ -166,11 +166,12 @@ Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个�
 
 ```mermaid
 flowchart LR
-    MIC[麦克风 24k] -->|16k| ASR[FunASR 2pass]
-    ASR -->|online 部分结果| BI[SpeechStarted 打断]
-    ASR -->|offline 整句| CS[ChatSession]
-    CS -->|按句切分| TTS[/audio/speech/]
-    TTS -->|PCM → 24k| SPK[扬声器]
+    MIC[麦克风 24k] -->|16k| ASR[腾讯云 STT 2.0]
+    MIC --> VAD[本地 VAD] --> BI[开口打断播放]
+    ASR -->|临时字幕| UI[Web UI]
+    ASR -->|整轮终稿| CS[ChatSession]
+    CS -->|按句切分| TTS[腾讯云实时语音合成]
+    TTS -->|24 kHz PCM| SPK[扬声器]
 ```
 
 ### Tool Registry
@@ -357,7 +358,7 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 | `schema_version` | ✓ | 固定为 1 |
 | `tools` | ✓ | 工具白名单，未列出的工具不出现在 schema 中 |
 | `speed_scale` | ✓ | 所有动作的速度系数，(0, 1] |
-| `voice` | | 后端音色 |
+| `voice` | | 兼容旧 Profile 的字段。腾讯云 TTS 统一使用“月华” |
 | `greeting` | | 启动时让模型说出的问候 |
 
 内置 [`nurse`](profiles/nurse/profile.md)（默认）、[`demo`](profiles/demo/profile.md) 和 [`basic`](profiles/basic/profile.md)。
@@ -403,7 +404,7 @@ Conversation App 按 Profile 调用预设动作。
 ```
 ┌──────────── Intel N250 · 机器人控制主机 ────────────┐      ┌──── AI 推理服务器 ────┐
 │ Conversation App + Web UI  (普通优先级)             │      │ ASR / LLM / TTS       │
-│ 护理动作播放器             (普通优先级)             │◄────►│ 本地 GPU 或远程 API    │
+│ 护理动作播放器             (普通优先级)             │◄────►│ 腾讯云语音 + LLM API   │
 │ 1 kHz ros2_control         (PREEMPT_RT)             │ WS   └───────────────────────┘
 └──────────────────────────────────────────────────────┘
 ```
@@ -412,23 +413,22 @@ N250 需要保证 1 kHz 控制链，不在其上运行 ASR、LLM、TTS 模型。
 
 ## 配置与运行
 
-在 `conversation_app/` 复制 `.env.example` 为 `.env`。该凭据文件已被 Git 忽略。
+在 `conversation_app/` 复制 `.env.example` 为 `.env`。示例配置默认使用 `pipeline`。该凭据文件已被 Git 忽略。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `NURSE_BACKEND` | `scripted` | `realtime` / `chat` / `pipeline` / `scripted`；`chat` 只能配合 `--text` |
+| `NURSE_BACKEND` | `scripted` | `realtime` / `chat` / `pipeline` / `scripted`。`chat` 和 `realtime` 需要 `--text` |
 | `REALTIME_WS_URL` / `REALTIME_API_KEY` / `REALTIME_MODEL` | — | 远端使用密钥时须用 `wss://`。模型变量为空时沿用 URL 查询参数 |
 | `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` | — | `chat` 与 `pipeline` 的 LLM，例如 `https://api.deepseek.com/v1`、`http://<gpu>:8000/v1`。远端带密钥须 `https://` |
 | `CHAT_TEMPERATURE` | 服务默认 | 可选 |
-| `ASR_WS_URL` | — | `pipeline`：FunASR runtime WebSocket，如 `ws://<gpu>:10095` |
-| `TTS_BASE_URL` / `TTS_API_KEY` / `TTS_MODEL` / `TTS_VOICE` / `TTS_SAMPLE_RATE` | — / — / — / — / `24000` | `pipeline`：OpenAI 兼容 `/audio/speech`，返回 PCM16 |
+| `TENCENT_APP_ID` / `TENCENT_SECRET_ID` / `TENCENT_SECRET_KEY` | — | 腾讯云 STT 与 TTS 使用的账号 AppID 和密钥 |
 | `CAMERA_DEVICE` / `CAMERA_SIZE` | — / `1280x720` | 头部相机彩色 V4L2 节点（MJPG）。VR 相机 dataflow 运行时设备被占用，`camera` 返回 unavailable |
 | `MEMORY_PATH` | `~/.local/share/nurse_conversation/memory.json` | 长期记忆文件 |
 | `CAREGIVER_WEBHOOK_URL` / `CAREGIVER_WEBHOOK_TOKEN` | — | 呼叫通知 Webhook，见[呼叫护理人员](#呼叫护理人员) |
 | `ROBOT_NAME` | 主机名 | 随呼叫发送，标明是哪台机器人 |
 | `NURSE_PROFILE` | `nurse` | 启动 Profile |
 | `AUDIO_INPUT_DEVICE` / `AUDIO_OUTPUT_DEVICE` | 系统默认 | 声卡名或索引 |
-| `LOCAL_VAD_ENABLED` | `true` | 关闭后只用后端 VAD |
+| `LOCAL_VAD_ENABLED` | `true` | `pipeline` 语音模式需要启用 |
 | `UI_HOST` / `UI_PORT` | `0.0.0.0` / `7860` | Web UI |
 | `UI_ALLOWED_ORIGINS` | UI 自身来源 | 逗号分隔的操作台完整来源，含协议和非默认端口 |
 
@@ -439,7 +439,7 @@ uv venv --python /usr/bin/python3.12 --system-site-packages
 uv sync
 uv run nurse-conversation --text                       # 终端文本输入，无声卡
 uv run nurse-conversation --backend chat --text        # 纯文本接普通 LLM
-uv run nurse-conversation --backend realtime           # Realtime 语音
+uv run nurse-conversation --backend realtime --text    # Realtime 文本对话
 uv run nurse-conversation --backend pipeline           # ASR + LLM + TTS 语音
 uv run nurse-conversation --profile basic --backend scripted --text
 ```
@@ -449,16 +449,18 @@ uv run nurse-conversation --profile basic --backend scripted --text
 语音模式需要系统 PortAudio：`sudo apt-get install -y libportaudio2`。本机板载声卡（HDA Intel PCH ALC256，设备 0）原生不支持 24 kHz，需经 ALSA 转换：
 
 ```bash
-PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-conversation --backend realtime
+PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-conversation --backend pipeline
 ```
 
 单独选择 `sysdefault` 设备时 PortAudio 会崩溃，不要使用。
 
-### 本机语音服务（pipeline）
+### 语音服务（pipeline）
 
-`pipeline` 后端使用本机的 [`voice_server`](../voice_server/README.md)：FunASR 2pass（`ws://127.0.0.1:10095`）与 Kokoro（`http://127.0.0.1:8880/v1`，模型 `kokoro`，音色 `zf_xiaobei`，24 kHz），均以 systemd 用户服务 `openarm-stt` / `openarm-tts` 运行在 CPU 上。语音模式下 `pipeline` 要求 `LOCAL_VAD_ENABLED=true`：一轮在本地 VAD 判定停嘴、且最后一个整句之后没有新的识别文本时结束，因此 FunASR 把一句话切成几段也只算一轮。TTS 一次只有一个请求在途，回复首段在第一个逗号处切分以尽早出声。
+在 `conversation_app/.env` 填写已开通语音识别和合成的腾讯云账号凭据。App 将回复按标点或 60 字切段，逐段发送到 `wss://tts.cloud.tencent.com/stream_ws`，使用普通话音色“月华”（501004），收到 24 kHz 单声道 PCM16 后开始播放。[腾讯云实时语音合成协议](https://cloud.tencent.com/document/product/1073/94308)
 
-N250 上的实测（假硬件，DeepSeek）：说完 → 识别终稿 0.1–0.8 s；说完 → 机器人首个音频约 7.5 s，主要是 CPU 合成（每个分句 2–4.5 s）。合成短句识别对相近字较敏感，例如“停下”可能识别成“听一下”；现场使用前确认常用口令的识别结果。
+腾讯实时识别使用 `16k_zh_en_2.0`，账号须有实时识别大模型 2.0 额度或已开通对应后付费。每轮开口前保留 200 ms 音频，按 200 ms 发送 16 kHz 单声道 PCM16。本地 VAD 停声后再等 300 ms，期间继续讲话会沿用同一轮。界面按分句更新字幕，云端确认整轮完成后合并提交给聊天模型。[腾讯实时识别协议](https://cloud.tencent.com/document/product/1093/131127)
+
+语音模式要求 `LOCAL_VAD_ENABLED=true`，播放中检测到插话会清空本地播放队列并取消当前合成。
 
 ## 仿真测试
 
@@ -542,7 +544,7 @@ src/openarm_vr_ik/             # 向双臂 JTC 发布轨迹
 |---|---|---|
 | 1. 护理动作播放器 | 直接向控制器发布轨迹 | 假硬件上验证到位、执行与取消 |
 | 2. Text Agent | 核心、`scripted` / `realtime` 后端、Web UI 后端 | `--text` 与 Web UI 下动作请求、查询、取消闭环 |
-| 3. Voice Agent | 声卡、VAD、打断；`chat` 与 `pipeline` 后端 | 实时语音、打断、动作期间持续对话；普通 LLM 文本对话与本地语音链路 |
+| 3. Voice Agent | 声卡、VAD、打断；`chat` 与 `pipeline` 后端 | 实时语音、打断、动作期间持续对话；普通 LLM 文本对话与腾讯云语音链路 |
 | 4. Multimodal Agent | 相机、记忆、人工协助 | `camera`、`call_caregiver`、长期记忆 |
 | 5. Manipulation Agent | MoveIt 技能服务、`move_arm` / `gripper` 工具 | 通过 MoveIt 执行命名姿态和夹爪动作 |
 

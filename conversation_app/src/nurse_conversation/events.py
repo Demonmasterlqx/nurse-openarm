@@ -44,6 +44,7 @@ class TranscriptDelta(Event):
     item_id: str
     text: str
     final: bool
+    replace: bool = False
 
 
 # --- backend ----------------------------------------------------------------
