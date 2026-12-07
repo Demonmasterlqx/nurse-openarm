@@ -68,7 +68,7 @@ def _optional_string(obj: dict, field: str) -> str | None:
     return value
 
 
-def _parse_chunk(data: str, calls: dict) -> tuple[str, str | None]:
+def _parse_chunk(data: str, calls: dict) -> tuple[str, str | None, str | None]:
     """Read the first choice and assemble its indexed tool-call fragments."""
     try:
         chunk = json.loads(data)
@@ -77,15 +77,16 @@ def _parse_chunk(data: str, calls: dict) -> tuple[str, str | None]:
     if not isinstance(chunk, dict) or not isinstance(choices := chunk.get("choices"), list):
         raise ValueError("malformed chunk: expected choices array")
     if not choices:  # Optional final usage chunk.
-        return "", None
+        return "", None, None
     choice = choices[0]
     if not isinstance(choice, dict) or not isinstance(delta := choice.get("delta"), dict):
         raise ValueError("malformed chunk: expected choice.delta object")
     text = _optional_string(delta, "content") or ""
+    reasoning = _optional_string(delta, "reasoning_content")
     finish = _optional_string(choice, "finish_reason")
     fragments = delta.get("tool_calls")
     if fragments is None:
-        return text, finish
+        return text, reasoning, finish
     if not isinstance(fragments, list):
         raise ValueError("malformed chunk: expected tool_calls array")
     for fragment in fragments:
@@ -104,7 +105,23 @@ def _parse_chunk(data: str, calls: dict) -> tuple[str, str | None]:
         if function is not None:
             for field in ("name", "arguments"):
                 call["function"][field] += _optional_string(function, field) or ""
-    return text, finish
+    return text, reasoning, finish
+
+
+async def _http_error(response: httpx.Response) -> BackendError:
+    status = response.status_code
+    fatal = status in (401, 403)
+    detail = response.reason_phrase
+    if not fatal:
+        await response.aread()
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict) and isinstance(message := error.get("message"), str) and message:
+            detail = " ".join(message.split())[:400]
+    return BackendError(f"Chat HTTP {status}: {detail}", fatal)
 
 
 class ChatSession:
@@ -171,24 +188,29 @@ class ChatSession:
     async def complete(self) -> AsyncIterator[BackendEvent]:
         history = self.messages.copy()
         item_id = uuid4().hex
-        parts, calls = [], {}
+        parts, reasoning_parts, calls = [], [], {}
         finish = None
         try:
             async with self.client.stream(
                 "POST", self.url, json=dict(self.options, messages=history)
             ) as response:
-                response.raise_for_status()
+                if not response.is_success:
+                    yield await _http_error(response)
+                    yield ResponseDone()
+                    return
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
-                    text, reason = _parse_chunk(data, calls)
+                    text, reasoning, stop_reason = _parse_chunk(data, calls)
+                    if reasoning is not None:
+                        reasoning_parts.append(reasoning)
                     if text:
                         parts.append(text)
                         yield Transcript("assistant", item_id, text, False)
-                    finish = reason or finish
+                    finish = stop_reason or finish
             if finish not in {"stop", "tool_calls"} or (calls and finish != "tool_calls"):
                 raise ValueError(f"incomplete chat response ({finish})")
             ordered = [calls[i] for i in sorted(calls)]
@@ -198,14 +220,12 @@ class ChatSession:
             ):
                 raise ValueError("incomplete chat tool calls")
         except (httpx.HTTPError, ValueError) as exc:
-            fatal = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
-                401,
-                403,
-            )
-            yield BackendError(str(exc) or "chat request timed out", fatal)
+            yield BackendError(str(exc) or "chat request timed out")
         else:
             text = "".join(parts)
-            assistant = {"role": "assistant", "content": text or None}
+            assistant = {"role": "assistant", "content": (text or None) if ordered else text}
+            if reasoning_parts:
+                assistant["reasoning_content"] = "".join(reasoning_parts)
             if ordered:
                 assistant["tool_calls"] = ordered
             self.messages.insert(len(history), assistant)

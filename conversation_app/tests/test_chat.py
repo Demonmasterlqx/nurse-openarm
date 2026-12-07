@@ -105,6 +105,44 @@ async def test_round_images_and_coalesced_turns(chat_service, stream):
             await asyncio.wait_for(requests.get(), 0.05)
 
 
+async def test_reasoning_stays_in_history_across_tool_and_user_turns(chat_service, stream):
+    url, requests, replies = chat_service
+    async with connected(url) as (backend, events):
+        await backend.send_text("look")
+        await requests.get()
+        await replies.put(
+            stream({"reasoning_content": "check "})
+            + stream({"reasoning_content": "camera"})
+            + tools(stream, ["{}"])
+        )
+        assert await anext(events) == ports.ToolCall("0", "camera", {})
+        assert await anext(events) == ports.ResponseDone()
+        await backend.send_tool_result("0", {"ok": True})
+        messages = (await requests.get())["messages"]
+        assert messages[-2]["reasoning_content"] == "check camera"
+        assert messages[-1]["tool_call_id"] == "0"
+        await replies.put(stream({"reasoning_content": "checked", "content": "ok"}, "stop"))
+        delta = await anext(events)
+        assert delta.text == "ok" and not delta.final
+        assert await anext(events) == ports.Transcript("assistant", delta.item_id, "ok", True)
+        assert await anext(events) == ports.ResponseDone()
+        await backend.send_text("again")
+        messages = (await requests.get())["messages"]
+        assert messages[-2] == {"role": "assistant", "content": "ok", "reasoning_content": "checked"}
+
+
+@pytest.mark.parametrize("delta", [{}, {"reasoning_content": ""}])
+async def test_empty_reply_keeps_next_request_valid(chat_service, stream, delta):
+    url, requests, replies = chat_service
+    async with connected(url) as (backend, events):
+        await backend.send_text("first")
+        await requests.get()
+        await replies.put(stream(delta, "stop"))
+        assert await anext(events) == ports.ResponseDone()
+        await backend.send_text("again")
+        assert (await requests.get())["messages"][-2] == {"role": "assistant", "content": "", **delta}
+
+
 async def test_delayed_first_chat_chunk(chat_service, stream):
     url, _, replies = chat_service
 
@@ -168,6 +206,19 @@ async def test_response_errors(chat_service, stream, failure, fatal):
             await replies.put(stream({"content": "recovered"}, "stop"))
             await backend.send_text("again")
             assert (await anext(events)).text == "recovered"
+
+
+async def test_http_error_reports_provider_reason(chat_service):
+    url, _, replies = chat_service
+
+    async def rejected(request):
+        return web.json_response({"error": {"message": "Missing reasoning_content"}}, status=400)
+
+    async with connected(url) as (backend, events):
+        await replies.put(rejected)
+        await backend.send_text("test")
+        assert await anext(events) == ports.BackendError("Chat HTTP 400: Missing reasoning_content")
+        assert await anext(events) == ports.ResponseDone()
 
 
 @pytest.mark.parametrize(
