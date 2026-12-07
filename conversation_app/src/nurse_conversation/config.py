@@ -35,6 +35,7 @@ class Config:
     text_mode: bool  # stdin instead of microphone/speaker
     audio_input_device: str
     audio_output_device: str
+    interrupt_mode: str
     local_vad: bool
     ui: bool
     ui_host: str
@@ -86,12 +87,15 @@ def load_config(argv: list[str] | None = None) -> Config:
         text_mode=args.text,
         audio_input_device=env("AUDIO_INPUT_DEVICE", ""),
         audio_output_device=env("AUDIO_OUTPUT_DEVICE", ""),
+        interrupt_mode=env("INTERRUPT_MODE", "shadow"),
         local_vad=env("LOCAL_VAD_ENABLED", "true").lower() == "true",
         ui=not args.no_ui,
         ui_host=env("UI_HOST", "0.0.0.0"),
         ui_port=args.ui_port,
         ui_origins=tuple(o.strip() for o in env("UI_ALLOWED_ORIGINS", "").split(",") if o.strip()),
     )
+    if config.interrupt_mode not in {"rules", "shadow", "active"}:
+        raise ValueError("INTERRUPT_MODE requires rules, shadow or active")
     if config.backend == "pipeline" and not config.text_mode and not config.local_vad:
         raise ValueError("pipeline audio requires LOCAL_VAD_ENABLED=true")
     for origin in config.ui_origins:

@@ -97,6 +97,7 @@ def test_profile_and_registry():
     _, _, body = (PROFILES / "nurse/profile.md").read_text().split("+++", 2)
     assert PROFILE.instructions == body.strip() and PROFILE.speed_scale == 0.8
     assert all("speak" in load_profile(PROFILES, name).tools for name in ("basic", "demo", "nurse"))
+    assert PROFILE.wake_words == ["护士", "護士", "nurse"]
     registry = ToolRegistry(PROFILE.tools)
     assert registry.names() == PROFILE.tools == [s["name"] for s in registry.schemas()]
     assert "hug" in load_profile(PROFILES, "demo").tools and "hug" not in registry.names()
@@ -120,6 +121,8 @@ def test_profile_and_registry():
         ("speed_scale = 1", "speed_scale = true"),
         ("speed_scale = 1", "speed_scale = ["),
         ("body", ""),
+        ("speed_scale = 1", 'speed_scale = 1\nwake_words = "nurse"'),
+        ("speed_scale = 1", 'speed_scale = 1\nwake_words = [" "]'),
         ("speed_scale = 1", "speed_scale = 1\nother = 1"),
         ("speed_scale = 1", "speed_scale = 1\nvoice = 4"),
     ],
@@ -222,7 +225,7 @@ async def test_task_events(result, announce, event, respond):
 
 
 @pytest.mark.parametrize("local", [False, True])
-async def test_handler_interrupt_during_slow_tool(local):
+async def test_vad_alone_preserves_speech_and_motion(local):
     bus, motion, audio, backend = EventBus(), FakeMotion(), FakeAudio(), FakeBackend()
     queue = bus.subscribe()
     tasks = TaskManager({"wave": motion}, bus, 0.8, backend.inject)
@@ -244,10 +247,16 @@ async def test_handler_interrupt_during_slow_tool(local):
         bus.publish(events.UserSpeechEnded())
     else:
         await backend.queue.put(ports.SpeechStarted())
+    await backend.queue.put(ports.BackendError("processed"))
+    while not isinstance(await queue.get(), events.ResponseError):
+        pass
+    assert audio.playing and not motion.handle.cancel_requested.is_set()
+    backend.interrupt.assert_not_awaited()
+    # Simulate the pipeline accepting an addressed call during this slow tool.
+    assert ctx.speech.interrupt()
     while not isinstance(e := await queue.get(), events.AssistantSpeechEnded):
         pass
     assert e.interrupted and not audio.playing and not motion.handle.cancel_requested.is_set()
-    backend.interrupt.assert_awaited_once()
     await backend.queue.put(ports.ToolCall("1", "cancel_motion", {}))
     await motion.handle.cancel_requested.wait()
     await backend.queue.put(ports.Transcript("user", "two", "continue", True))

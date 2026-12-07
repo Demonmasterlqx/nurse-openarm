@@ -109,7 +109,8 @@ async def tencent_pipeline(http_service, chat_service, monkeypatch, tmp_path):
         monkeypatch.setenv(key, value)
 
     @asynccontextmanager
-    async def start(tts_handler=None, audio=True, *, timeout=8):
+    async def start(tts_handler=None, audio=True, *, timeout=8, playback=None,
+                    wake_words=("护士", "護士", "nurse"), interrupt_mode="shadow"):
         async def serve_tts(request):
             ws = web.WebSocketResponse()
             await ws.prepare(request)
@@ -137,6 +138,8 @@ async def tencent_pipeline(http_service, chat_service, monkeypatch, tmp_path):
         monkeypatch.setattr("nurse_conversation.backends.tencent_tts.connect", local_connect)
         prior_timeout = websocket.getdefaulttimeout()
         backend = make_backend(load_config(["--backend", "pipeline"]))
+        if playback is not None:
+            backend.bind_playback(playback, list(wake_words), interrupt_mode)
         try:
             async with asyncio.timeout(timeout):
                 await backend.connect(ports.SessionConfig("", [], "", "", audio))

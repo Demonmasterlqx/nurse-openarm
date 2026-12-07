@@ -2,7 +2,6 @@ import asyncio
 import json
 
 import pytest
-
 from nurse_conversation import ports
 from nurse_conversation.backends import tencent_asr
 
@@ -151,3 +150,35 @@ async def test_delayed_final_keeps_turn_order(
         await chat_service[2].put(
             b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
         )
+
+
+@pytest.mark.parametrize('failure', ['empty', 'quota', 'gap'])
+async def test_overlapping_turn_cleanup(tencent_pipeline, failure):
+    from unittest.mock import Mock
+
+    from nurse_conversation.speech import Utterance
+
+    playback = Mock(current=Utterance('Welcome'))
+    async with tencent_pipeline(playback=playback) as (app, peers, packets, events):
+        await app.user_speech(True)
+        item = (await anext(events)).item_id
+        ws = await peers.get()
+        await sentence(ws, 0, 1, '护士')
+        await app.user_speech(False)
+        await app.user_speech(True)  # Same ASR stream during the end grace period.
+        assert list(app.gate.turns) == [item]
+        if failure == 'gap':
+            await app.clear_input()
+        elif failure == 'quota':
+            await ws.send_json({'code': 4004, 'message': 'quota'})
+            assert isinstance(await anext(events), ports.BackendError)
+        else:
+            await app.user_speech(False)
+            assert json.loads(await packets.get()) == {'type': 'end'}
+            await sentence(ws, 0, 2, '')
+            await ws.send_json({'code': 0, 'final': 1})
+        while app.gate.turns:
+            await asyncio.sleep(0.01)
+        assert app.queue.empty() and not app.chat.reply_wanted.is_set()
+        playback.interrupt.assert_not_called()
+        await ws.close()

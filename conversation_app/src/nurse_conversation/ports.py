@@ -66,6 +66,13 @@ class SpeechStarted:
 
 
 @dataclass(frozen=True)
+class InputDiscarded:
+    """Internal ASR notification for an empty, failed or dropped microphone turn."""
+
+    item_id: str
+
+
+@dataclass(frozen=True)
 class ResponseDone:
     """The assistant finished one model response."""
 

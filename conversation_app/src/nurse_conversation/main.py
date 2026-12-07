@@ -1,25 +1,31 @@
 """Entry point. The only module that imports both the core and the adapters."""
 
 import asyncio
+import logging
 import os
 import stat
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import replace
+from typing import TYPE_CHECKING, cast
 
 from .assistance import AssistanceDesk
 from .captures import CaptureLog
-from .memory.json_store import JsonMemory, facts_section
 from .config import Config, load_config
 from .conversation_handler import ConversationHandler
 from .event_bus import EventBus
 from .events import ResponseError, RobotStateChanged, ToolCallFinished, TranscriptDelta
+from .memory.json_store import JsonMemory, facts_section
 from .ports import CARE_MOTIONS, SKILLS, ConversationBackend, SessionConfig
 from .profile import load_profile
 from .speech import SpeechPlayback
 from .task_manager import TaskManager
 from .tools.core import ToolContext
 from .tools.registry import ToolRegistry
+
+
+if TYPE_CHECKING:
+    from .backends.pipeline import PipelineBackend
 
 
 def make_backend(config: Config) -> ConversationBackend:
@@ -127,6 +133,9 @@ async def run(config: Config) -> None:
 
             tts = TencentTts(config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
             ctx.speech = SpeechPlayback(tts.speak, audio, bus)
+            cast("PipelineBackend", backend).bind_playback(
+                ctx.speech, profile.wake_words, config.interrupt_mode
+            )
         handler = ConversationHandler(backend, audio, registry, ctx, bus, session)
         async with asyncio.TaskGroup() as group:
             workers = []
@@ -192,6 +201,8 @@ async def print_events(bus):
 
 
 def main() -> None:
+    logging.basicConfig()
+    logging.getLogger("nurse_conversation.interruption").setLevel(logging.INFO)
     try:
         asyncio.run(run(load_config()))
     except KeyboardInterrupt:

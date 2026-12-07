@@ -27,7 +27,7 @@
 
 | 功能 | V1 | 说明 |
 |---|---|---|
-| 实时语音对话、用户打断 | ✓ | 本地 VAD + 硬件 AEC，打断时清空待播音频 |
+| 实时语音对话、用户打断 | ✓ | 空闲时直接对话，播报时用角色称呼插话 |
 | LLM Function Calling | ✓ | Tool Registry 生成 schema，参数按 schema 校验 |
 | 预置护理动作 | ✓ | `wave` / `salute`；`hug` / `handover` 仅 `demo` Profile |
 | 动作查询与取消 | ✓ | 对话与动作并行，动作期间可继续说话 |
@@ -147,7 +147,7 @@ flowchart LR
 
 1. 上行：麦克风帧 → `backend.send_audio()`。
 2. 下行：后端事件 → 对话文本、工具调度、发布事件。
-3. 打断：本地 `UserSpeechStarted` 或后端 `SpeechStarted` 出现在助手说话期间时，清空播放并 `backend.interrupt()`。
+3. 本地语音起止事件控制识别流。`PipelineBackend` 在每个识别语段开始时记录当前发言，通过打断判断的终稿才进入主对话和递物确认。
 
 Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个工具的结果写入后共同触发一次续答。`cancel_motion` 等待停稳期间可以继续对话。
 
@@ -167,9 +167,13 @@ Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个�
 ```mermaid
 flowchart LR
     MIC[麦克风 24k] -->|16k| ASR[腾讯云 STT 2.0]
-    MIC --> VAD[本地 VAD] --> BI[开口打断播放]
-    ASR -->|临时字幕| UI[Web UI]
-    ASR -->|整轮终稿| CS[ChatSession]
+    MIC --> VAD[本地 VAD] -->|起止| ASR
+    ASR --> G{开口时正在播报？}
+    G -->|空闲| UI[Web UI]
+    G -->|空闲时的终稿| CS[ChatSession]
+    G -->|是| W[称呼匹配与打断判断]
+    W -->|称呼加请求获准| CS
+    W -->|确认直接呼叫| STOP[停止当前与排队发言]
     CS -->|普通文本| UI
     CS -->|调用 speak| TTS[腾讯云实时语音合成]
     TTS -->|24 kHz PCM| SPK[扬声器]
@@ -224,7 +228,9 @@ flowchart LR
 
 ### 打断
 
-用户在助手说话时开口，Handler 清空待播音频并截断当前回复。正在执行的动作不受影响：语音打断只打断说话，取消动作必须由模型调用 `cancel_motion`，或由操作员在 Web UI 上点取消。这样咳嗽、旁人说话不会让手臂中途停下。
+播报时，叫一声「护士！」会让机器人停下来听下一句。同一句直接提出请求也可以，例如「護士，唔該等陣」或 “Nurse, can you help me?”。单独的称呼等识别终稿，明确的称呼加请求可在临时识别阶段停播。播报回声按当前发言文本匹配过滤。获准的请求只提交一次。空闲时可以直接说话。停止机械臂仍通过 `cancel_motion` 或 Web UI 操作。
+
+在 `.env` 设置 `INTERRUPT_MODE` 后重启。默认 `shadow` 由上述规则控制停播，含称呼但语义不明确的终稿另发一次独立分类请求。请求复用 `CHAT_*`，仅携带配置的称呼、本句识别文本和播报原文。日志 `wake_intent` 记录语段 ID、模式、决定、是否仍有效和耗时。现场对照验收后可切到 `active` 让有效的 `interrupt` 分类也停播。`ignore`、`wait`、超过 2 秒或无效响应均继续播放。`rules` 可关闭分类请求。只有通过判断的语音才显示在会话字幕或进入工具调用流程。
 
 ### 对话与动作并行
 
@@ -246,7 +252,7 @@ sequenceDiagram
     H->>B: tool result
     B->>H: speak(text="你好呀！", language="zh-CN")
     M-->>T: feedback(executing, progress)
-    U->>H: “停一下”
+    U->>H: “护士，请停止挥手”
     B->>H: tool_call cancel_motion()
     T->>M: 关闭标准输入
     M-->>T: feedback(stopping)
@@ -362,6 +368,7 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 | `speed_scale` | ✓ | 所有动作的速度系数，(0, 1] |
 | `voice` | | 兼容旧 Profile 的字段。每次发言的音色由 `speak` 选择 |
 | `greeting` | | 启动时让模型说出的问候 |
+| `wake_words` | | 可打断播报的称呼列表。护理角色配置 `["护士", "護士", "nurse"]`，省略时为 `["助手", "assistant"]`。支持多词英文名、大小写和简繁中文。修改后重启 |
 
 内置 [`nurse`](profiles/nurse/profile.md)（默认）、[`demo`](profiles/demo/profile.md) 和 [`basic`](profiles/basic/profile.md)。
 
@@ -460,9 +467,9 @@ PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-convers
 
 在 `conversation_app/.env` 填写已开通语音识别和合成的腾讯云账号凭据。模型可以只回复文字，也可以调用 `speak(text, language, volume=0, voice="female")`。`language` 支持 `zh-CN`（普通话）、`en`（英语）、`yue`（粤语）。每种语言默认女声，可选 `male`。音量为 -10 至 10，0 为正常音量。工具播放 `text` 原文，长文本分段合成，音频为 24 kHz 单声道 PCM16。播放结束返回 `spoken`，插话返回 `interrupted`，合成失败返回 `failed`。同一轮多句依次播放，插话会一并清除待播发言。[腾讯云实时语音合成协议](https://cloud.tencent.com/document/product/1073/94308)
 
-腾讯实时识别使用 `16k_zh_en_2.0`，账号须有实时识别大模型 2.0 额度或已开通对应后付费。每轮开口前保留 200 ms 音频，按 200 ms 发送 16 kHz 单声道 PCM16。本地 VAD 停声后再等 300 ms，期间继续讲话会沿用同一轮。界面按分句更新字幕，云端确认整轮完成后合并提交给聊天模型。[腾讯实时识别协议](https://cloud.tencent.com/document/product/1093/131127)
+腾讯实时识别使用 `16k_zh_en_2.0`，账号须有实时识别大模型 2.0 额度或已开通对应后付费。每轮开口前保留 200 ms 音频，按 200 ms 发送 16 kHz 单声道 PCM16。本地 VAD 停声后再等 300 ms，期间继续讲话会沿用同一轮。空闲时界面按分句更新字幕，云端确认整轮完成后提交；播报重叠语段按上面的称呼规则筛选。[腾讯实时识别协议](https://cloud.tencent.com/document/product/1093/131127)
 
-语音模式要求 `LOCAL_VAD_ENABLED=true`，播放中检测到插话会清空本地播放队列并取消当前合成。
+语音模式要求 `LOCAL_VAD_ENABLED=true`，确认用户呼叫时会清空本地播放队列并取消当前合成。
 
 ## 仿真测试
 

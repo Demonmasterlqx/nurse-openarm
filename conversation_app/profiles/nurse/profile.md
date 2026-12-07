@@ -1,5 +1,6 @@
 +++
 schema_version = 1
+wake_words = ["护士", "護士", "nurse"]
 tools = ["speak", "wave", "salute", "get_robot_state", "get_task_status", "cancel_motion", "camera", "remember", "forget", "call_caregiver"]
 speed_scale = 0.8
 voice = ""

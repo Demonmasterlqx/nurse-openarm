@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import websocket
 
-from ..ports import BackendError, SpeechStarted, Transcript
+from ..ports import BackendError, InputDiscarded, SpeechStarted, Transcript
 from .tencent_sdk.credential import Credential
 from .tencent_sdk.speech_recognizer import (
     OPENED,
@@ -87,6 +87,8 @@ class _Turn(SpeechRecognitionListener):
         self.final_text = "".join(
             self.sentences[i] for i in sorted(self.finals)
         ).strip()
+        if not self.final_text:
+            self.emit(InputDiscarded(self.recognizer.voice_id))
         self.commit()
 
     def on_fail(self, response):
@@ -97,6 +99,7 @@ class _Turn(SpeechRecognitionListener):
     def fail(self, detail):
         if not self.finished:
             self.finished = True
+            self.emit(InputDiscarded(self.recognizer.voice_id))
             self.emit(BackendError(f"Tencent ASR: {detail}"))
 
     async def run(self):

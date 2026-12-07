@@ -83,18 +83,9 @@ class ConversationHandler:
         while True:
             event = await queue.get()
             if isinstance(event, events.UserSpeechStarted):
-                if self.ctx.speech:
-                    self.ctx.speech.user_speaking = True
-                await self._interrupt()
                 await self.backend.user_speech(True)
             elif isinstance(event, events.UserSpeechEnded):
-                if self.ctx.speech:
-                    self.ctx.speech.user_speaking = False
                 await self.backend.user_speech(False)
-
-    async def _interrupt(self):
-        if self.ctx.speech and self.ctx.speech.interrupt():
-            await self.backend.interrupt()
 
     async def _tool(self, call):
         self.bus.publish(events.ToolCallRequested(call.call_id, call.name, call.arguments))
@@ -114,7 +105,6 @@ class ConversationHandler:
                 self._schedule(self._tool(event))
             elif isinstance(event, ports.SpeechStarted):
                 self.ctx.tasks.confirmation_utterance = event.item_id
-                await self._interrupt()
             elif isinstance(event, ports.BackendError):
                 if event.fatal:
                     self.disconnect_detail = event.message
