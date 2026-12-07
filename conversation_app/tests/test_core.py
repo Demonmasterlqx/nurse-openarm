@@ -10,6 +10,7 @@ from nurse_conversation.captures import CaptureLog
 from nurse_conversation.conversation_handler import ConversationHandler
 from nurse_conversation.event_bus import EventBus
 from nurse_conversation.profile import load_profile
+from nurse_conversation.speech import SpeechPlayback
 from nurse_conversation.task_manager import TaskManager
 from nurse_conversation.tools import wave
 from nurse_conversation.tools.core import ToolContext
@@ -93,7 +94,9 @@ class FakeAudio:
 
 
 def test_profile_and_registry():
-    assert PROFILE.instructions.startswith("## 身份") and PROFILE.speed_scale == 0.8
+    _, _, body = (PROFILES / "nurse/profile.md").read_text().split("+++", 2)
+    assert PROFILE.instructions == body.strip() and PROFILE.speed_scale == 0.8
+    assert all("speak" in load_profile(PROFILES, name).tools for name in ("basic", "demo", "nurse"))
     registry = ToolRegistry(PROFILE.tools)
     assert registry.names() == PROFILE.tools == [s["name"] for s in registry.schemas()]
     assert "hug" in load_profile(PROFILES, "demo").tools and "hug" not in registry.names()
@@ -225,10 +228,15 @@ async def test_handler_interrupt_during_slow_tool(local):
     tasks = TaskManager({"wave": motion}, bus, 0.8, backend.inject)
     await tasks.start_motion("wave", "")
     ctx = tool_context(tasks, FakeState(), bus)
+    async def synthesize(*args):
+        yield b"voice"
+        await asyncio.Future()
+
+    ctx.speech = SpeechPlayback(synthesize, audio, bus)
     handler = ConversationHandler(backend, audio, ToolRegistry(PROFILE.tools), ctx, bus, SESSION)
     runner = asyncio.create_task(handler.run())
     await handler.connected.wait()
-    await backend.queue.put(ports.AudioOut(b"voice"))
+    await backend.queue.put(ports.ToolCall("voice", "speak", {"text": "Hello", "language": "en"}))
     while not isinstance(await queue.get(), events.AssistantSpeechStarted):
         pass
     if local:
@@ -245,7 +253,7 @@ async def test_handler_interrupt_during_slow_tool(local):
     await backend.queue.put(ports.Transcript("user", "two", "continue", True))
     while not isinstance(await asyncio.wait_for(queue.get(), 1), events.TranscriptDelta):
         pass
-    backend.send_tool_result.assert_not_awaited()
+    backend.send_tool_result.assert_awaited_once_with("voice", {"status": "interrupted"})
     await handler.send_text("hi")
     backend.send_text.assert_awaited_once_with("hi")
     motion.handle.outcome.set_result(CANCELED)

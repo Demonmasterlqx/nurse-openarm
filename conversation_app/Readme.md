@@ -35,7 +35,7 @@
 | Web UI | ✓ | 对话记录、动作进度、取消、事件流、文本输入 |
 | 无模型仿真 | ✓ | `scripted` 后端 + 假硬件 |
 | 纯文本对接普通 LLM | ✓ | `chat` 后端，任意 OpenAI 兼容 chat completions |
-| 语音对话流水线 | ✓ | `pipeline` 使用腾讯云流式识别、chat completions 和腾讯云普通话合成 |
+| 语音对话流水线 | ✓ | `pipeline` 使用腾讯云流式识别、chat completions；模型通过 `speak` 工具发声 |
 | 摄像头与视觉理解 | ✓ | `camera` 工具抓一帧交给模型，Web UI 显示所拍画面 |
 | 长期记忆 | ✓ | `remember` / `forget`，JSON 文件，会话开始时写进说明 |
 | 呼叫护理人员 | ✓ | `call_caregiver`：Webhook 通知 + Web UI 醒目提示 + 人员确认回执 |
@@ -146,7 +146,7 @@ flowchart LR
 会话核心，并发运行三个循环：
 
 1. 上行：麦克风帧 → `backend.send_audio()`。
-2. 下行：后端事件 → 播放、transcript、Tool 调度、发布事件。
+2. 下行：后端事件 → 对话文本、工具调度、发布事件。
 3. 打断：本地 `UserSpeechStarted` 或后端 `SpeechStarted` 出现在助手说话期间时，清空播放并 `backend.interrupt()`。
 
 Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个工具的结果写入后共同触发一次续答。`cancel_motion` 等待停稳期间可以继续对话。
@@ -157,7 +157,7 @@ Realtime 只调度已完成回复中状态为 `completed` 的函数项。多个�
 |---|---|---|
 | `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 纯文本对话，配合 `--text` |
 | `ChatBackend` | OpenAI 兼容 `/chat/completions`，流式 + tool calling | 纯文本，接任意普通 LLM（只能配合 `--text`） |
-| `PipelineBackend` | 腾讯云流式 ASR + 同一套 chat completions + 腾讯云普通话 TTS | 分句流式播放、支持插话 |
+| `PipelineBackend` | 腾讯云流式 ASR + 同一套 chat completions | 使用 `speak` 工具播放语音，支持插话 |
 | `ScriptedBackend` | 无模型，`/wave`、`/salute side=left` 直接转成 Tool 调用 | 仿真、UI 开发、测试 |
 
 `inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时让模型据此说话；Task Manager 用它回报动作结果。`attach_image(jpeg, note)` 让模型在下一次回复中看到相机画面。`SessionConfig.audio=False`（`--text`）时后端不产生音频。
@@ -170,7 +170,8 @@ flowchart LR
     MIC --> VAD[本地 VAD] --> BI[开口打断播放]
     ASR -->|临时字幕| UI[Web UI]
     ASR -->|整轮终稿| CS[ChatSession]
-    CS -->|按句切分| TTS[腾讯云实时语音合成]
+    CS -->|普通文本| UI
+    CS -->|调用 speak| TTS[腾讯云实时语音合成]
     TTS -->|24 kHz PCM| SPK[扬声器]
 ```
 
@@ -211,8 +212,8 @@ flowchart LR
 | 事件 | 来源 | 触发时机 |
 |---|---|---|
 | `UserSpeechStarted` / `UserSpeechEnded` | Audio | 本地 VAD |
-| `AssistantSpeechStarted` / `AssistantSpeechEnded` | Handler | 首帧 TTS 播放 / 播放结束或被打断 |
-| `TranscriptDelta` | Handler | 用户或助手文本 |
+| `AssistantSpeechStarted` / `AssistantSpeechEnded` | SpeechPlayback | 首帧 TTS 播放 / 播放结束或被打断 |
+| `TranscriptDelta` | Handler / SpeechPlayback | 用户、助手文字或开口时的发言原文 |
 | `BackendStatus` / `ResponseError` | Handler | 后端连接状态及原因 / 单次回复错误 |
 | `ToolCallRequested` / `ToolCallFinished` | Handler | Tool 调用前后 |
 | `MotionStarting` / `MotionAccepted` / `MotionRejected` | Task Manager | 提交 / 动作开始 / 被拒绝 |
@@ -243,7 +244,7 @@ sequenceDiagram
     M-->>T: feedback(entering)
     T-->>H: {status: accepted, task_id}
     H->>B: tool result
-    B->>H: “你好呀！”（TTS）
+    B->>H: speak(text="你好呀！", language="zh-CN")
     M-->>T: feedback(executing, progress)
     U->>H: “停一下”
     B->>H: tool_call cancel_motion()
@@ -252,7 +253,7 @@ sequenceDiagram
     M-->>T: result(CANCELED)
     T-->>H: {status: canceled}
     H->>B: tool result
-    B->>H: “好的，已经停下了。”
+    B->>H: speak(text="好的，已经停下了。", language="zh-CN")
 ```
 
 ## Tool 调用与动作闭环
@@ -261,6 +262,7 @@ sequenceDiagram
 
 | Tool | 功能 | `nurse` | `demo` | `basic` |
 |---|---|---|---|---|
+| `speak` | 语音模式下按指定语言、音量和音色说话 | ✓ | ✓ | ✓ |
 | `wave` | 双手挥手 | ✓ | ✓ | ✓ |
 | `salute` | 敬礼，参数 `side` | ✓ | ✓ | ✓ |
 | `hug` | 预置环抱动作，仅无人接触演示 | | ✓ | |
@@ -274,7 +276,7 @@ sequenceDiagram
 | `move_arm` | MoveIt 规划到 SRDF 姿态 `home` / `hands_up`，`side` 为 `left` / `right` / `both` | | ✓ | |
 | `gripper` | MoveIt 张开或闭合夹爪，`side` 为 `left` / `right` / `both` | | ✓ | |
 
-Profile 启用了某个工具而它依赖的服务未配置时，启动直接失败：`camera` 需要 `CAMERA_DEVICE`，`call_caregiver` 需要 `CAREGIVER_WEBHOOK_URL`，`move_arm` / `gripper` 需要 `/openarm/execute_skill`（技能服务与 MoveIt 入口）。`basic` 只含动作工具，用于没有相机和通知服务的调试与仿真。
+Profile 启用了某个工具而它依赖的服务未配置时，启动直接失败：`camera` 需要 `CAMERA_DEVICE`，`call_caregiver` 需要 `CAREGIVER_WEBHOOK_URL`，`move_arm` / `gripper` 需要 `/openarm/execute_skill`（技能服务与 MoveIt 入口）。`basic` 提供语音和基础动作工具，用于没有相机和通知服务的调试与仿真。
 
 ### 呼叫护理人员
 
@@ -358,7 +360,7 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 | `schema_version` | ✓ | 固定为 1 |
 | `tools` | ✓ | 工具白名单，未列出的工具不出现在 schema 中 |
 | `speed_scale` | ✓ | 所有动作的速度系数，(0, 1] |
-| `voice` | | 兼容旧 Profile 的字段。腾讯云 TTS 统一使用“月华” |
+| `voice` | | 兼容旧 Profile 的字段。每次发言的音色由 `speak` 选择 |
 | `greeting` | | 启动时让模型说出的问候 |
 
 内置 [`nurse`](profiles/nurse/profile.md)（默认）、[`demo`](profiles/demo/profile.md) 和 [`basic`](profiles/basic/profile.md)。
@@ -456,7 +458,7 @@ PA_ALSA_PLUGHW=1 AUDIO_INPUT_DEVICE=0 AUDIO_OUTPUT_DEVICE=0 uv run nurse-convers
 
 ### 语音服务（pipeline）
 
-在 `conversation_app/.env` 填写已开通语音识别和合成的腾讯云账号凭据。App 将回复按标点或 60 字切段，逐段发送到 `wss://tts.cloud.tencent.com/stream_ws`，使用普通话音色“月华”（501004），收到 24 kHz 单声道 PCM16 后开始播放。[腾讯云实时语音合成协议](https://cloud.tencent.com/document/product/1073/94308)
+在 `conversation_app/.env` 填写已开通语音识别和合成的腾讯云账号凭据。模型可以只回复文字，也可以调用 `speak(text, language, volume=0, voice="female")`。`language` 支持 `zh-CN`（普通话）、`en`（英语）、`yue`（粤语）。每种语言默认女声，可选 `male`。音量为 -10 至 10，0 为正常音量。工具播放 `text` 原文，长文本分段合成，音频为 24 kHz 单声道 PCM16。播放结束返回 `spoken`，插话返回 `interrupted`，合成失败返回 `failed`。同一轮多句依次播放，插话会一并清除待播发言。[腾讯云实时语音合成协议](https://cloud.tencent.com/document/product/1073/94308)
 
 腾讯实时识别使用 `16k_zh_en_2.0`，账号须有实时识别大模型 2.0 额度或已开通对应后付费。每轮开口前保留 200 ms 音频，按 200 ms 发送 16 kHz 单声道 PCM16。本地 VAD 停声后再等 300 ms，期间继续讲话会沿用同一轮。界面按分句更新字幕，云端确认整轮完成后合并提交给聊天模型。[腾讯实时识别协议](https://cloud.tencent.com/document/product/1093/131127)
 

@@ -23,7 +23,7 @@ Turn rules
   whose arguments are not valid JSON is answered locally with
   {"error": "invalid JSON arguments"} as its tool message and no ToolCall).
   The round is open until every call id of that message has a tool result;
-  only then are attachments flushed and the follow-up request made.
+  only then are attachments flushed. Interrupted speech waits for a new turn.
 - attach_image(jpeg, note) during an open round is buffered and appended
   after the round's tool messages as one user message with content
   [{"type": "text", "text": note}, {"type": "image_url", "image_url":
@@ -140,6 +140,9 @@ class ChatSession:
         self.pending = set()
         self.attachments = []
         self.reply_wanted = asyncio.Event()
+        self.round_closed = asyncio.Event()
+        self.round_closed.set()
+        self.round_interrupted = False
 
     def start(self, session: SessionConfig) -> None:
         self.add_system(session.instructions)
@@ -158,6 +161,8 @@ class ChatSession:
     def add_tool_result(self, call_id: str, result: dict) -> bool:
         """Append the tool message; True when this closed the open round."""
         self.pending.remove(call_id)
+        if result.get("status") == "interrupted":
+            self.round_interrupted = True
         self.messages.insert(
             self.round_end,
             {
@@ -171,7 +176,9 @@ class ChatSession:
             return False
         self.messages[self.round_end : self.round_end] = self.attachments
         self.attachments.clear()
-        self.reply_wanted.set()
+        self.round_closed.set()
+        if not self.round_interrupted:
+            self.reply_wanted.set()
         return True
 
     def add_image(self, jpeg: bytes, note: str) -> None:
@@ -231,6 +238,9 @@ class ChatSession:
             self.messages.insert(len(history), assistant)
             self.round_end = len(history) + 1
             self.pending.update(ids)
+            if ids:
+                self.round_closed.clear()
+                self.round_interrupted = False
             if text:
                 yield Transcript("assistant", item_id, text, True)
             for call in ordered:
@@ -262,9 +272,8 @@ class ChatTurns:
     async def _work(self):
         while True:
             await self.chat.reply_wanted.wait()
+            await self.chat.round_closed.wait()
             self.chat.reply_wanted.clear()
-            if self.chat.pending:
-                continue
             self.active = asyncio.create_task(self._reply())
             try:
                 await self.active

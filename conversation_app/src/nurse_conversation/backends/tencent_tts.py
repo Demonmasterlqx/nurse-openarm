@@ -2,20 +2,41 @@
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 import hmac
 import json
+import re
 import time
 from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
 
-from ..ports import SAMPLE_RATE
+from ..ports import SAMPLE_RATE, SpeechUnavailable
 
 
 ENDPOINT = "tts.cloud.tencent.com/stream_ws"
-MANDARIN_VOICE = 501004  # 月华, 24 kHz conversational voice
+VOICE_TYPES = {
+    "zh-CN": {"female": 501004, "male": 501005},
+    "en": {"female": 501009, "male": 501008},
+    "yue": {"female": 404000, "male": 404001},
+}
+
+
+def _segments(text):
+    # The service accepts 1800 UTF-8 bytes per request.
+    remaining = text.encode("utf-8")
+    while len(remaining) > 1800:
+        prefix = remaining[:1800].decode("utf-8", errors="ignore")
+        breaks = list(re.finditer(r"[。！？.!?；;，,\s]+", prefix))
+        segment = prefix[:breaks[-1].end()] if breaks else prefix
+        if segment.strip():
+            yield segment
+        remaining = remaining[len(segment.encode("utf-8")) :]
+    if remaining.strip():
+        yield remaining.decode("utf-8")
 
 
 class TencentTts:
@@ -24,7 +45,7 @@ class TencentTts:
         self.secret_id = secret_id
         self.secret_key = secret_key.encode()
 
-    def _signed_url(self, text: str) -> str:
+    def _signed_url(self, text: str, voice_type: int, volume: float) -> str:
         now = int(time.time())
         params = {
             "Action": "TextToStreamAudioWS",
@@ -36,7 +57,8 @@ class TencentTts:
             "SessionId": str(uuid4()),
             "Text": text,
             "Timestamp": now,
-            "VoiceType": MANDARIN_VOICE,
+            "VoiceType": voice_type,
+            "Volume": volume,
         }
         # Tencent signs the unescaped values, then URL-encodes them for transport.
         query = "&".join(f"{key}={params[key]}" for key in sorted(params))
@@ -44,8 +66,20 @@ class TencentTts:
         params["Signature"] = base64.b64encode(digest).decode()
         return f"wss://{ENDPOINT}?{urlencode(params, quote_via=quote)}"
 
-    async def speak(self, text: str) -> AsyncIterator[bytes]:
-        async with connect(self._signed_url(text), open_timeout=5, close_timeout=1) as socket:
+    async def speak(
+        self, text: str, language: str, volume: float, voice: str
+    ) -> AsyncGenerator[bytes, None]:
+        try:
+            for segment in _segments(text):
+                url = self._signed_url(segment, VOICE_TYPES[language][voice], volume)
+                async with aclosing(self._receive(url)) as chunks:
+                    async for pcm in chunks:
+                        yield pcm
+        except (WebSocketException, OSError, ValueError) as exc:
+            raise SpeechUnavailable(str(exc) or "腾讯云语音合成超时") from exc
+
+    async def _receive(self, url):
+        async with connect(url, open_timeout=5, close_timeout=1) as socket:
             tail = b""
             while True:
                 async with asyncio.timeout(20):

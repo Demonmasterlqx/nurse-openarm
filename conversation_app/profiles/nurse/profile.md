@@ -1,6 +1,6 @@
 +++
 schema_version = 1
-tools = ["wave", "salute", "get_robot_state", "get_task_status", "cancel_motion", "camera", "remember", "forget", "call_caregiver"]
+tools = ["speak", "wave", "salute", "get_robot_state", "get_task_status", "cancel_motion", "camera", "remember", "forget", "call_caregiver"]
 speed_scale = 0.8
 voice = ""
 greeting = "你好，我是护理助手，有什么可以帮你的吗？"

@@ -1,7 +1,7 @@
 """Deterministic backend without any model.  Coupling: none.
 
 Used for simulation runs, UI development and tests. Text-only: send_audio is
-ignored and no AudioOut is produced.
+ignored.
 
 send_text grammar:
   /<tool> [key=value ...]   -> emits ToolCall(name=<tool>, arguments={key: value})

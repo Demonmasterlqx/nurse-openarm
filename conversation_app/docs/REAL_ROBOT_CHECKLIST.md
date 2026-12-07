@@ -75,6 +75,7 @@ cd /home/minipc/openarm && source setup.bash
 cd conversation_app && uv run nurse-conversation --backend pipeline --profile basic
 ```
 
+- [ ] 分别用普通话、英语、粤语请求同一句问候，听每种语言的默认女声和指定男声；再请求小声重复，核对音量变化。
 - [ ] 机器人说话时不会把自己的声音当作用户输入（回声消除）。
 - [ ] 机器人说话时插话能打断它，但不会让正在执行的动作停下。
 

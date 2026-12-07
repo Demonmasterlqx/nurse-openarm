@@ -4,7 +4,7 @@ The core (handler, task manager, tools, profile, event bus) depends only on the
 protocols in this file. Each protocol has exactly one kind of coupling behind it:
 
     ConversationBackend  -> network (Realtime WebSocket / chat completions /
-                            ASR-LLM-TTS services)
+                            ASR and chat services)
     AudioIO              -> sound card
     MotionPort           -> local care player or /openarm/execute_skill
     RobotStatePort       -> joint feedback, local care playback and skill state
@@ -39,12 +39,7 @@ class SessionConfig:
     tools: list[dict]  # function schemas from ToolRegistry.schemas()
     voice: str
     greeting: str
-    audio: bool  # False in --text mode: backends must not produce AudioOut
-
-
-@dataclass(frozen=True)
-class AudioOut:
-    pcm: bytes
+    audio: bool  # False in --text mode
 
 
 @dataclass(frozen=True)
@@ -72,7 +67,7 @@ class SpeechStarted:
 
 @dataclass(frozen=True)
 class ResponseDone:
-    """The assistant finished one response (all audio has been sent)."""
+    """The assistant finished one model response."""
 
 
 @dataclass(frozen=True)
@@ -81,7 +76,7 @@ class BackendError:
     fatal: bool = False
 
 
-BackendEvent = AudioOut | Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError
+BackendEvent = Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError
 
 
 class ConversationBackend(Protocol):
@@ -133,6 +128,10 @@ AttachImage = Callable[[bytes, str], Awaitable[None]]
 
 
 # --- audio ----------------------------------------------------------------------
+
+
+class SpeechUnavailable(Exception):
+    """Speech synthesis could not produce the requested audio."""
 
 
 class AudioIO(Protocol):

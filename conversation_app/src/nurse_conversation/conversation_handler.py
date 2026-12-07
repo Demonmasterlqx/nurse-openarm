@@ -23,10 +23,7 @@ class ConversationHandler:
         self.backend, self.audio = backend, audio
         self.registry, self.ctx, self.bus = registry, ctx, bus
         self.session = session
-        self.speaking = False
-        self.interrupted = False
         self.connected = asyncio.Event()
-        self.drain = None
         self.pending = set()
         self.disconnect_detail = ""
 
@@ -86,25 +83,18 @@ class ConversationHandler:
         while True:
             event = await queue.get()
             if isinstance(event, events.UserSpeechStarted):
-                await self.backend.user_speech(True)
+                if self.ctx.speech:
+                    self.ctx.speech.user_speaking = True
                 await self._interrupt()
+                await self.backend.user_speech(True)
             elif isinstance(event, events.UserSpeechEnded):
+                if self.ctx.speech:
+                    self.ctx.speech.user_speaking = False
                 await self.backend.user_speech(False)
 
     async def _interrupt(self):
-        if self.speaking:
-            self.speaking = False
-            self.interrupted = self.drain is None
-            self.audio.clear()
-            self.bus.publish(events.AssistantSpeechEnded(True))
+        if self.ctx.speech and self.ctx.speech.interrupt():
             await self.backend.interrupt()
-
-    async def _finish_audio(self):
-        while self.audio.playing:
-            await asyncio.sleep(0.02)
-        if self.speaking:
-            self.speaking = False
-            self.bus.publish(events.AssistantSpeechEnded(False))
 
     async def _tool(self, call):
         self.bus.publish(events.ToolCallRequested(call.call_id, call.name, call.arguments))
@@ -114,19 +104,7 @@ class ConversationHandler:
 
     async def _downlink(self):
         async for event in self.backend.events():
-            if (
-                isinstance(event, ports.AudioOut)
-                and self.audio is not None
-                and not self.interrupted
-            ):
-                if self.drain is not None:
-                    self.drain.cancel()
-                    self.drain = None
-                if not self.speaking:
-                    self.speaking = True
-                    self.bus.publish(events.AssistantSpeechStarted())
-                await self.audio.play(event.pcm)
-            elif isinstance(event, ports.Transcript):
+            if isinstance(event, ports.Transcript):
                 self.bus.publish(
                     events.TranscriptDelta(event.role, event.item_id, event.text, event.final, event.replace)
                 )
@@ -137,10 +115,6 @@ class ConversationHandler:
             elif isinstance(event, ports.SpeechStarted):
                 self.ctx.tasks.confirmation_utterance = event.item_id
                 await self._interrupt()
-            elif isinstance(event, ports.ResponseDone):
-                self.interrupted = False
-                if self.speaking and self.drain is None:
-                    self.drain = self._schedule(self._finish_audio())
             elif isinstance(event, ports.BackendError):
                 if event.fatal:
                     self.disconnect_detail = event.message

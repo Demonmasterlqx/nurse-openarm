@@ -10,6 +10,7 @@ from ..ports import AttachImage, CameraPort, MemoryPort, RobotStatePort
 
 if TYPE_CHECKING:
     from ..assistance import AssistanceDesk
+    from ..speech import SpeechPlayback
     from ..task_manager import TaskManager
 
 
@@ -25,6 +26,7 @@ class ToolContext:
     attach_image: AttachImage  # bound to the backend's attach_image
     memory: MemoryPort
     assistance: "AssistanceDesk | None"  # None when CAREGIVER_WEBHOOK_URL is unset
+    speech: "SpeechPlayback | None" = None
 
 
 class Tool(ABC):

@@ -5,6 +5,7 @@ import os
 import stat
 import sys
 from contextlib import AsyncExitStack
+from dataclasses import replace
 
 from .assistance import AssistanceDesk
 from .captures import CaptureLog
@@ -15,6 +16,7 @@ from .event_bus import EventBus
 from .events import ResponseError, RobotStateChanged, ToolCallFinished, TranscriptDelta
 from .ports import CARE_MOTIONS, SKILLS, ConversationBackend, SessionConfig
 from .profile import load_profile
+from .speech import SpeechPlayback
 from .task_manager import TaskManager
 from .tools.core import ToolContext
 from .tools.registry import ToolRegistry
@@ -40,11 +42,10 @@ def make_backend(config: Config) -> ConversationBackend:
             return ChatBackend(*chat_args)
         from .backends.pipeline import PipelineBackend
         from .backends.tencent_asr import TencentAsrStream
-        from .backends.tencent_tts import TencentTts
 
         credentials = (config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
         return PipelineBackend(
-            TencentAsrStream(*credentials), ChatSession(*chat_args), TencentTts(*credentials)
+            TencentAsrStream(*credentials), ChatSession(*chat_args)
         )
     from .backends.scripted import ScriptedBackend
 
@@ -53,6 +54,8 @@ def make_backend(config: Config) -> ConversationBackend:
 
 async def run(config: Config) -> None:
     profile = load_profile(config.profiles_dir, config.profile)
+    if config.backend != "pipeline" or config.text_mode:
+        profile = replace(profile, tools=[name for name in profile.tools if name != "speak"])
     for tool, value, key in (
         ("camera", config.camera_device, "CAMERA_DEVICE"),
         ("call_caregiver", config.caregiver_webhook_url, "CAREGIVER_WEBHOOK_URL"),
@@ -119,6 +122,11 @@ async def run(config: Config) -> None:
                 config.local_vad,
             )
             resources.push_async_callback(audio.close)
+        if "speak" in profile.tools:
+            from .backends.tencent_tts import TencentTts
+
+            tts = TencentTts(config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
+            ctx.speech = SpeechPlayback(tts.speak, audio, bus)
         handler = ConversationHandler(backend, audio, registry, ctx, bus, session)
         async with asyncio.TaskGroup() as group:
             workers = []

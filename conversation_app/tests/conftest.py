@@ -119,10 +119,9 @@ async def tencent_pipeline(http_service, chat_service, monkeypatch, tmp_path):
             signed = f"GETtts.cloud.tencent.com/stream_ws?{query}".encode()
             expected = hmac.digest(b"key", signed, "sha1")
             assert base64.b64decode(signature) == expected
-            assert params["VoiceType"] == "501004"
             assert (params["Codec"], params["SampleRate"]) == ("pcm", "24000")
             await ws.send_json({"code": 0})
-            await tts_handler(params["Text"], ws)
+            await tts_handler(params, ws)
             if not ws.closed:
                 await ws.send_json({"code": 0, "final": 1})
             return ws
