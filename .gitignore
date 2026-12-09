@@ -4,6 +4,7 @@
 /setup_logs/
 __pycache__/
 /processing/
+/src/openarm_thermal_fusion/.venv/
 /vr_teleop/.venv/
 /vr_teleop/nodes/head_camera/build/
 /vr_teleop/nodes/head_camera/tests/out/

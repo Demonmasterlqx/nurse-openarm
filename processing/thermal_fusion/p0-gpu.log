@@ -1,0 +1,21 @@
+clinfo	3.0.23.01.25-1build1
+intel-opencl-icd	23.43.27642.40-1ubuntu3
+Number of platforms                               0
+
+ICD loader properties
+  ICD loader Name                                 OpenCL ICD Loader
+  ICD loader Vendor                               OCL Icd free software
+  ICD loader Version                              2.3.2
+  ICD loader Profile                              OpenCL 3.0
+2026.4.1-22982-e213a147257-releases/2026/4 ['CPU']
+yolov8-lite-t.onnx Exception from src/inference/src/cpp/core.cpp:132:
+Exception from src/inference/src/dev/plugin.cpp:59:
+Check 'contexts.count(device_id)' failed at src/plugins/intel_gpu/src/plugin/plugin.cpp:312:
+[GPU] Context was not initialized for 0 device
+
+
+
+selfie_multiclass.tflite Exception from src/inference/src/cpp/core.cpp:132:
+Exception from src/inference/src/dev/plugin.cpp:59:
+Check 'contexts.count(device_id)' failed at src/plugins/intel_gpu/src/plugin/plugin.cpp:312:
+[GPU] Context was not initialized for 0 device
