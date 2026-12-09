@@ -122,6 +122,7 @@ class Fusion(Node):
 
 
 def main():
+    cv2.setNumThreads(1)
     rclpy.init()
     node = Fusion()
     try:

@@ -53,12 +53,24 @@ def measure(operation):
             'cpu_percent': round(100 * (time.process_time() - cpu) / (time.perf_counter() - wall), 1)}
 
 
+def capture_inputs(infer, calls):
+    def run(*inputs):
+        calls.append(inputs)
+        return infer(*inputs)
+    return run
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('device', choices=['CPU', 'GPU'])
     parser.add_argument('pair', type=Path)
+    parser.add_argument('--gpu-precision', choices=['f16', 'f32'],
+                        help='Compare GPU precision with LOW queue throttle and single-threaded OpenCV')
     args = parser.parse_args()
     core = ov.Core()
+    if args.gpu_precision:
+        cv2.setNumThreads(1)
+        core.set_property('GPU', {'GPU_QUEUE_THROTTLE': 'LOW', 'INFERENCE_PRECISION_HINT': args.gpu_precision})
     detector = HeadSegmenter()
     names = [port.name for port in detector.yolo.get_outputs()]
     yolo = Yolo(core.compile_model(MODELS / 'yolov8-lite-t.onnx', args.device), names)
@@ -72,28 +84,33 @@ def main():
         rgb = cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
         overlay, heads = analyze(rgb, thermal, detector.detect(rgb), calibration, 0.45)
         cv2.imencode('.jpg', overlay, [cv2.IMWRITE_JPEG_QUALITY, 86])
-        return heads
+        return overlay, heads
 
-    with patch.object(detector.yolo, 'run', wraps=detector.yolo.run) as boxes, \
-         patch.object(detector.segmenter, 'set_tensor', wraps=detector.segmenter.set_tensor) as crops:
-        reference = frame()
+    boxes, crops = [], []
+    with patch.object(detector.yolo, 'run', capture_inputs(detector.yolo.run, boxes)), \
+         patch.object(detector.segmenter, 'set_tensor', capture_inputs(detector.segmenter.set_tensor, crops)):
+        reference_image, reference = frame()
     errors = np.zeros(len(names))
-    for call in boxes.call_args_list:
-        expected = detector.yolo.run(*call.args)
-        actual = yolo.run(*call.args)
+    for inputs in boxes:
+        expected = detector.yolo.run(*inputs)
+        actual = yolo.run(*inputs)
         errors = np.maximum(errors, [np.abs(left - right).max() for left, right in zip(expected, actual, strict=True)])
     skin_errors = []
-    for call in crops.call_args_list:
+    for inputs in crops:
         for backend in (detector.segmenter, selfie):
-            backend.set_tensor(*call.args)
+            backend.set_tensor(*inputs)
             backend.invoke()
         skin_errors.append(float(np.abs(detector.segmenter.get_tensor(detector.dst) - selfie.output).max()))
     detector.yolo, detector.segmenter = yolo, selfie
-    report = {'device': args.device, 'pair': args.pair.name, 'reference': reference, 'openvino': frame(),
+    image, records = frame()
+    precision = yolo.request.get_compiled_model().get_property('INFERENCE_PRECISION_HINT')
+    report = {'device': args.device, 'precision': str(precision),
+              'pair': args.pair.name, 'reference': reference, 'openvino': records,
+              'overlay_max_abs': int(cv2.absdiff(image, reference_image).max()),
               'yolo_max_abs': dict(zip(names, errors.tolist())), 'selfie_max_abs': max(skin_errors, default=None),
-              'yolo': measure(lambda: yolo.run(*boxes.call_args_list[0].args)), 'frame': measure(frame)}
+              'yolo': measure(lambda: yolo.run(*boxes[0])), 'frame': measure(frame)}
     if skin_errors:
-        selfie.set_tensor(*crops.call_args_list[0].args)
+        selfie.set_tensor(*crops[0])
         report['selfie'] = measure(selfie.invoke)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

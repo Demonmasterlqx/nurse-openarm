@@ -139,7 +139,9 @@ source setup.bash
 ros2 launch openarm_thermal_fusion head_sensors.launch.py
 ```
 
-默认 Gemini MJPG 为 1280×720@30；若 USB 2.0 下 SDK 只列出 720p15，显式加 `fps:=15`，或换 USB 3.x 端口和线缆。`fusion:=false` 只关融合，两台相机继续发布。换安装位置时传 `fusion_python:=/绝对路径/.venv/bin/python`。再开终端预览：
+默认 Gemini MJPG 为 1280×720@30；若 USB 2.0 下 SDK 只列出 720p15，显式加 `fps:=15`，或换 USB 3.x 端口和线缆。`fusion:=false` 只关融合，两台相机继续发布。`setup.bash` 按其所在工作区导出 `OPENARM_FUSION_PYTHON`；另装 venv 时传 `fusion_python:=/绝对路径/.venv/bin/python`。
+
+N250 上 `openarm_bimanual_mit_controllers.yaml` 的 `cpu_affinity: 3` 只绑定 1 kHz 控制线程；`fusion_cpus:=0-2` 绑定整个融合进程，不改变两台相机的亲和性。换核布局时同时调整这两个不相交的集合。用 `ps -L -C ros2_control_no -o tid,psr,cls,rtprio,comm` 找 FIFO 50 的 TID，再用 `taskset -pc <TID>` 查允许集合；单次 PSR 不是亲和性。再开终端预览：
 
 ```bash
 vr_teleop/scripts/run.sh camera_preview

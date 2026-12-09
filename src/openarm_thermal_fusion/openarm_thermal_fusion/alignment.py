@@ -13,6 +13,7 @@ THERMAL_SIZE = (256, 192)
 RGB_K = np.array([[689.312866, 0, 639.890259], [0, 689.160034, 360.881226], [0, 0, 1.]])
 THERMAL_K = np.array([[128 / math.tan(math.radians(56.2 / 2)), 0, 127.5],
                       [0, 96 / math.tan(math.radians(42.2 / 2)), 95.5], [0, 0, 1.]])
+THERMAL_K_INV = np.linalg.inv(THERMAL_K)
 ORAL = json.loads((get_package_share_path('openarm_thermal_fusion') / 'models/oral_estimate.json').read_text())
 
 
@@ -49,7 +50,7 @@ class Calibration:
         w, h = rgb_size
         if rgb_k is None:
             rgb_k = np.diag([w / 1280, h / 720, 1]) @ RGB_K
-        return rgb_k @ plane @ np.linalg.inv(THERMAL_K)
+        return rgb_k @ plane @ THERMAL_K_INV
 
 
 def temperatures(skin, raw, transform, coverage_map):

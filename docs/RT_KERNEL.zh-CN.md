@@ -57,6 +57,6 @@ sudo grub-editenv list
 
 ## 后续可选
 
-- `isolcpus=3 nohz_full=3 rcu_nocbs=3` 隔离一个核给 `ros2_control_node`，并以 `cpu_affinity` 参数绑定
+- 若需隔离其他系统负载，再评估 `isolcpus=3 nohz_full=3 rcu_nocbs=3`；[控制与融合的应用线程绑核](OPERATION.zh-CN.md#3-头部相机预览)不依赖这些内核参数
 - 在负载（`stress-ng`、相机、MoveIt 规划）下复测 `cyclictest`
 - 实机 CAN 下复测 overrun 与 `read`/`write` 耗时

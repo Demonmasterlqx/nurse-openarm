@@ -5,6 +5,7 @@
   ros__parameters:
     enforce_command_limits: true
     update_rate: 1000
+    cpu_affinity: 3
     joint_state_broadcaster:
       type: joint_state_broadcaster/JointStateBroadcaster
     left_mit_controller:

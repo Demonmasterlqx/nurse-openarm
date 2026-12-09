@@ -21,6 +21,8 @@ class Head:
 class HeadSegmenter:
     def __init__(self, device):
         core = ov.Core()
+        if device.partition('.')[0] == 'GPU':
+            core.set_property(device, {'GPU_QUEUE_THROTTLE': 'LOW', 'INFERENCE_PRECISION_HINT': 'f32'})
         self.yolo = core.compile_model(MODELS / 'yolov8-lite-t.onnx', device).create_infer_request()
         self.segmenter = core.compile_model(MODELS / 'selfie_multiclass.tflite', device).create_infer_request()
 

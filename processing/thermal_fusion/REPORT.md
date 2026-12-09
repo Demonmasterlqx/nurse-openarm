@@ -79,3 +79,70 @@ PYTHONPATH="$ref:$ref/.venv/lib/python3.12/site-packages" \
 - 真实服务验证：冻结后设 `tx_mm=12.5` 成功，`distance_mm=-1` 被拒绝；`save_calibration` 返回成功，临时 YAML 保留 `distance_mm=800`。未修改包内标定。默认 720p30 需换 USB 3.x 连接再验收；未用实体头显或参考体温计测试。
 
 复现并发与采样：从仓库根目录 `source setup.bash`，在未使用的 ROS domain 中运行 `ROS_DOMAIN_ID=74 PYTHONUNBUFFERED=1 python3 processing/thermal_fusion/p7_live.py`。需要上述 720p15 profile、两台设备、已构建的 VR 节点、TLS 证书和空闲的 8443 端口。该脚本只启动假硬件；窗口日志保存在本目录 `p7-*.log`。
+
+## 复审：主机 CPU 与推理精度（12 月 10 日）
+
+`review_profile.py` 直接调用生产 `prepare` 和 `analyze`，单脸 ZIP，3 Hz，预热 3 帧后测 18 帧。每段同时测墙钟和**整个进程**的 CPU 时间；后者包括其他线程在该段内的工作，不是主线程独占时间。旧节点两次 YOLO 合计 24.7 ms 墙钟 / 24.6 ms CPU，分割 41.9 / 41.9；推理等待确实占核，但最大的浪费发生在帧结束之后：
+
+| 单因素对照（旧代码，GPU f16） | 整帧墙钟 ms | 帧内 CPU ms | 帧间 sleep 的 CPU ms | 平均核占用，单核=100% |
+|---|---:|---:|---:|---:|
+| 原设置 | 103.9 | 142.8 | 382.3 | 157.5% |
+| 只限 OpenCV 1 线程 | 114.4 | 158.7 | 364.6 | 157.0% |
+| 只限 OpenBLAS 1 线程 | 101.8 | 117.3 | 0.04 | 35.2% |
+| 两者均限 1 线程 | 114.1 | 113.9 | 0.05 | 34.2% |
+| 再将 GPU 队列节流设为 LOW | 117.7 | 61.6 | 0.05 | 18.5% |
+
+旧路径每帧对常量 `THERMAL_K` 求逆；限制 OpenBLAS 后，帧间 CPU 从 382 ms 降至不足 0.1 ms。现只求逆一次，并只给融合子进程设 `OPENBLAS_NUM_THREADS=1`。OpenCV 单线程限制图像算子的瞬时用核。两者单线程、默认 GPU 队列下，单脸每帧 JPEG 解码/编码分别占 8.5/4.3 ms CPU，rotate 3.8、resize/blob 0.9/5.4、三次 warpPerspective 合计 15.1、normalize/applyColorMap 合计 0.35、addWeighted/copyTo 合计 2.0 ms。LOW 节流将两次 YOLO 的主机 CPU 从 24.7 降至 5.9 ms，分割从 41.8 降至 2.8 ms。不改绘制、配对或检测算法。GPU 插件原已是 LATENCY、1 stream，没有再覆盖，也未全局设置 OMP。历史 P0 的连续调用计入同进程的参考后端及并发工作线程，不可把 295% 解读成 GPU 推理固定需要三个主机核。
+
+对旧 P0 的 30 次 GPU YOLO 单独做 `perf record -e cpu-clock:u -F 999`，只分析预热后的 298 ms：575 个用户态样本中，**51.65% 在 ONNX Runtime 参考库，37.74% 在 Intel OpenCL 驱动，2.78% 在 OpenVINO GPU 插件**。旧基准的 mock 持有参考会话；现只保留输入张量，已用弱引用核实计时前两个参考引擎都已释放。此干扰不在生产节点中。
+
+修正后的 P0 基准：核 0–2、OpenCV/OpenBLAS 单线程、LOW 队列，预热 3 次、测 30 次。时间是中位数；误差为同一输入张量相对参考的逐元素最大绝对值（YOLO 合并两个方向）。
+
+| GPU / 输入 | YOLO / 分割 / 整帧 ms | YOLO output0 / 884 / 892 误差 | 分割误差 | 叠加图最大通道差（8-bit） |
+|---|---|---|---:|---:|
+| f16 空景 | 12.24 / — / 57.02 | 1.00901 / 0.98868 / 0.09632 | — | 0 |
+| f32 空景 | 15.58 / — / 64.09 | 1.03e−4 / 1.45e−4 / 3.69e−5 | — | 0 |
+| f16 单脸 | 12.17 / 40.15 / 106.03 | 0.82972 / 0.63879 / 0.15743 | 0.24331 | 0 |
+| f32 单脸 | 15.62 / 69.39 / 142.92 | 1.03e−4 / 1.07e−4 / 2.09e−5 | 3.04e−5 | 0 |
+
+**选 f32，无回退。** 单脸整帧增加 36.89 ms，仍低于 333 ms 帧预算；连续运行时 YOLO / 分割 / 整帧的主机 CPU 为 31.0% / 5.3% / 38.5%。置信度、原生皮肤取样数从 f16 的 0.817、3271 恢复为参考的 0.819、3282。两个精度在单脸样本的框、36.2 °C 面温和绘制标签均一致。`test_reference_portrait` 现在检查完整逐脸记录和参考 PNG 解码后 BGR 像素的 SHA256，不依赖 PNG/JPEG 压缩器输出字节相同。
+
+### 3 Hz 融合节点：同输入前后对照
+
+不启动相机和控制器，独立 ROS 发布进程循环送同一 ZIP：RGB JPEG + K 15 Hz、原生温度 25 Hz，时间戳取发送时刻。节点始终按默认 3 Hz 处理最新配对。每场景预热 6 s 后取 30 s，以融合 PID 的用户态+内核态 CPU 时间差除以墙钟，发布者/观察者不计入。前为 `c23467d` 默认设置，后为最终 launch 的亲和性和线程设置。四个窗口各收到 **90 条 faces（3.00 Hz）**，每帧检出数分别为 0 或 1。
+
+| 输入 | CPU 前 → 后（100% = 一核） | RGB 到 faces P50 前 → 后 ms | P95 前 → 后 ms |
+|---|---:|---:|---:|
+| 真机空景 ZIP 回放 | 149.5% → **21.4%** | 132.97 → 133.77 | 136.01 → 137.46 |
+| 合成单脸 ZIP 回放 | 159.6% → **23.2%** | 163.71 → 203.67 | 168.09 → 206.45 |
+
+最终单脸路径离线逐段复测：每帧 156.27 ms 墙钟、63.36 ms CPU；其中两次 YOLO 与一次分割分别只占 6.24/3.35 ms CPU，帧间 0.06 ms CPU。代价是单脸结果约晚 40 ms，不是靠丢帧降负载。
+
+## 复审：控制核与五分钟窗口
+
+原配置 `ros2_control_node` PID 99692，FIFO 50 的 TID 99722 允许核 0–3；十次 `ps -L` 采样在四个核上都见到它。本次两组共用同一个 1 kHz 管理器（PID 101831、TID 101861），左右插件均为 `mock_components/GenericSystem`，七个控制器 active、无运动指令，关闭 VR IK 和 RViz。`taskset -pc 101861` 为 **3**；融合 PID 103907 在窗口首尾的 **31 个线程全部只允许 0–2**。未绑系统 IRQ 或两台相机，未启用真机电机。
+
+两组均启动真 Gemini 720p15 与 TI2 25 Hz，预热后分别观察 302 s，没有同时跑基准或构建。`review_window.py` 按管理器日志字节偏移计数；用 `perf record -e syscalls:sys_exit_clock_nanosleep -t <FIFO线程TID> -- sleep 302` 记录该线程每次睡眠返回。下表按 `perf script --ns -F time` 相邻时间戳之差计算，是控制线程实际唤醒间隔，不是 ROS 话题到达间隔。P99 是相对 1000 µs 的**绝对**偏差。
+
+| 融合 | 周期数 | 均值 / 标准差 µs | P99 绝对偏差 µs | 最短 / 最长 µs | overrun / timeout 日志 |
+|---|---:|---:|---:|---:|---:|
+| 关 | 302001 | 999.991 / 2.923 | 11.20 | 849.62 / 1156.76 | 0 / 0 |
+| 开，空景 | 302000 | 999.990 / 3.758 | 13.58 | 715.44 / 1283.29 | 0 / 0 |
+
+开启时收到 899 帧融合结果（含订阅发现时间 **2.98 Hz**、0 张脸），融合进程平均 **25.4% CPU**，RGB 时间戳到 faces 回调 P50/P95 为 **135.64/164.91 ms**。旧 P7 空景为 135.3% CPU、85.39/145.30 ms，窗口时长和并发条件不同。开、关窗口 `/diagnostics` 中都有 1000 Hz 配置；`periodicity.standard_deviation` 截至各窗口末为 3.33/4.07 Hz（分别为关/开，从管理器启动起累计，不当作窗口抖动）。**启动预热不等于稳态**：12 月 10 日 01:04:45 CST，启动传感器和融合后、采样前有一次 `Overrun detected`，1.041391 ms，日志报告 missed cycles: 2。即使稳态无告警，开启时的实测抖动仍较高；这不是实机 CAN 或最坏延迟保证。
+
+### 复现
+
+从仓库根目录 `source setup.bash` 并选用空闲 ROS domain；沿用上文的 `bench`、`ref`。回放时无需启动 USB 设备：
+
+```bash
+OPENBLAS_NUM_THREADS=1 taskset -c 0-2 "$OPENARM_FUSION_PYTHON" \
+  "$(ros2 pkg prefix openarm_thermal_fusion)/lib/openarm_thermal_fusion/thermal_fusion" & fusion_pid=$!
+"$OPENARM_FUSION_PYTHON" "$bench/review_replay.py" "$fusion_pid" \
+  "$bench/p0-camera-pair.zip" src/openarm_thermal_fusion/test/data/camera-pair.zip
+kill -TERM "$fusion_pid"; wait "$fusion_pid"
+```
+
+剖析用同一 venv 运行 `review_profile.py <ZIP> --cv-threads 1`，设 `OPENBLAS_NUM_THREADS=1`、`taskset -c 0-2`。精度对照在上文 P0 复测命令加同样的环境与核集合，分别传 `--gpu-precision f16`、`--gpu-precision f32`。控制复测则将假硬件 bringup 输出重定向至独立日志；用 `fps:=15` 启动 head_sensors，分别传 `fusion:=false` 和 `fusion:=true`，稳定后各运行一次 `python3 "$bench/review_window.py" <管理器日志>`（开时加 `--fusion-pid <PID>`），同步运行上述 perf 命令。原始记录在本机 `review-{stage,clean,window,perf,affinity}-*`。
+
+复审回归：16 个包构建和测试完成；`colcon test-result --all` 合计 288，含旧 `openarm_command_gateway` 的 13 条，本轮 275 条结果无失败、无跳过。融合包单跑 7/7（含 CPU/GPU 参考回放），VR 32/32，对话应用 173/173。另从含空格的工作区别名在 `/tmp` 加载 `setup.bash`，不传 `fusion_python`、传 `fusion_cpus:=1-2`，实收 faces，融合全部线程的允许集合为 `{1,2}`。
