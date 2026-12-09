@@ -63,14 +63,14 @@ async def run(config: Config) -> None:
     if config.backend != "pipeline" or config.text_mode:
         profile = replace(profile, tools=[name for name in profile.tools if name != "speak"])
     for tool, value, key in (
-        ("camera", config.camera_device, "CAMERA_DEVICE"),
+        ("camera", config.camera_topic, "CAMERA_TOPIC"),
         ("call_caregiver", config.caregiver_webhook_url, "CAREGIVER_WEBHOOK_URL"),
     ):
         if tool in profile.tools and not value:
             raise ValueError(f"profile {profile.name}: {tool} requires {key}")
     memory = JsonMemory(config.memory_path)
-    from .camera.v4l2 import V4l2Camera
     from .caregiver.webhook import WebhookCaregiver
+    from .robot.camera_client import CameraClient
     from .robot.care_player import CarePlayer
     from .robot.motion_client import SKILL_ACTION, MotionClient
     from .robot.ros import RosBridge
@@ -103,9 +103,7 @@ async def run(config: Config) -> None:
         resources.push_async_callback(backend.close)
         tasks = TaskManager(motion_ports, bus, profile.speed_scale, backend.inject)
         captures = CaptureLog()
-        camera = (
-            V4l2Camera(config.camera_device, *config.camera_size) if config.camera_device else None
-        )
+        camera = CameraClient(ros, config.camera_topic) if "camera" in profile.tools else None
         assistance = None
         if config.caregiver_webhook_url:
             caregiver = WebhookCaregiver(

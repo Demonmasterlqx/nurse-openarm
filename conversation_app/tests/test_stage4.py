@@ -1,12 +1,11 @@
 import asyncio
 import os
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from aiohttp import web
 import pytest
 
 from nurse_conversation.assistance import AssistanceDesk
-from nurse_conversation.camera.v4l2 import V4l2Camera
 from nurse_conversation.caregiver.webhook import WebhookCaregiver
 from nurse_conversation.config import load_config
 from nurse_conversation.event_bus import EventBus
@@ -16,40 +15,27 @@ from nurse_conversation.memory.json_store import JsonMemory, facts_section
 from nurse_conversation.ports import CameraUnavailable
 
 
-@pytest.fixture
-def ffmpeg(tmp_path, monkeypatch):
-    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+async def test_camera_returns_latest_and_expires_by_header_stamp():
+    from rclpy.clock import ClockType
+    from rclpy.time import Time
+    from sensor_msgs.msg import CompressedImage
+    from nurse_conversation.robot.camera_client import CameraClient
 
-    def install(script):
-        exe = tmp_path / "ffmpeg"
-        exe.write_text("#!/usr/bin/python3\nimport os, sys, time\n" + script)
-        exe.chmod(0o755)
-        return V4l2Camera("/dev/test-camera", 1280, 720)
-
-    return install
-
-
-async def test_camera_serializes_and_copies_jpeg(ffmpeg, tmp_path):
-    camera = ffmpeg(f"""assert sys.argv[1:] == ['-hide_banner','-loglevel','error','-f','v4l2','-input_format','mjpeg','-video_size','1280x720','-i','/dev/test-camera','-ss','0.3','-frames:v','1','-c:v','copy','-f','mjpeg','-']
-with open({str(tmp_path / "busy")!r}, 'x'):
-    time.sleep(.05)
-    sys.stdout.buffer.write(bytes.fromhex('ffd8ffd9'))
-os.unlink({str(tmp_path / "busy")!r})""")
-    expected = bytes.fromhex("ffd8ffd9")
-    assert await asyncio.gather(camera.capture_jpeg(), camera.capture_jpeg()) == [expected] * 2
-
-
-@pytest.mark.parametrize(
-    "script,reason",
-    [
-        ('sys.exit("device busy")', "device busy"),
-        ("pass", "no frame"),
-        ('print("busy", file=sys.stderr, flush=True)\ntime.sleep(30)', "timed out.*busy"),
-    ],
-)
-async def test_camera_errors(ffmpeg, script, reason):
-    with pytest.raises(CameraUnavailable, match=reason):
-        await ffmpeg(script).capture_jpeg()
+    ros = Mock()
+    camera = CameraClient(ros, "/test/jpeg")
+    with pytest.raises(CameraUnavailable):
+        await camera.capture_jpeg()
+    callback = ros.node.create_subscription.call_args.args[2]
+    for stamp in (10, 11):
+        image = CompressedImage(data=bytes([stamp]))
+        image.header.stamp.sec = stamp
+        callback(image)
+    clock = ros.node.get_clock.return_value
+    clock.now.return_value = Time(seconds=12, clock_type=ClockType.ROS_TIME)
+    assert await camera.capture_jpeg() == b'\x0b'
+    clock.now.return_value = Time(seconds=12, nanoseconds=1, clock_type=ClockType.ROS_TIME)
+    with pytest.raises(CameraUnavailable):
+        await camera.capture_jpeg()
 
 
 def test_memory_atomic_updates(tmp_path, monkeypatch):
@@ -199,18 +185,10 @@ def test_secret_transport(monkeypatch, tmp_path, url, key):
         assert load_config(["--backend", "scripted"]).backend == "scripted"
 
 
-@pytest.mark.parametrize(
-    "key,value",
-    [
-        ("CAMERA_SIZE", "0x900"),
-        ("CAMERA_SIZE", "bad"),
-    ],
-)
-def test_invalid_settings(monkeypatch, tmp_path, key, value):
+def test_camera_topic(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv(key, value)
-    with pytest.raises(ValueError, match=key):
-        load_config(["--backend", "scripted"])
+    monkeypatch.setenv("CAMERA_TOPIC", "/test/jpeg")
+    assert load_config(["--backend", "scripted"]).camera_topic == "/test/jpeg"
 
 
 def test_chat_configuration(monkeypatch, tmp_path):
@@ -228,11 +206,11 @@ def test_chat_configuration(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "camera,missing", [("", "CAMERA_DEVICE"), ("/dev/video0", "CAREGIVER_WEBHOOK_URL")]
+    "camera,missing", [("", "CAMERA_TOPIC"), ("/test/jpeg", "CAREGIVER_WEBHOOK_URL")]
 )
 async def test_profile_dependency_checked_before_ros(monkeypatch, tmp_path, camera, missing):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CAMERA_DEVICE", camera)
+    monkeypatch.setenv("CAMERA_TOPIC", camera)
     monkeypatch.setenv("CAREGIVER_WEBHOOK_URL", "")
     with pytest.raises(ValueError, match=missing):
         await run(load_config(["--profile", "nurse", "--backend", "scripted", "--text"]))

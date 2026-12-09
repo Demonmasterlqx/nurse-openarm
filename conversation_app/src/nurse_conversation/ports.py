@@ -8,7 +8,7 @@ protocols in this file. Each protocol has exactly one kind of coupling behind it
     AudioIO              -> sound card
     MotionPort           -> local care player or /openarm/execute_skill
     RobotStatePort       -> joint feedback, local care playback and skill state
-    CameraPort           -> V4L2 device through ffmpeg
+    CameraPort           -> ROS compressed head camera topic
     MemoryPort           -> JSON file on disk
     CaregiverPort        -> HTTP webhook
 

@@ -2,7 +2,6 @@
 
 import argparse
 import os
-import re
 import socket
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,8 +23,7 @@ class Config:
     tencent_app_id: str
     tencent_secret_id: str
     tencent_secret_key: str
-    camera_device: str
-    camera_size: tuple[int, int]
+    camera_topic: str
     memory_path: Path
     caregiver_webhook_url: str
     caregiver_webhook_token: str
@@ -59,9 +57,6 @@ def load_config(argv: list[str] | None = None) -> Config:
         raise ValueError(f"unknown backend {args.backend}")
     if args.backend in {"chat", "realtime"} and not args.text:
         raise ValueError(f"{args.backend} requires --text")
-    size = re.fullmatch(r"([1-9][0-9]*)x([1-9][0-9]*)", env("CAMERA_SIZE", "1280x720"))
-    if not size:
-        raise ValueError("CAMERA_SIZE requires WIDTHxHEIGHT")
     config = Config(
         backend=args.backend,
         realtime_ws_url=env("REALTIME_WS_URL", ""),
@@ -74,8 +69,7 @@ def load_config(argv: list[str] | None = None) -> Config:
         tencent_app_id=env("TENCENT_APP_ID", ""),
         tencent_secret_id=env("TENCENT_SECRET_ID", ""),
         tencent_secret_key=env("TENCENT_SECRET_KEY", ""),
-        camera_device=env("CAMERA_DEVICE", ""),
-        camera_size=tuple(map(int, size.groups())),
+        camera_topic=env("CAMERA_TOPIC", "/head_camera/color/image_raw/compressed"),
         memory_path=Path(
             env("MEMORY_PATH") or "~/.local/share/nurse_conversation/memory.json"
         ).expanduser(),

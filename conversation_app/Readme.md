@@ -99,7 +99,7 @@ flowchart LR
         B2[backends/scripted]
         A[audio/stream] -.声卡.- X2((Mic/Speaker))
         RO[robot/*] -.子进程.- X3((护理动作播放器))
-        C[camera/v4l2] -.ffmpeg.- X5((头部相机))
+        C[robot/camera_client] -.ROS JPEG.- X5((头部相机))
         MM[memory/json_store] -.文件.- X6((memory.json))
         CG[caregiver/webhook] -.HTTP.- X7((通知服务))
         U[ui/server] -.HTTP/WS.- X4((浏览器))
@@ -117,7 +117,7 @@ flowchart LR
 | | `backends/chat` | chat completions（HTTP SSE） | 用本地假 HTTP 服务 |
 | | `backends/pipeline` | 腾讯云 ASR / TTS WebSocket、chat completions | 用本地假服务 |
 | | `backends/scripted` | 无 | ✓ |
-| | `camera/v4l2` | V4L2 设备、ffmpeg | 需相机，或用 ffmpeg 测试源 |
+| | `robot/camera_client` | RosBridge 的压缩图订阅 | 可回放 ROS JPEG |
 | | `memory/json_store` | 文件系统 | ✓，临时目录 |
 | | `caregiver/webhook` | HTTP | 用本地假 HTTP 服务 |
 | | `audio/stream` `audio/vad` | 声卡、onnxruntime | 需声卡 |
@@ -282,7 +282,7 @@ sequenceDiagram
 | `move_arm` | MoveIt 规划到 SRDF 姿态 `home` / `hands_up`，`side` 为 `left` / `right` / `both` | | ✓ | |
 | `gripper` | MoveIt 张开或闭合夹爪，`side` 为 `left` / `right` / `both` | | ✓ | |
 
-Profile 启用了某个工具而它依赖的服务未配置时，启动直接失败：`camera` 需要 `CAMERA_DEVICE`，`call_caregiver` 需要 `CAREGIVER_WEBHOOK_URL`，`move_arm` / `gripper` 需要 `/openarm/execute_skill`（技能服务与 MoveIt 入口）。`basic` 提供语音和基础动作工具，用于没有相机和通知服务的调试与仿真。
+Profile 启用了某个工具而它依赖的服务未配置时，启动直接失败：`camera` 需要非空 `CAMERA_TOPIC`，`call_caregiver` 需要 `CAREGIVER_WEBHOOK_URL`，`move_arm` / `gripper` 需要 `/openarm/execute_skill`（技能服务与 MoveIt 入口）。`basic` 提供语音和基础动作工具，用于没有相机和通知服务的调试与仿真。
 
 ### 呼叫护理人员
 
@@ -431,7 +431,7 @@ N250 需要保证 1 kHz 控制链，不在其上运行 ASR、LLM、TTS 模型。
 | `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` | — | `chat` 与 `pipeline` 的 LLM，例如 `https://api.deepseek.com/v1`、`http://<gpu>:8000/v1`。远端带密钥须 `https://` |
 | `CHAT_TEMPERATURE` | 服务默认 | 可选 |
 | `TENCENT_APP_ID` / `TENCENT_SECRET_ID` / `TENCENT_SECRET_KEY` | — | 腾讯云 STT 与 TTS 使用的账号 AppID 和密钥 |
-| `CAMERA_DEVICE` / `CAMERA_SIZE` | — / `1280x720` | 头部相机彩色 V4L2 节点（MJPG）。VR 相机 dataflow 运行时设备被占用，`camera` 返回 unavailable |
+| `CAMERA_TOPIC` | `/head_camera/color/image_raw/compressed` | 与 VR 共享 `openarm_head_camera` 的 JPEG；无帧或帧龄超过 1 s 时工具返回 unavailable |
 | `MEMORY_PATH` | `~/.local/share/nurse_conversation/memory.json` | 长期记忆文件 |
 | `CAREGIVER_WEBHOOK_URL` / `CAREGIVER_WEBHOOK_TOKEN` | — | 呼叫通知 Webhook，见[呼叫护理人员](#呼叫护理人员) |
 | `ROBOT_NAME` | 主机名 | 随呼叫发送，标明是哪台机器人 |
@@ -513,7 +513,6 @@ conversation_app/
 │   ├── backends/                # 适配器：realtime.py chat.py pipeline.py scripted.py
 │   ├── audio/                   # 适配器：stream.py vad.py
 │   ├── robot/                   # 适配器：care_player.py、motion_client.py、state_client.py、ros.py
-│   ├── camera/                  # 适配器：v4l2.py
 │   ├── memory/                  # 适配器：json_store.py
 │   ├── caregiver/               # 适配器：webhook.py
 │   └── ui/

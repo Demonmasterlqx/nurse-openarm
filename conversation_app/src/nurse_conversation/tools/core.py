@@ -21,7 +21,7 @@ class ToolContext:
     tasks: "TaskManager"
     state: RobotStatePort
     bus: EventBus
-    camera: CameraPort | None  # None when CAMERA_DEVICE is unset
+    camera: CameraPort | None
     captures: CaptureLog
     attach_image: AttachImage  # bound to the backend's attach_image
     memory: MemoryPort
