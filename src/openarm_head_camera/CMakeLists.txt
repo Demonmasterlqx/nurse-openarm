@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.22)
+project(openarm_head_camera)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(OrbbecSDK REQUIRED HINTS /usr/local/lib)
+add_executable(head_camera camera.cpp)
+target_compile_features(head_camera PRIVATE cxx_std_20)
+ament_target_dependencies(head_camera rclcpp sensor_msgs)
+target_link_libraries(head_camera ob::OrbbecSDK)
+install(TARGETS head_camera DESTINATION lib/${PROJECT_NAME})
+ament_package()
