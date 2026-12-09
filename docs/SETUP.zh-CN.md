@@ -305,6 +305,32 @@ mv ~/opt/intel-media ~/opt/intel-media.disabled
 
 然后把两个带相机的 dataflow 里 `camera` 节点的 `--codec h264` 去掉，再删掉它的 `env:`。
 
+### 7.6 OpenCL 与 OpenVINO（N250 / xe）
+
+Noble 自带的 `intel-opencl-icd` 23.43 在本机枚举不到 GPU。保留当前 `xe` 内核驱动，只更新用户态。2026-12-09 核对的 Intel 最新正式版为 [compute-runtime 26.44.40734.8](https://github.com/intel/compute-runtime/releases/tag/26.44.40734.8)，配套 GmmLib 22.10.2 和 [IGC 2.43.9，build 23453](https://github.com/intel/intel-graphics-compiler/releases/tag/v2.43.9)。上游运行时验证平台是 Ubuntu 26.04；以下六个 amd64 包的依赖在本机 24.04 满足。调试符号不需要。
+
+从仓库根目录执行。文件名和官方 SHA256 见[校验清单](intel-compute-26.44.sha256)。
+
+```bash
+(
+  set -e
+  sums=$PWD/docs/intel-compute-26.44.sha256
+  cd "$(mktemp -d)"
+  neo=https://github.com/intel/compute-runtime/releases/download/26.44.40734.8
+  igc=https://github.com/intel/intel-graphics-compiler/releases/download/v2.43.9
+  while read -r digest file; do
+    case "$file" in intel-igc-*) base=$igc ;; *) base=$neo ;; esac
+    curl -fL --retry 2 "$base/$file" -o "$file"
+  done < "$sums"
+  sha256sum -c "$sums"
+  sudo apt-get --no-remove install ./*.deb clinfo
+)
+clinfo -l
+src/openarm_thermal_fusion/.venv/bin/python -c 'import openvino as ov; print(ov.Core().available_devices)'
+```
+
+本机应分别列出 `Intel(R) Graphics` 和 `GPU`。保持第 7.3 节的环境变量仅作用于媒体进程，按[头部相机往返测试](../vr_teleop/docs/head_camera.md#往返测试)检查 H264；不要为 OpenCL 全局覆盖 `LD_LIBRARY_PATH`。
+
 ## 8. TLS 证书与头显
 
 WebXR 只能在 HTTPS 页面里运行，所以 WebXR 节点需要一张证书。

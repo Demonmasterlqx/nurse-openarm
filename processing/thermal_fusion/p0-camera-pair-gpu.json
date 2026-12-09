@@ -1,0 +1,22 @@
+{
+  "device": "GPU",
+  "pair": "p0-camera-pair.zip",
+  "reference": [],
+  "openvino": [],
+  "yolo_max_abs": {
+    "output0": 1.0090103149414062,
+    "884": 0.9886837005615234,
+    "892": 0.09631836414337158
+  },
+  "selfie_max_abs": null,
+  "yolo": {
+    "median_ms": 10.35,
+    "p95_ms": 11.15,
+    "cpu_percent": 293.9
+  },
+  "frame": {
+    "median_ms": 48.18,
+    "p95_ms": 50.07,
+    "cpu_percent": 323.1
+  }
+}

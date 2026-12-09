@@ -1,0 +1,23 @@
+intel-igc-core-2	2.43.9
+intel-igc-opencl-2	2.43.9
+intel-ocloc	26.44.40734.8-0
+intel-opencl-icd	26.44.40734.8-0
+libigdgmm12:amd64	22.10.2
+libze-intel-gpu1	26.44.40734.8-0
+/usr/lib/x86_64-linux-gnu/intel-opencl/libigdrcl.so
+Platform #0: Intel(R) OpenCL Graphics (integrated)
+ `-- Device #0: Intel(R) Graphics
+Number of platforms                               1
+  Platform Name                                   Intel(R) OpenCL Graphics (integrated)
+  Platform Name                                   Intel(R) OpenCL Graphics (integrated)
+Number of devices                                 1
+  Device Name                                     Intel(R) Graphics
+  Driver Version                                  26.44.40734.8
+    Platform Name                                 Intel(R) OpenCL Graphics (integrated)
+    Device Name                                   Intel(R) Graphics
+    Platform Name                                 Intel(R) OpenCL Graphics (integrated)
+    Device Name                                   Intel(R) Graphics
+    Platform Name                                 Intel(R) OpenCL Graphics (integrated)
+    Device Name                                   Intel(R) Graphics
+2026.4.1-22982-e213a147257-releases/2026/4 ['CPU', 'GPU']
+Intel(R) Graphics (iGPU)

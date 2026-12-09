@@ -1,0 +1,59 @@
+{
+  "device": "GPU",
+  "pair": "p0-portrait-pair.zip",
+  "reference": [
+    {
+      "id": 1,
+      "bbox_xywh": [
+        563,
+        170,
+        175,
+        221
+      ],
+      "confidence": 0.819,
+      "pixels": 3282,
+      "coverage": 1.0,
+      "face_max_c": 36.2,
+      "estimated_oral_c": 37.33,
+      "reason": ""
+    }
+  ],
+  "openvino": [
+    {
+      "id": 1,
+      "bbox_xywh": [
+        563,
+        170,
+        175,
+        221
+      ],
+      "confidence": 0.817,
+      "pixels": 3271,
+      "coverage": 1.0,
+      "face_max_c": 36.2,
+      "estimated_oral_c": 37.33,
+      "reason": ""
+    }
+  ],
+  "yolo_max_abs": {
+    "output0": 0.8297195434570312,
+    "884": 0.6387920379638672,
+    "892": 0.15742933750152588
+  },
+  "selfie_max_abs": 0.24330922961235046,
+  "yolo": {
+    "median_ms": 10.05,
+    "p95_ms": 11.39,
+    "cpu_percent": 295.3
+  },
+  "frame": {
+    "median_ms": 92.33,
+    "p95_ms": 92.83,
+    "cpu_percent": 312.2
+  },
+  "selfie": {
+    "median_ms": 40.83,
+    "p95_ms": 40.94,
+    "cpu_percent": 111.8
+  }
+}
