@@ -1,0 +1,14 @@
+{
+  "source_revision": "3e93ef31c89cf9a4e624d8aa8d5d55eb1d4a9dda",
+  "feature": "T_Max1",
+  "target": "aveOralM",
+  "train_subjects": 533,
+  "test_subjects": 470,
+  "slope": 0.7151476094464262,
+  "intercept": 11.442275891162101,
+  "surface_range_c": [
+    33.85,
+    38.52
+  ],
+  "source_holdout_mae_c": 0.2560419076599808
+}

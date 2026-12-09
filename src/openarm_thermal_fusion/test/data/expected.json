@@ -1,0 +1,27 @@
+{
+  "heads": [
+    {
+      "id": 1,
+      "bbox_xywh": [
+        563,
+        170,
+        175,
+        221
+      ],
+      "confidence": 0.819,
+      "pixels": 3282,
+      "coverage": 1.0,
+      "face_max_c": 36.2,
+      "estimated_oral_c": 37.33,
+      "reason": ""
+    }
+  ],
+  "rgb_minus_thermal_ms": 0.0,
+  "calibration": {
+    "angle_deg": 0.0,
+    "tx_mm": 0.0,
+    "ty_mm": 0.0,
+    "tz_mm": 0.0,
+    "distance_mm": 800.0
+  }
+}
