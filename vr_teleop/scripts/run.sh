@@ -8,9 +8,7 @@ if [[ $# -lt 1 ]]; then
 fi
 cd "$(dirname "$0")/../.."
 flow="vr_teleop/dataflows/$1.yaml"
-if [[ $1 != camera_preview ]] && ! ros2 pkg prefix nursing_openarm_model >/dev/null 2>&1; then
-  source ./setup.bash
-fi
+source ./setup.bash
 shift
 source vr_teleop/.venv/bin/activate
 export TLS_CERTIFICATE_FILE="$PWD/vr_teleop/config/tls/server.crt"

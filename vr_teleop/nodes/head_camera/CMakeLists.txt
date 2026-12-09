@@ -3,7 +3,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(openarm_orbbec_camera LANGUAGES CXX)
 
-find_package(OrbbecSDK REQUIRED HINTS "/usr/local/lib")
+find_package(rclcpp REQUIRED)
+find_package(sensor_msgs REQUIRED)
 find_package(CLI11 REQUIRED)
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
@@ -17,8 +18,8 @@ target_include_directories(image_output PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${
 target_link_libraries(image_output PUBLIC "${DORA_ROOT}/target/release/libdora_node_api_cxx.a"
                       Threads::Threads ${CMAKE_DL_LIBS} m CLI11::CLI11 PkgConfig::FFMPEG)
 
-add_executable(openarm-orbbec-camera camera.cpp)
-target_link_libraries(openarm-orbbec-camera PRIVATE image_output ob::OrbbecSDK)
+add_executable(openarm-ros-camera ros_camera.cpp)
+target_link_libraries(openarm-ros-camera PRIVATE image_output rclcpp::rclcpp ${sensor_msgs_TARGETS})
 
 add_executable(fake-jpeg-source tests/fake_jpeg_source.cpp)
 target_link_libraries(fake-jpeg-source PRIVATE image_output)
