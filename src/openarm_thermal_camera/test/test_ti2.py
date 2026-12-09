@@ -1,8 +1,8 @@
 import struct
-import unittest
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 
 from openarm_thermal_camera.ti2 import FrameParser, HEIGHT, TemperatureDecoder, WIDTH, read_version
 
@@ -19,8 +19,9 @@ def lzo_literal(data):
     return bytes(1 + zeros) + bytes([tail + 1]) + data + b'\x11\x00\x00'
 
 
-class ThermalStreamTests(unittest.TestCase):
-    def setUp(self):
+class TestThermalStream:
+    @pytest.fixture(autouse=True)
+    def frame(self):
         self.temperatures = (np.arange(WIDTH * HEIGHT) % 600 - 30).astype('<i2').reshape(HEIGHT, WIDTH)
         self.compressed = lzo_literal(self.temperatures.tobytes())
         image = lzo_literal(bytes(WIDTH * HEIGHT * 2))
@@ -38,14 +39,14 @@ class ThermalStreamTests(unittest.TestCase):
         device = Mock()
         device.write.return_value = 507
         device.read.side_effect = [self.packets[0], corrupt, reply]
-        self.assertEqual(read_version(device), payload)
+        assert read_version(device) == payload
         device.write.assert_called_once_with(0x01, bytes.fromhex('ee 00 00 00 12').ljust(507, b'\0'), timeout=500)
 
     def test_split_usb_reads_restore_signed_temperature_plane(self):
         stream = b''.join(self.packets)
         parser = FrameParser()
         frames = [f for i in range(0, len(stream), 97) for f in parser.feed(stream[i:i + 97])]
-        self.assertEqual(frames, [self.compressed])
+        assert frames == [self.compressed]
         np.testing.assert_array_equal(TemperatureDecoder().decode(frames[0]), self.temperatures)
 
     def test_bad_checksum_or_missing_fragment_discards_only_that_frame(self):
@@ -54,4 +55,4 @@ class ThermalStreamTests(unittest.TestCase):
         bad[-1] ^= 1
         corrupt = [self.packets[0], bad, *self.packets[2:]]
         missing = [self.packets[0], *self.packets[2:]]
-        self.assertEqual(list(parser.feed(b''.join(corrupt + missing + self.packets))), [self.compressed])
+        assert list(parser.feed(b''.join(corrupt + missing + self.packets))) == [self.compressed]

@@ -88,19 +88,27 @@ sudo apt install ros-jazzy-desktop ros-dev-tools \
   libopenarm-can-dev openarm-can-utils
 ```
 
-`openarm_ros2` 在 `package.xml` 里把 CAN 库的依赖名写作 `openarm_can`，而系统里对应的 apt 包叫 `libopenarm-can-dev`。所以要在 rosdep 里登记这个映射：
+在 rosdep 中登记本机的 CAN、Orbbec SDK 和 TI2 解压库映射：
 
 ```bash
 sudo tee /etc/ros/rosdep/openarm-local.yaml >/dev/null <<'EOF'
 openarm_can:
   ubuntu:
     noble: [libopenarm-can-dev]
+orbbecsdk:
+  ubuntu:
+    noble: [orbbecsdk]
+liblzo2-2:
+  ubuntu:
+    noble: [liblzo2-2]
 EOF
 echo 'yaml file:///etc/ros/rosdep/openarm-local.yaml' | sudo tee /etc/ros/rosdep/sources.list.d/10-openarm-local.list
 rosdep update --rosdistro jazzy
 ```
 
 ### 编译工作区
+
+先安装第 6 节的 Orbbec SDK，否则 `openarm_head_camera` 无法配置。要运行融合测试，先创建第 6 节的 OpenVINO venv。
 
 在仓库根目录打开干净的构建 shell。控制主机的 `~/.bashrc` 会自动加载旧工作区，单独再执行 `source /opt/ros/jazzy/setup.bash` 仍会保留已加载的包路径。
 
@@ -138,7 +146,7 @@ source /opt/ros/jazzy/setup.bash
 ```bash
 rosdep install --from-paths src --ignore-src --rosdistro jazzy -y
 vr_teleop/scripts/setup_venv.sh
-MAKEFLAGS=-j2 colcon build --packages-up-to openarm openarm_care_motions openarm_skills
+MAKEFLAGS=-j2 colcon build --packages-up-to openarm openarm_care_motions openarm_skills openarm_thermal_fusion
 source setup.bash
 ros2 pkg prefix --share nursing_openarm_model
 test -s "$(ros2 pkg prefix --share nursing_openarm_model)/urdf/nursing_openarm.urdf"
@@ -165,7 +173,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 [构建与检查](#构建与检查)中的 `vr_teleop/scripts/setup_venv.sh` 用 `/usr/bin/python3.12` 创建或复用 `vr_teleop/.venv`，按 `vr_teleop/uv.lock` 同步 Mink、MuJoCo 和 DAQP。源码和已有环境一并更新后，IK 从本包加载生成的整车 MJCF。
 
-- `--system-site-packages` 让该环境使用 Jazzy 的 rclpy 和 ROS 消息类型。ROS 终端先运行 `source setup.bash`；`run.sh camera_preview` 只启动视频流，无需加载机器人工作区。
+- `--system-site-packages` 让该环境使用 Jazzy 的 rclpy 和 ROS 消息类型。`run.sh` 为所有 dataflow 加载 `setup.bash`。
 - **numpy 必须保持 1.26.4**：系统 ROS 的 C 扩展是按 numpy 1.x 编译的。numpy 升到 2.x 后，rclpy 和消息类型会在导入时崩溃。所以不要往这个环境里装要求 numpy 2 的包，例如 `pyorbbecsdk2`。相机改用 C++ 节点，就是这个原因。
 
 venv 里写死了绝对路径。挪动 `vr_teleop/` 目录后，要先删掉 `vr_teleop/.venv` 再重新运行 `setup_venv.sh`。
@@ -180,13 +188,13 @@ vr_teleop/.venv/bin/python -m pytest -q vr_teleop/tests
 
 ## 6. 头部相机节点（可选）
 
-相机节点 `openarm-orbbec-camera` 是用 C++20 写的 dora 节点，源码在 `vr_teleop/nodes/head_camera/`。只有带相机的 dataflow 才用到它。
+ROS 驱动 `openarm_head_camera` 独占 Gemini，`openarm_thermal_camera` 读取 TI2。可选的 C++20 dora 节点 `openarm-ros-camera` 订阅 ROS JPEG，不打开 USB 设备。
 
 | 依赖 | 本机版本 | 安装方式 |
 | --- | --- | --- |
 | Orbbec SDK | 2.10.6（包名 `orbbecsdk`，装在 `/usr/local/lib`） | 从 [OrbbecSDK v2 的 Release 页](https://github.com/orbbec/OrbbecSDK_v2/releases)下载 amd64 deb，用 `sudo dpkg -i` 安装。安装时会一并装上 udev 规则 |
 | CLI11 | 2.4.1 | `sudo apt install libcli11-dev` |
-| FFmpeg 开发包 | 6.1.1 | `sudo apt install libavcodec-dev libavutil-dev`，用于 GPU 编码（第 7 节） |
+| FFmpeg 开发包 | 6.1.1 | `sudo apt install libavcodec-dev libavfilter-dev libavutil-dev`，仅用于 VR 编码（第 7 节） |
 | Rust | 1.100.0 | `curl https://sh.rustup.rs -sSf \| sh`，装到 `~/.rustup` 和 `~/.cargo` |
 | dora C++ 节点 API | v0.5.0 | 从源码编译，见下文。版本必须和 venv 里的 `dora-rs==0.5.0` 一致 |
 
@@ -197,13 +205,26 @@ git clone --branch v0.5.0 https://github.com/dora-rs/dora ~/opt/dora-rs-0.5.0
 
 # 相机节点
 cd /home/minipc/openarm
+source setup.bash
 cmake -S vr_teleop/nodes/head_camera -B vr_teleop/nodes/head_camera/build -DCMAKE_BUILD_TYPE=Release
 cmake --build vr_teleop/nodes/head_camera/build -j2
 ```
 
 CMake 默认从 `~/opt/dora-rs-0.5.0` 找 dora。放在别的位置时，配置时加 `-DDORA_ROOT=<路径>`。
 
-换了相机的话，用 `lsusb -v -d 2bc5:0800 | grep iSerial` 读出新序列号，改到 dataflow 中 `camera` 节点的 `--serial` 参数里。序列号、分辨率、预览和往返测试见 [head_camera.md](../vr_teleop/docs/head_camera.md)。
+TI2、融合运行时及标定工具（在仓库根目录）：
+
+```bash
+sudo apt install python3-venv python3-usb liblzo2-2 python3-opencv ros-jazzy-cv-bridge \
+  ros-jazzy-message-filters ros-jazzy-rqt-reconfigure ros-jazzy-rqt-image-view ros-jazzy-compressed-image-transport
+sudo install -m 644 src/openarm_thermal_camera/udev/70-atk-ti2.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=add --subsystem-match=usb --attr-match=idVendor=1a86 --attr-match=idProduct=9001
+python3 -m venv --system-site-packages src/openarm_thermal_fusion/.venv
+src/openarm_thermal_fusion/.venv/bin/pip install 'numpy<2' 'openvino==2026.4.1'
+```
+
+核显计算运行时见第 7.6 节。用 `lsusb -v -d 2bc5:0800 | grep iSerial` 核对 `head_sensors.launch.py` 的 `serial` 参数。分辨率、预览和往返测试见 [head_camera.md](../vr_teleop/docs/head_camera.md)。
 
 ## 7. GPU 硬件编解码（可选）
 
@@ -266,7 +287,7 @@ cmake --build media-driver/build -j3 && cmake --install media-driver/build
 
 ```yaml
     env:
-      LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib
+      LD_LIBRARY_PATH: /home/minipc/opt/intel-media/lib:${LD_LIBRARY_PATH}
       LIBVA_DRIVER_NAME: iHD
       LIBVA_DRIVERS_PATH: /home/minipc/opt/intel-media/lib/dri
 ```

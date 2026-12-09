@@ -56,10 +56,13 @@ int main(int argc, char **argv) try {
   auto config = std::make_shared<ob::Config>();
   config->enableStream(profile);
   auto info = camera_info(*profile);
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(node);
   pipeline.start(config);
   while (rclcpp::ok()) {
     auto frames = pipeline.waitForFrameset(2000);
     info.header.stamp = node->now();
+    if (!rclcpp::ok()) break;
     if (!frames) throw std::runtime_error("No color frame from Orbbec " + serial + " in 2 s");
     auto frame = frames->getColorFrame();
     CompressedImage image;
@@ -68,7 +71,7 @@ int main(int argc, char **argv) try {
     image.data.assign(frame->getData(), frame->getData() + frame->getDataSize());
     infos->publish(info);
     images->publish(image);
-    rclcpp::spin_some(node);
+    executor.spin_some();
   }
   pipeline.stop();
   return 0;

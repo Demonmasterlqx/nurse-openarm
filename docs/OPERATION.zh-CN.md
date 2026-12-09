@@ -132,7 +132,14 @@ IK 默认暂停。右手 **B** 通过 `/vr/webxr/toggle` 切换使能。两侧 J
 
 ## 3. 头部相机预览
 
-这个 dataflow 不需要启动控制链。
+相机不需要控制链，也不需要使能电机。带视频的两个 dataflow 和对话工具共用一个 ROS 驱动。在独立终端启动：
+
+```bash
+source setup.bash
+ros2 launch openarm_thermal_fusion head_sensors.launch.py
+```
+
+默认 Gemini MJPG 为 1280×720@30；若 USB 2.0 下 SDK 只列出 720p15，显式加 `fps:=15`，或换 USB 3.x 端口和线缆。`fusion:=false` 只关融合，两台相机继续发布。换安装位置时传 `fusion_python:=/绝对路径/.venv/bin/python`。再开终端预览：
 
 ```bash
 vr_teleop/scripts/run.sh camera_preview
@@ -144,7 +151,14 @@ vr_teleop/scripts/run.sh camera_preview
 curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n' https://localhost:8443/   # 200
 ```
 
-**同一时刻只能有一个进程打开相机。** 启动前先用 `pgrep -af openarm-orbbec-camera` 确认相机没有被别的进程占用。
+### 手动粗标定
+
+1. 在实际工作距离放置两台相机都能看到的静止目标，例如带三个不对称温热标记的平板。两镜头 +Z 朝向场景，+X 向右、+Y 向上；`tx_mm/ty_mm/tz_mm` 为 TI2 光心在 RGB 坐标系中的位置。`distance_mm` 是 TI2 至与传感器平行的工作平面的距离。
+2. 分别运行 `ros2 run rqt_reconfigure rqt_reconfigure` 和 `ros2 run rqt_image_view rqt_image_view`。选择 `/thermal_fusion` 节点和 `/thermal_fusion/image/compressed` 画面（transport 为 compressed）。看到目标后设 `freeze=true`，调 `alpha` 约 0.5。
+3. 填入测得的位移与工作距离；用 `angle_deg` 对齐方向（正值使热像逆时针转），用 X/Y 对齐中心，再用 Z 调整尺度，检查边缘的第三个标记。定格期间重绘同一帧，不重新推理。
+4. `ros2 service call /thermal_fusion/save_calibration std_srvs/srv/Trigger '{}'` 将五个参数原子写回启动时的 YAML，随后设 `freeze=false`。只读安装需先复制 YAML，再用 `calibration_file:=/可写路径/thermal_calibration.yaml` 启动。
+
+配对容差 100 ms，默认 3 Hz 处理最新配对。`/thermal/temperature` 是 0.1 °C 单位的 `16SC1` 原始矩阵；`/thermal_fusion/faces` 包含接收时差、原图坐标框和测温结果。平面粗标定不能消除其他深度的视差，估计口温不用于诊断。
 
 ## 4. 在 RViz 中查看 VR 坐标系
 

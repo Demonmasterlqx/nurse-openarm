@@ -40,6 +40,7 @@ flowchart LR
 | [控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) | 上游控制框架梳理，以及 MIT 前馈控制链的设计 |
 | [实时内核](docs/RT_KERNEL.zh-CN.md) | 内核配置、引导、实时权限和延迟实测 |
 | [VR 遥操作](vr_teleop/README.md) | dataflow、坐标与夹爪约定、头部相机、验收测试 |
+| [RGB / TI2 融合](src/openarm_thermal_fusion/README.md) | 头部相机共享、模型来源、配对回放；[启动与手动标定](docs/OPERATION.zh-CN.md#3-头部相机预览) |
 | [护理动作](docs/CARE_MOTIONS.zh-CN.md) | 预置护理动作的回放 |
 | [养老院双臂舞会](docs/DANCE_SHOW.zh-CN.md) | 十支舞、原创配乐、连演与录像 |
 

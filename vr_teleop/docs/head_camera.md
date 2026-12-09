@@ -2,7 +2,7 @@
 
 # 头部相机
 
-用 USB 3 数据线将头部的 Orbbec Gemini 335 接到主机。`openarm-orbbec-camera` 是原生 C++20 dora 节点，使用系统 Orbbec SDK（本机为 2.10.6）和 CLI11。WebXR 和 ROS 继续使用 `vr_teleop/.venv` 的 NumPy 1.26.4。
+用 USB 3 数据线将 Orbbec Gemini 335 接到主机。只有 `openarm_head_camera` 使用 SDK；C++20 dora 节点 `openarm-ros-camera` 订阅 `/head_camera/color/image_raw/compressed` 并复用原有 VAAPI H264 编码器。
 
 ## 构建
 
@@ -16,6 +16,7 @@ git clone --branch v0.5.0 https://github.com/dora-rs/dora ~/opt/dora-rs-0.5.0
 在 OpenArm 仓库根目录构建采集节点并读取相机序列号。若 dora 源码在别处，在配置 CMake 时传 `-DDORA_ROOT=/实际路径`。
 
 ```bash
+source setup.bash
 cmake -S vr_teleop/nodes/head_camera -B vr_teleop/nodes/head_camera/build -DCMAKE_BUILD_TYPE=Release
 cmake --build vr_teleop/nodes/head_camera/build -j2
 lsusb -v -d 2bc5:0800 | grep iSerial
@@ -23,7 +24,7 @@ lsusb -v -d 2bc5:0800 | grep iSerial
 
 ## 序列号与预览
 
-[相机预览](../dataflows/camera_preview.yaml)和[带相机遥操作](../dataflows/webxr_camera.yaml)中 `camera` 节点的 `--serial` 已填头部相机 `CP0T963000FC`，换相机时改成 `iSerial` 最后一列。默认采集彩色 MJPG，1280×720、30 fps。两个 dataflow 都加了 `--codec h264`，在核显上转成 H264 再发出，环境和参数见 [SETUP 第 7 节](../../docs/SETUP.zh-CN.md#7-gpu-硬件编解码可选)。要调整，在同一行追加例如 `--width 640 --height 480 --fps 30`。若三项参数与相机的 MJPG 模式不匹配，节点会列出可用组合并退出。
+先按[启动与标定](../../docs/OPERATION.zh-CN.md#3-头部相机预览)启动 ROS 传感器。换相机时传 `serial:=<iSerial>`，调整采集传 `width:=640 height:=480 fps:=30`。不支持的 MJPG 组合会列出可用模式并退出。两个 dataflow 默认 `--codec h264`；其 `--fps` 仅设置编码器的标称帧率，不能改变相机 profile。环境和参数见 [SETUP 第 7 节](../../docs/SETUP.zh-CN.md#7-gpu-硬件编解码可选)。
 
 生成 TLS 证书后即可单独启动预览。
 

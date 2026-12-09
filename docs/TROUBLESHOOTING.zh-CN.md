@@ -81,7 +81,7 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 **原因**：请求的分辨率、帧率组合，相机不支持。
 
-**处理**：报错信息里会列出相机支持的全部组合，从中选一个，改 dataflow 里 `camera` 节点的 `--width`、`--height`、`--fps` 参数。
+**处理**：从报错列出的组合中选择一个，在 `head_sensors.launch.py` 上显式传 `width:=... height:=... fps:=...`。
 
 ### 相机节点打不开设备
 
@@ -89,8 +89,8 @@ adb reverse --list          # 应看到 tcp:8443 tcp:8443
 
 **检查与处理**：
 
-- 用 `pgrep -af openarm-orbbec-camera` 看有没有别的进程正在占用相机。
-- 用 `lsusb -v -d 2bc5:0800 | grep iSerial` 读出序列号，核对 dataflow 里 `--serial` 的值。
+- 用 `fuser /dev/video*` 检查采集进程；VR 和对话应用只订阅 ROS 话题，不应打开设备。
+- 用 `lsusb -v -d 2bc5:0800 | grep iSerial` 读出序列号，核对 ROS 驱动的 `serial` 参数。
 - 用 `lsusb -t` 确认相机走的是 USB 3（显示 5000M）。
 
 ### 开视频后，遥操作的参考频率明显下降
