@@ -1,0 +1,2 @@
+# ATK-TI2 in acquisition mode. Allow the workstation's video group and local seat.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="9001", GROUP="video", MODE="0660", TAG+="uaccess"
