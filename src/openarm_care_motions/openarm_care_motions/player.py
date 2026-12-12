@@ -17,6 +17,7 @@ from .design import AMPLITUDE, CYCLES
 from .executor import Playback, PlaybackCanceled, PlaybackUnconfirmed
 from .motion_io import Controllers
 from .motions import NAMES, load
+from .speech import play_speech
 from .trajectory import SIDED, SIDES
 
 
@@ -37,7 +38,7 @@ def play(node, name, speed, side, on_progress=lambda _: None, canceled=lambda: F
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("motion", choices=NAMES)
+    parser.add_argument("motion", choices=(*NAMES, "speech"))
     parser.add_argument("--speed-scale", type=float, default=1.0)
     parser.add_argument("--side", choices=SIDES)
     parser.add_argument(
@@ -46,6 +47,8 @@ def arguments():
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
     if not 0 < args.speed_scale <= 1:
         parser.error("--speed-scale must be in (0, 1]")
+    if args.motion == "speech" and not args.json:
+        parser.error("speech requires a playback lease on JSON stdin")
     if args.motion in SIDED:
         args.side = args.side or "right"
     elif args.side:
@@ -76,7 +79,10 @@ def main():
 
     try:
         logger.info(f"Starting {motion} speed_scale={args.speed_scale:g}")
-        play(node, args.motion, args.speed_scale, args.side, report, canceled)
+        if args.motion == "speech":
+            play_speech(node, args.speed_scale, report, canceled, stop)
+        else:
+            play(node, args.motion, args.speed_scale, args.side, report, canceled)
         code, message = "ok", ""
         logger.info(f"Completed {motion}")
     except PlaybackCanceled as exc:
