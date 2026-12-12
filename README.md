@@ -18,12 +18,19 @@ config:
   flowchart: {nodeSpacing: 20, padding: 8, subGraphTitleMargin: {bottom: 10}}
 ---
 flowchart TB
-    mic[实体麦克风] -->|16 kHz PCM| adapter
-    cloud[云端 · Qwen 语音服务 WSS] <-->|"上传音频、图文和工具结果<br/>下发用户语音转写、<br/>语音回复和工具建议"| adapter
-    adapter -->|24 kHz PCM| speaker[实体扬声器]
+    mic[车载麦克风] -->|16 kHz PCM| qwen
+    cloud[云端 · Qwen 实时语音] <-->|"WSS · 音频、图文、工具调用与结果"| qwen
+    qwen -->|24 kHz PCM| speaker[车载扬声器]
+    mic -->|本地断句| pipeline
+    pipeline <-->|语音识别| asr[腾讯云 ASR]
+    pipeline <-->|文字与工具调用| llm[DeepSeek · Chat Completions]
+    speech <-->|语音合成| tts[腾讯云 TTS]
+    speech -->|播放| speaker
     web["操作员浏览器<br/>WebSocket /ws"] <-->|"发送 text、cancel_motion<br/>接收 event 和 cancel_result"| agent
     subgraph app [车载 · 应用层]
-        adapter["nurse-conversation<br/>Qwen 适配器"] <-->|"文字 / 转写<br/>工具请求 / 结果"| agent["Agent 按 profile 派发<br/>ToolRegistry · TaskManager"]
+        qwen[后端 qwen] <-->|转写与工具调用| agent["Agent 按 profile 派发<br/>ToolRegistry · TaskManager"]
+        pipeline[后端 pipeline] <-->|转写与工具调用| agent
+        agent -->|speak| speech[本地播报]
         agent <-->|remember / forget| memory[可选本地记忆]
     end
     agent -.->|call_caregiver| hook[外部 · 已配置的护理员 webhook]
@@ -84,7 +91,7 @@ flowchart TB
     heat -->|热像| ui[车载应用层 · 网页服务]
     image -->|原色 RGB| ui
     annotated -->|逐脸面温 RGB| ui
-    ui -->|"HTTP /sensors/{name}"| web["操作员 · 网页操作台<br/>三路画面与 Agent 对话"]
+    ui -->|"三路独立 WebSocket<br/>/media/thermal · /media/rgb · /media/faces"| web["操作员 · 网页操作台<br/>三路画面与 Agent 对话"]
     image --> video["车载 · 视频桥<br/>openarm-ros-camera"]
     video -.->|可选 H.264 / WebRTC| quest[操作员 · Quest]
     image -->|camera 按需取一帧 JPEG| agent[车载 · 应用层 Agent]
@@ -92,6 +99,8 @@ flowchart TB
     face -.-> fake["车载 fake<br/>仅记录表情"]
     face -->|"USB 串口 9600 波特<br/>单个 ASCII 字符 0～4"| led["实体 · Arduino Uno<br/>驱动 LED"]
 ```
+
+网页预览不轮询 HTTP：每路新帧先发 JSON 元数据，再发二进制画面，浏览器处理后回 `ack`。`/sensors/{name}` 仍可用 HTTP 取单帧；对话和操作指令走单独的 `/ws`。
 
 `thermal_fusion` 另发标定叠加图 `/thermal_fusion/image/compressed` 和逐脸数据 `/thermal_fusion/faces`。[无相机样例回放](docs/OPERATION.zh-CN.md#无相机样例回放)
 
@@ -112,6 +121,27 @@ flowchart TB
 | [RGB / TI2 融合](src/openarm_thermal_fusion/README.md) | 头部相机共享、模型来源、配对回放；[启动与手动标定](docs/OPERATION.zh-CN.md#3-头部相机预览) |
 | [护理动作](docs/CARE_MOTIONS.zh-CN.md) | 预置护理动作的回放 |
 | [养老院双臂舞会](docs/DANCE_SHOW.zh-CN.md) | 十支舞、原创配乐、连演与录像 |
+
+## 启动护理对话
+
+语音后端二选一：
+
+- `--backend qwen`：通过 Qwen 实时 WebSocket 在同一会话中完成转写、语音回复和工具调用。
+- `--backend pipeline`：腾讯云识别用户语音，DeepSeek 决定如何回复、是否调用工具。需要说话时，DeepSeek 调用 `speak`，经腾讯云合成后播放，不直接朗读模型输出。
+
+启动 DeepSeek / 腾讯云护理语音前，按 `conversation_app/.env.example` 配置 `conversation_app/.env` 中的 `CHAT_*` 和 `TENCENT_*`。若所选角色启用了 `call_caregiver`，启动前还须设置 `CAREGIVER_WEBHOOK_URL`。只有让 `pipeline` 用 `camera` 解读画面时，才需配置已开通 `qwen3-vl-plus` 的 Qwen 工作空间；语音对话和网页预览不需要它。
+
+在控制主机上从仓库根目录运行：
+
+```bash
+source setup.bash
+cd conversation_app
+uv run --extra audio nurse-conversation --backend pipeline --profile nurse --ui-port 2321
+```
+
+麦克风和扬声器都接在控制主机上，浏览器不采音。在同一可信局域网的操作员电脑上，打开启动日志 `Web UI` 行中的局域网地址（不是 `127.0.0.1`），即可输入文字、查看对话和画面。
+
+仅对话不必启动真机控制链；需要双臂动作、表情或相机画面时，再启动对应的 ROS 节点。语言、角色、对话日志总大小和操作台控件见[护理对话应用说明](conversation_app/Readme.md)。
 
 ## 快速开始（假硬件）
 

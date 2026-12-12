@@ -18,6 +18,7 @@
 - [安全边界](#安全边界)
 - [部署](#部署)
 - [配置与运行](#配置与运行)
+- [终端排查与会话日志](#会话日志)
 - [仿真测试](#仿真测试)
 - [目录结构](#目录结构)
 - [添加 Tool](#添加-tool)
@@ -27,19 +28,19 @@
 
 | 功能 | V1 | 说明 |
 |---|---|---|
-| 实时语音对话、用户打断 | ✓ | 默认 `qwen` 全双工语音，支持自然插话及 Web UI 文字输入 |
+| 实时语音对话、用户打断 | ✓ | 默认 `qwen` 实时语音；可选 `pipeline` 使用腾讯云识别、DeepSeek 对话与腾讯云播报。两者都接受 Web UI 输入 |
 | LLM Function Calling | ✓ | Tool Registry 生成 schema，参数按 schema 校验 |
-| 预置护理动作 | ✓ | `wave` / `salute`，`hug` 仅 `demo` Profile |
+| 预置护理动作 | ✓ | `wave` / `salute`，`hug` 仅 `demo`、`pipeline` 的隔空演示 |
 | 动作查询与取消 | ✓ | 对话与动作并行，动作期间可继续说话 |
 | MoveIt 技能 | ✓ | `move_arm` 经 `/openarm/execute_skill`，通过 MoveIt 执行 |
 | Web UI | ✓ | 对话记录、动作进度、取消、事件流、文本输入 |
 | 无模型仿真 | ✓ | `scripted` 后端 + 假硬件 |
 | 纯文本对接普通 LLM | ✓ | `chat` 后端，任意 OpenAI 兼容 chat completions |
 | 屏幕表情 | ✓ | `set_face_expression` 通过 ROS 服务切换脸部表情 |
-| 摄像头与视觉理解 | ✓ | Web UI 显示三路本地画面，`camera` 工具按需抓一帧 RGB 图交给模型 |
+| 摄像头与视觉理解 | ✓ | Web UI 显示三路本地画面，`camera` 按需选择 RGB、热像或面部标注图 |
 | 长期记忆 | ✓ | `remember` / `forget`，JSON 文件，会话开始时写进说明 |
 | 呼叫护理人员 | ✓ | `call_caregiver`：Webhook 通知 + Web UI 醒目提示 + 人员确认回执 |
-| 说话时的伴随动作 | 否 | 见[动作类别](#动作类别) |
+| 说话时的伴随动作 | ✓ | `nurse` 语音播放期间的低优先级小幅动作，受空闲、反馈和停止条件约束 |
 
 ## 架构
 
@@ -91,9 +92,9 @@ flowchart LR
     PORTS[["ports.py<br/>协议定义"]]
     CORE --> PORTS
     subgraph ADP["适配器 · 各自只耦合一种外部事物"]
-        B1[backends/qwen · realtime · chat] -.网络.- X1((AI 服务))
+        B1[backends/qwen · pipeline · realtime · chat] -.网络.- X1((AI 服务))
         B2[backends/scripted]
-        B1 -->|仅 Qwen 语音| A[audio/qwen] -.声卡.- X2((Mic/Speaker))
+        B1 -->|语音| A[audio/qwen · stream] -.声卡.- X2((Mic/Speaker))
         RO[robot/*] -.子进程.- X3((护理动作播放器))
         C[robot/camera_client] -.ROS JPEG.- X5((头部相机))
         MM[memory/json_store] -.文件.- X6((memory.json))
@@ -145,6 +146,7 @@ flowchart LR
 
 | Backend | 实现 | 用途 |
 |---|---|---|
+| `PipelineBackend` | DeepSeek Chat Completions、腾讯云实时识别和合成 | 本地断句，模型按需说话，支持纯文字 |
 | `QwenBackend` | Qwen Audio 3.1 或 Omni 实时 WebSocket | 语音与文字多轮对话，服务端 VAD、实时播音、工具调用 |
 | `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 纯文本对话，配合 `--text` |
 | `ChatBackend` | OpenAI 兼容 `/chat/completions`，流式 + tool calling | 纯文本，接任意普通 LLM（只能配合 `--text`） |
@@ -154,7 +156,9 @@ flowchart LR
 
 Qwen 的 Web UI 和终端文字输入作为用户消息 `input_text` 发送，然后请求回复。Audio 3.1 也用这组事件发起问候和即时通知。模型调用工具时，应用按 `call_id` 返回结果，等当前回复结束且该轮结果到齐后再请求续答。
 
-Audio 3.1 会话中，每次调用 `camera` 都用同一工作空间的凭据将一帧新鲜 RGB JPEG 和问题发送给 `qwen3-vl-plus`。工作空间需开通该模型。工具结果的 `observation` 提供文字观察，取图或识别失败返回 `unavailable`，打断或断线后丢弃迟到的观察。Omni 通过原会话接收图像。总览三路画面仅供本地查看。
+`camera` 每次按 `source` 取一张带时间戳、帧龄不超过 1 秒的图。`rgb`（默认）与 `faces` 分别直通原始 JPEG 和 `/thermal_fusion/rgb_faces/compressed` 的标注 JPEG。`thermal` 读取 `/thermal/temperature` 的有符号 16SC1（0.1 °C），按帧内范围生成带摄氏色阶的伪彩 JPEG。可在一轮中分别观察三路。某路缺帧或过期只影响该路。
+
+`pipeline`、DeepSeek `chat` 和 Qwen Audio 3.1 每次观察都将所选画面和问题发送到已配置工作空间的 `qwen3-vl-plus`，将文字观察随结果返回。需开通该视觉模型。未配置、关闭视觉或识别失败时返回 `unavailable`。Omni 沿用原生图像输入。总览不会自动上传画面。
 
 ### Tool Registry
 
@@ -241,23 +245,22 @@ sequenceDiagram
 
 ### Tools
 
-| Tool | 功能 | `nurse` | `demo` | `basic` |
-|---|---|---|---|---|
-| `set_face_expression` | 切换脸部屏幕表情，支持 `eyes`、`serious`、`smile`、`wink`、`think` | ✓ | ✓ | ✓ |
-| `wave` | 双手挥手 | ✓ | ✓ | ✓ |
-| `salute` | 敬礼，参数 `side` | ✓ | ✓ | ✓ |
-| `hug` | 预置环抱动作，仅无人接触演示 | | ✓ | |
-| `get_robot_state` | 空闲/执行、当前动作、进度 | ✓ | ✓ | ✓ |
-| `get_task_status` | 动作任务的阶段和进度 | ✓ | ✓ | ✓ |
-| `cancel_motion` | 取消本会话的待决动作，报告终态或未确认 | ✓ | ✓ | ✓ |
-| `camera` | 头部相机拍一帧，连同用户的问题交给模型 | ✓ | | |
-| `remember` / `forget` | 记住或删除用户明确要求的事实（不含健康信息） | ✓ | | |
-| `call_caregiver` | 通知护理人员，`urgency` 为 `normal` / `urgent` | ✓ | | |
-| `move_arm` | MoveIt 规划到 SRDF 姿态 `home` / `hands_up`，`side` 为 `left` / `right` / `both` | | ✓ | |
+| Tool | 功能 | `nurse` | `demo` | `basic` | `pipeline` |
+|---|---|---|---|---|---|
+| `set_face_expression` | `eyes`、`serious`、`smile`、`wink`、`think` | ✓ | ✓ | ✓ | ✓ |
+| `wave` / `salute` | 双臂挥手、左或右手敬礼 | ✓ | ✓ | ✓ | ✓ |
+| `hug` | 仅限双臂范围无人时的隔空演示 | | ✓ | | ✓ |
+| `get_robot_state` / `get_task_status` / `cancel_motion` | 查询机器人、任务与取消 | ✓ | ✓ | ✓ | ✓ |
+| `camera` | RGB、热像或面部最高温标注图 | ✓ | | | ✓ |
+| `remember` / `forget` | 按明确要求保存或删除普通偏好 | ✓ | | | ✓ |
+| `move_arm` | `home` / `hands_up`，`side` 为 `left` / `right` / `both` | | ✓ | | ✓ |
+| `call_caregiver` | 发出护理通知，可在操作台确认 | ✓（随包角色） | | | |
+| `perform_taiji` | 单独表演太极云手 | ✓ | | | |
+| `dance` | `number` 为 `01` 至 `10` 或整套顺序连演 `all` | | | | ✓ |
 
-Qwen 收到“请让脸部屏幕显示微笑”这类明确的语音或文字指令后，直接通过 `set_face_expression` 提交。当前轮次内相同的模型调用复用提交结果，下一轮再次请求会重新提交。Web UI 的工具结果显示实际提交状态。
+所有角色都能根据情境主动换表情，用户明确要求优先。Qwen 对明确屏幕指令保留本地执行，同轮相同请求复用结果。表情不授权手臂动作。语音和文字都用第一人称。动作受理时说“我向你挥挥手”，忙时说“我还在做上一个动作”，失败时说“我现在没能抬起手”。只有收到终态后才能说完成或已停止。对话中不播报函数名、调用、参数和内部步骤；操作员可在事件流查看细节。
 
-`nurse` 启动时检查 `camera` 的 `CAMERA_TOPIC` 和 `call_caregiver` 的 `CAREGIVER_WEBHOOK_URL`。`demo` 的 `move_arm` 需要 `/openarm/execute_skill`。`basic` 提供语音和基础动作工具，用于没有相机和通知服务的调试与仿真。
+`pipeline` 语音模式向所选角色增加 `speak`。`camera` 需要 `CAMERA_TOPIC`。凡是授权 `call_caregiver` 的角色（含随包 `nurse`）都必须配置 `CAREGIVER_WEBHOOK_URL`，缺少时启动报错。现场定制角色如已删除该权限，可不配置通知服务。`pipeline` 默认角色无需护理通知配置。
 
 ### 呼叫护理人员
 
@@ -274,15 +277,15 @@ sequenceDiagram
     W-->>D: 2xx（或失败）
     D-->>UI: CaregiverCalled（delivered）
     D-->>M: delivered / not_delivered
-    M->>U: “护士已经收到通知” / “请按床头呼叫铃”
+    M->>U: “我已发出呼叫” / “请按床头呼叫铃”
     UI->>D: caregiver_ack
     D-->>M: inject(“护理人员已收到呼叫”, respond)
-    M->>U: “护士正在过来”
+    M->>U: “护理人员已确认收到呼叫”
 ```
 
 通知失败不重试，呼叫保持打开，Web UI 顶部持续提示直到有人点“已响应”。
 
-动作 Tool 只暴露动作名和 `side`。LLM 不能提交关节角、速度、末端坐标或 `speed_scale`；速度由 Profile 决定，动作参数由护理动作播放器的 ROS 参数决定。
+动作 Tool 只暴露预置动作、侧别、姿态或舞蹈编号。LLM 不能提交关节角、速度、末端坐标或 `speed_scale`；速度由 Profile 决定，动作参数由护理动作播放器的 ROS 参数决定。
 
 ### Tool 返回值
 
@@ -290,7 +293,7 @@ sequenceDiagram
 |---|---|
 | 动作开始 | `{"status": "accepted", "task_id": "..."}` |
 | 动作被拒绝 | `{"status": "rejected", "reason": "failed" \| "busy" \| "invalid_goal" \| ..., "message": "..."}` |
-| 取消 | 本会话无目标时返回 `idle`。有目标时返回实际终态、`cancel_rejected` 或 `unconfirmed`。同时有多个待决目标时按 `results` 逐个报告 |
+| 取消 | 本会话无目标时返回 `idle`。有目标时返回实际终态、`cancel_rejected` 或 `unconfirmed`。有待决动作时新动作返回 `busy` |
 | 查询 | 数据本身 |
 
 ### 结果回报
@@ -309,7 +312,7 @@ sequenceDiagram
 | 类别 | 示例 | 调度 |
 |---|---|---|
 | Expressive | 挥手、敬礼 | 仅在空闲时执行 |
-| Idle | 说话时的小幅姿态调整 | V1 不实现 |
+| 说话时的小幅动作 | `nurse` 的 Qwen 或 pipeline 语音 | 仅在实际音频输出及动作条件满足时短暂执行，显式任务优先 |
 
 Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：叠加会破坏预置轨迹已通过的碰撞与限速检查。
 
@@ -318,6 +321,12 @@ Reachy Mini 在头部主动作上叠加说话摆动。双臂不能这样做：�
 ### 护理动作
 
 每个护理任务启动一次 `care_motion_player`，在控制主机上直接发布双臂轨迹。App 读取子进程的进度和结果，关闭其标准输入请求受控停止。应用状态合并本地播放、关节反馈和可选的技能服务状态。进场和放行条件见[护理动作说明](../docs/CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
+
+### 舞蹈
+
+`01` 开门迎客、`02` 太极云手、`03` 彩蝶双飞、`04` 轻舟摇桨、`05` 秧歌摆袖、`06` 小小指挥家、`07` 湖面起浪、`08` 欢乐对鼓、`09` 月下圆舞、`10` 花开送福。`pipeline` 可按编号点选，用户明确要求全套时可选 `all`。`nurse` 只开放 `02`。所有角色均排除“以下犯上”、抓取与递物，模型不能传入轨迹路径。
+
+使用已安装的 `openarm_care_motions/dance_player` 和它的默认 ALSA 输出。低于 0.5 的角色速度上限会拒绝舞蹈。单独点选太极云手按原配乐速度 1.0，其余选择随角色速度取 0.5 或 1.0。排程成功后才报告受理，按音乐标记更新进度，全套需十支依次结束且进程成功退出。取消只向本会话的播放器发送 SIGTERM，按终态报告结果。运行前确认活动范围无人并停用其他控制源。
 
 ### ExecuteSkill（MoveIt 技能）
 
@@ -343,7 +352,7 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 | `voice` | | Qwen 会话音色，留空时使用 `QWEN_VOICE` |
 | `greeting` | | 启动问候，留空时等待用户输入 |
 
-内置 [`nurse`](profiles/nurse/profile.md)（默认）、[`demo`](profiles/demo/profile.md) 和 [`basic`](profiles/basic/profile.md)。
+内置 [`nurse`](profiles/nurse/profile.md)（默认）、[`demo`](profiles/demo/profile.md) 、[`basic`](profiles/basic/profile.md) 和 [`pipeline`](profiles/pipeline/profile.md)。
 
 记住的事实在会话开始时以“## 记住的信息”一节追加在 Profile 正文之后，每条带编号，供 `forget` 使用。会话中新增的事实由工具结果告知模型，下次会话开始时进入说明。
 
@@ -351,10 +360,10 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 
 加载工作区的 `setup.bash` 后，在 `conversation_app/` 运行 `uv run nurse-conversation --backend scripted --profile basic --text`，浏览器打开 `http://<机器人 IP>:7860/`。这个入口可在没有语音服务时查看整车总览。
 
-顶部依次显示 TI2 热成像（按当前帧温度范围着色）、`CAMERA_TOPIC` 的 RGB 原图和融合节点标注人脸框及面部最高温的 RGB 图。需要 ROS 2 `sensor_msgs` 和相应话题的发布节点，热像由浏览器 Canvas 渲染。各路独立更新，帧龄达到 2 秒标为过期，收到新帧后自动恢复。总览只在本地 Web UI 展示，`basic` 或关闭 Agent 视觉时也可用。`--no-ui` 仅在角色启用 `camera` 工具时订阅 RGB。
+顶部依次显示 TI2 热成像（按当前帧温度范围着色）、`CAMERA_TOPIC` 的 RGB 原图和融合节点标注人脸框及面部最高温的 RGB 图。需要 ROS 2 `sensor_msgs` 和相应话题的发布节点，热像由浏览器 Canvas 渲染。各路独立更新，帧龄达到 2 秒标为过期，收到新帧后自动恢复。总览只在本地 Web UI 展示，`basic` 或关闭 Agent 视觉时也可用。`--no-ui` 时，启用 `camera` 的角色仍订阅三路画面。
 
 - 对话记录：用户、机器人、Tool 调用与结果。
-- 动作名称和执行状态。
+- 双臂电源仅供操作员手动控制。点「使能双臂」或「失能双臂」后，两侧驱动均回报本次请求和目标状态才显示已确认。分别查看左右臂反馈，单侧应答、超时或拒绝均不能据此判断双臂已就绪。等待使能时仍可失能；刷新、重连不会发电源请求。动作取消只针对本会话任务。
 - 本会话的启动中、运行中任务可按 ID 取消。页面保留活动任务与最近 50 条终态记录。
 - Profile、可用工具、后端连接状态。
 - 护理人员呼叫：页面顶部醒目横幅（紧急呼叫闪烁），未送达时提示现场人员，点“已响应”确认。
@@ -392,7 +401,7 @@ Conversation App 按 Profile 调用预设动作。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `NURSE_BACKEND` | `qwen` | `qwen` 默认语音，加 `--text` 切换到文字。`chat` 和 `realtime` 需要 `--text`，`scripted` 自动使用文字模式 |
+| `NURSE_BACKEND` | `qwen` | `qwen` 和 `pipeline` 默认语音，加 `--text` 切换到文字。`chat` 和 `realtime` 需要 `--text`，`scripted` 自动使用文字模式 |
 | `QWEN_API_KEY` / `QWEN_WORKSPACE_ID` | — | 也可使用 `DASHSCOPE_API_KEY` / `DASHSCOPE_WORKSPACE_ID`。`QWEN_WS_URL` 可指定工作空间的安全 WebSocket 地址 |
 | `QWEN_MODEL` / `QWEN_REGION` | `qwen-audio-3.1-realtime-flash` / `cn-beijing` | 用于构建工作空间连接地址。显式 `QWEN_WS_URL` 中的模型优先 |
 | `QWEN_VOICE` / `QWEN_VAD` | `longanlingxin_v3.1` 女声 / `server_vad` | Audio 3.1 也支持 `smart_turn_v2`。选用 `qwen3.8-omni-flash-realtime` 时两项留空默认 `Tina` / `semantic_vad_ec`。Profile 中的音色优先 |
@@ -401,10 +410,15 @@ Conversation App 按 Profile 调用预设动作。
 | `QWEN_ACTION_ALLOWLIST` | Profile 手臂动作 | 逗号分隔的手臂动作工具名。`QWEN_ACTIONS_ENABLED=0` 关闭手臂动作，`QWEN_EXPLICIT_COMMANDS_ENABLED=0` 要求模型同时调用匹配的手臂工具。停止与屏幕表情独立生效 |
 | `QWEN_VISION_ENABLED` | `1` | 设为 `0` 时从 Qwen 会话中移除相机工具 |
 | `REALTIME_WS_URL` / `REALTIME_API_KEY` / `REALTIME_MODEL` | — | 远端使用密钥时须用 `wss://`。模型变量为空时沿用 URL 查询参数 |
-| `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` | — | `chat` 使用的模型服务。远端带密钥须 `https://` |
+| `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` | — | `pipeline` 和 `chat` 使用的模型服务。远端带密钥须 `https://` |
+| `PIPELINE_PROFILE` | `pipeline` | `--backend pipeline` 的专用默认角色，优先于 `NURSE_PROFILE`。`--profile` 始终优先 |
+| `TENCENT_APP_ID` / `TENCENT_SECRET_ID` / `TENCENT_SECRET_KEY` | — | 仅 `pipeline` 语音需要，开通实时语音识别与流式语音合成 |
+| `TENCENT_ASR_ENGINE` | `16k_zh_en_2.0` | 识别引擎，可选 `16k_yue`、`16k_zh`、`16k_en` |
+| `INTERRUPT_MODE` | `shadow` | `rules` 只用唤醒规则，`shadow` 额外记录意图判断，`active` 允许判断结果打断播报 |
 | `CHAT_TEMPERATURE` | 服务默认 | 可选 |
 | `CAMERA_TOPIC` | `/head_camera/color/image_raw/compressed` | 与 VR 共享 `openarm_head_camera` 的 JPEG；无帧或帧龄超过 1 s 时工具返回 unavailable |
 | `MEMORY_PATH` | `~/.local/share/nurse_conversation/memory.json` | 长期记忆文件 |
+| `DIALOGUE_LOG_DIR` | `${XDG_STATE_HOME:-~/.local/state}/nurse_conversation/dialogue` | 会话事件 JSONL 目录，可在环境或 `.env` 中覆盖 |
 | `CAREGIVER_WEBHOOK_URL` / `CAREGIVER_WEBHOOK_TOKEN` | — | 呼叫通知 Webhook，见[呼叫护理人员](#呼叫护理人员) |
 | `ROBOT_NAME` | 主机名 | 随呼叫发送，标明是哪台机器人 |
 | `NURSE_PROFILE` | `nurse` | 启动 Profile |
@@ -418,18 +432,60 @@ cd /home/minipc/openarm && source setup.bash
 cd conversation_app
 uv venv --python /usr/bin/python3.12 --system-site-packages
 uv sync --extra audio
-uv run nurse-conversation --backend qwen               # 实时语音及 Web UI
+uv run --extra audio nurse-conversation --backend qwen # 实时语音及 Web UI
 uv run nurse-conversation --text                       # 终端文本输入，无声卡
+uv run --extra audio nurse-conversation --backend pipeline  # 腾讯云语音、DeepSeek、Web UI
+uv run --extra audio nurse-conversation --backend pipeline --profile nurse  # 护理角色
+uv run nurse-conversation --backend pipeline --text    # 无需腾讯云凭据或声卡
+uv run nurse-conversation --backend pipeline --profile basic --text
 uv run nurse-conversation --backend chat --text        # 纯文本接普通 LLM
 uv run nurse-conversation --backend realtime --text    # Realtime 文本对话
 uv run nurse-conversation --profile basic --backend scripted --text
 ```
 
-启动控制链后可用护理动作。启用技能工具的 Profile 还需要技能服务。
+`--backend pipeline` 使用 `CHAT_*` 连接 DeepSeek，按需取图另用 Qwen 工作空间。语音独立使用腾讯云。麦克风和扬声器通过 PortAudio 使用 24 kHz 单声道，必要时在 48 或 44.1 kHz 声卡上重采样。Silero 本地断句，识别上行 16 kHz。语音输入和 Web UI 文字输入共用对话。语音模式中，每次给用户的答复通过模型的一次有效 `speak` 播报。模型只给了文字或播报参数错误时，系统至多再向模型请求一次播报；草稿不会自动朗读。第一块音频交给输出后出现一次字幕，缓冲播放完毕才显示“播放完成”。打断或合成失败后结束这次播报。环境音、回声和应保持的沉默不会产生补播。播报时可说“护士，请停一下”或直接说“停下”，也可在界面输入新问题。停止播报与取消手臂动作分别处理。
+
+默认 `16k_zh_en_2.0` 已用合成录音在同一会话连续识别普通话、英语和口语粤语。每次本地断句开启独立的识别流，模型保留跨轮上下文。相同的短词可能无法辨别语种，可以直接说“接下来都用粤语回答”或“改用英文男声”。后续可再切换；指定 `16k_en`、`16k_yue` 等单语引擎会限制输入语言。音色按每次播报的语言选择，默认为女声。
+
+| 播报语言 | 女声 | 男声 |
+|---|---|---|
+| 普通话 | 501004 月华 | 501005 飞镜 |
+| 英语 | 501009 WeWinny | 501008 WeJames |
+| 粤语 | 404000 云佳妍（广） | 404001 云阿仁（广） |
+
+服务能力与音色名见[腾讯实时语音识别](https://cloud.tencent.com/document/product/1093/48982)和[腾讯云流式语音合成](https://cloud.tencent.com/document/product/1073/92668)。
+
+启动控制链后可用护理动作。`demo` 启动需要技能服务。`pipeline` 角色在执行姿态时检查 `/openarm/execute_skill`，服务缺失时该请求被拒绝，其余能力仍可用。
 
 `qwen` 跟随用户的粤语、普通话或英语，明确指定语言时按要求切换。语音使用 16 kHz 单声道 PCM16 上行和 24 kHz 单声道 PCM16 下行，按 20 ms 分帧。PortAudio 可在 48 kHz 或 44.1 kHz 声卡上重采样。原生 PulseAudio 模式优先使用 `AUDIO_*_DEVICE` 指定的设备名，也可用 `QWEN_INPUT_SOURCE` / `QWEN_OUTPUT_SINK`。
 
 PortAudio 模式需要系统库 `libportaudio2` 和 Python 的 `audio` 额外依赖。板载 ALSA 声卡可设置 `PA_ALSA_PLUGHW=1` 使用格式转换。在本机选择具体设备名或索引，避免单独选择 `sysdefault`。
+
+## 会话日志
+
+正常启动后，终端的 `Web UI` 行给出已经监听的地址和实际端口。控制主机可打开回环地址，其他电脑使用同一可信局域网的地址。`--ui-port 0` 自动选空闲端口，`--no-ui` 不启动网页。
+
+默认终端只打印对话终稿及操作结果，按轮次关联。以下是本地模拟输入的实测摘录（耗时随环境变化）。
+
+```text
+第1轮 用户　你好呀
+第1轮 助手　你好，今天想聊什么？
+第2轮 用户　你现在是什么状态？
+第2轮 机器人状态 离线 0.00s
+第2轮 助手　我在这里。
+```
+
+语音排查时，先看 `腾讯 STT` 是否给出用户终稿，再看 `DeepSeek 生成` 或 `补全播报`，最后核对 `腾讯 TTS` 的播放完成、已打断或失败。助手字幕表示已开始输出，并不保证整句播完。模型生成失败时检查 `CHAT_*` 及 HTTP 状态；语音合成失败时检查腾讯合成权限、音色和播放设备。动作受理与异步完成、取消或失败共用任务编号。操作员看到的诊断不会被朗读。
+
+所有后端、角色以及 `--no-ui` 均启用磁盘记录。每次运行创建独立的 `dialogue-<32位会话ID>-00001.jsonl`，以 UTF-8 逐行追加。下一条记录会使文件超过 16 MiB 时另开一卷，单条记录保持完整。历史文件一直保留。新建的日志目录权限为 `0700`，文件为 `0600`。文件含真实对话、偏好和照护信息，请按使用场所的授权与留存要求管理。
+
+每行含 UTC `ts`、`session_id`、`event`。会话事件另含 `backend`、`turn`（0 为开场）。分析时按 `model_id` 关联模型请求、结果和输出，按 `call_id`、`name` 关联工具请求与结构化 `result`，按 `task_id` 关联异步动作终态。工具的提供方 ID 与本地执行 ID 不同时，Qwen 返回记录提供 `execution_id`。`duration_ms` 使用单调时钟。`transcript` 只收录对用户展示的终稿。模型的 `text` 或 `partial_text` 单独记录，发声和播放完成以 `playback_result`、`speak` 结果为准。
+
+`model_start/result` 覆盖回复、语音识别、打断判定、补全播报、视觉观察和逐段合成。`provider_tool_start/result` 可包含适配器本地拒绝、纠错或合并的调用，`tool_start/result` 表示进入工具执行。`motion_result` 记录完成、失败、拒绝、取消或停稳未确认。`camera` 可包含 `source`、`capture_id`、`observation`。日志过滤媒体、授权头、凭据、签名 URL 和推理字段。只有开始记录、缺少 `session_end` 或状态为 `incomplete` 时，结果未知。`late_response` 保留打断后到达的提供方终态。
+
+网页「Agent 对话」标题旁的「对话日志」显示此目录内所有会话和分卷的总文件长度（字节，含换行，按 1024 进位）。悬停可看准确字节数。后台线程启动时读取文件长度，每次成功写入后累加，每 5 秒核对其他进程的文件。符号链接、ROS、Orbbec、Codex 和长期记忆文件均排除。操作台通过现有 `/ws` 获取初始值和变化值，每秒至多刷新一次。该接口只提供汇总，不提供历史文件下载。
+
+磁盘错误会在终端和网页提示，后台线程每秒重试。采集和控制继续运行。等待写盘的队列可容纳 4096 条，满时计数并提示丢失，恢复后写入 `storage_loss`。正常关闭会排空队列，最多等待写线程 3 秒。强制终止或持续磁盘故障可能留下未写入的记录，突然断电还可能留下不完整的最后一行。
 
 ## 仿真测试
 
@@ -457,7 +513,7 @@ conversation_app/
 ├── Readme.md
 ├── pyproject.toml
 ├── .env.example
-├── profiles/{nurse,demo,basic}/profile.md
+├── profiles/{nurse,demo,basic,pipeline}/profile.md
 ├── src/nurse_conversation/
 │   ├── main.py                  # 装配：唯一同时导入核心与适配器
 │   ├── config.py
@@ -470,8 +526,8 @@ conversation_app/
 │   ├── assistance.py            # 核心：护理人员呼叫与确认
 │   ├── captures.py              # 核心：最近 10 张相机画面
 │   ├── tools/                   # 核心：core.py registry.py + 每个 Tool 一个文件
-│   ├── backends/                # 适配器：qwen.py realtime.py chat.py scripted.py
-│   ├── audio/                   # 适配器：qwen.py
+│   ├── backends/                # 适配器：qwen.py pipeline.py realtime.py chat.py scripted.py
+│   ├── audio/                   # 适配器：qwen.py stream.py vad.py
 │   ├── robot/                   # 适配器：care_player.py、motion_client.py、state_client.py、camera_client.py、face_client.py、ros.py
 │   ├── memory/                  # 适配器：json_store.py
 │   ├── caregiver/               # 适配器：webhook.py
