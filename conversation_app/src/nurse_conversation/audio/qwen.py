@@ -5,15 +5,7 @@ from contextlib import suppress
 
 import numpy as np
 
-
-def convert(pcm, rate, target, channels=1):
-    if rate == target and channels == 1:
-        return pcm
-    samples = np.frombuffer(pcm, dtype="<i2")
-    if channels == 2:
-        samples = samples.reshape(-1, 2).mean(axis=1)
-    positions = np.arange(round(len(samples) * target / rate)) * rate / target
-    return np.interp(positions, np.arange(len(samples)), samples).round().astype("<i2").tobytes()
+from ..pcm import convert
 
 
 class QwenAudio:

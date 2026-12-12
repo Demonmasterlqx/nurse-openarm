@@ -8,12 +8,18 @@ dependencies = [
     "httpx>=0.27",
     "jsonschema>=4.23",
     "numpy>=1.26",
+    "pillow>=10.1",
     "python-dotenv>=1.0",
     "websockets>=13",
 ]
 
 [project.optional-dependencies]
-audio = ["sounddevice>=0.5"]
+audio = [
+    "sounddevice>=0.5",
+    "onnxruntime>=1.19",
+    "opencc-python-reimplemented>=0.1.7,<0.2",
+    "websocket-client>=1.8,<2",
+]
 
 [dependency-groups]
 dev = [
@@ -32,7 +38,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build]
-exclude = [".env*", "!/.env.example", "*.log", "*.pyc"]
+exclude = [".env*", "!/.env.example", "*.log", "dialogue-*.jsonl", "*.pyc"]
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src/nurse_conversation", "profiles", "tests", "docs", "Readme.md", "uv.lock", ".env.example"]
