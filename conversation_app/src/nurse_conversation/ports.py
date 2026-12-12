@@ -208,6 +208,15 @@ class CameraPort(Protocol):
 
 
 @dataclass(frozen=True)
+class SensorFrame:
+    data: bytes
+    stamp_ns: int
+    received_ns: int
+    width: int = 0  # Only raw thermal frames need dimensions on the wire.
+    height: int = 0
+
+
+@dataclass(frozen=True)
 class MemoryFact:
     fact_id: str
     text: str

@@ -93,6 +93,7 @@ class Config:
     ui_host: str
     ui_port: int
     ui_origins: tuple[str, ...]
+    ui_sensor_source_label: str
 
 
 def load_config(argv: list[str] | None = None) -> Config:
@@ -146,6 +147,7 @@ def load_config(argv: list[str] | None = None) -> Config:
         ui_host=env("UI_HOST", "0.0.0.0"),
         ui_port=args.ui_port if args.ui_port is not None else int(env("UI_PORT", "7860")),
         ui_origins=tuple(o.strip() for o in env("UI_ALLOWED_ORIGINS", "").split(",") if o.strip()),
+        ui_sensor_source_label=(env("UI_SENSOR_SOURCE_LABEL") or "").strip(),
     )
     for origin in config.ui_origins:
         parts = urlsplit(origin)

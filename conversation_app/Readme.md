@@ -36,7 +36,7 @@
 | 无模型仿真 | ✓ | `scripted` 后端 + 假硬件 |
 | 纯文本对接普通 LLM | ✓ | `chat` 后端，任意 OpenAI 兼容 chat completions |
 | 屏幕表情 | ✓ | `set_face_expression` 通过 ROS 服务切换脸部表情 |
-| 摄像头与视觉理解 | ✓ | `camera` 工具抓一帧交给模型，Web UI 显示所拍画面 |
+| 摄像头与视觉理解 | ✓ | Web UI 显示三路本地画面，`camera` 工具按需抓一帧 RGB 图交给模型 |
 | 长期记忆 | ✓ | `remember` / `forget`，JSON 文件，会话开始时写进说明 |
 | 呼叫护理人员 | ✓ | `call_caregiver`：Webhook 通知 + Web UI 醒目提示 + 人员确认回执 |
 | 说话时的伴随动作 | 否 | 见[动作类别](#动作类别) |
@@ -347,7 +347,9 @@ OpenPI 等学习策略可以实现同一 `ExecuteSkill` 契约（或新增技能
 
 ## Web UI
 
-浏览器打开 `http://<机器人 IP>:7860/`。
+加载工作区的 `setup.bash` 后，在 `conversation_app/` 运行 `uv run nurse-conversation --backend scripted --profile basic --text`，浏览器打开 `http://<机器人 IP>:7860/`。这个入口可在没有语音服务时查看整车总览。
+
+顶部依次显示 TI2 热成像（按当前帧温度范围着色）、`CAMERA_TOPIC` 的 RGB 原图和融合节点标注人脸框及面部最高温的 RGB 图。需要 ROS 2 `sensor_msgs` 和相应话题的发布节点，热像由浏览器 Canvas 渲染。各路独立更新，帧龄达到 2 秒标为过期，收到新帧后自动恢复。总览只在本地 Web UI 展示，`basic` 或关闭 Agent 视觉时也可用。`--no-ui` 仅在角色启用 `camera` 工具时订阅 RGB。
 
 - 对话记录：用户、机器人、Tool 调用与结果。
 - 动作名称和执行状态。
@@ -405,6 +407,7 @@ Conversation App 按 Profile 调用预设动作。
 | `NURSE_PROFILE` | `nurse` | 启动 Profile |
 | `AUDIO_INPUT_DEVICE` / `AUDIO_OUTPUT_DEVICE` | 系统默认 | 声卡名或索引 |
 | `UI_HOST` / `UI_PORT` | `0.0.0.0` / `7860` | Web UI |
+| `UI_SENSOR_SOURCE_LABEL` | 空 | 图像区的可选来源说明，如 `样例回放 · 合成热像`。只改变显示文字，数据始终取自 ROS |
 | `UI_ALLOWED_ORIGINS` | UI 自身来源 | 逗号分隔的操作台完整来源，含协议和非默认端口 |
 
 ```bash
@@ -472,7 +475,7 @@ conversation_app/
 │   └── ui/
 │       ├── PROTOCOL.md          # 前后端约定
 │       ├── server.py            # 适配器
-│       └── static/              # 前端：index.html app.js style.css
+│       └── static/              # 前端：index.html app.js sensors.js style.css
 └── tests/
 ```
 

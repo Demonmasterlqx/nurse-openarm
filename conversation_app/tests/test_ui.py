@@ -1,14 +1,14 @@
 import asyncio
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import quickjs
-from aiohttp import WSServerHandshakeError, WSMsgType, web
+from aiohttp import WSMsgType, WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
-
 from nurse_conversation import events, ports
 from nurse_conversation.captures import CaptureLog
 from nurse_conversation.event_bus import EventBus
@@ -16,7 +16,7 @@ from nurse_conversation.profile import load_profile
 from nurse_conversation.ui.server import UiServer
 
 
-def ui(origins=()):
+def ui(origins=(), **options):
     state = SimpleNamespace(
         latest=lambda: ports.RobotState("executing", "wave", "external", 0.5)
     )
@@ -34,8 +34,77 @@ def ui(origins=()):
         load_profile(profiles, "nurse"),
         "scripted",
         True,
-        origins, SimpleNamespace(facts=lambda: []), CaptureLog(), None,
+        origins, SimpleNamespace(facts=lambda: []), CaptureLog(), None, **options,
     )
+
+
+async def test_overview_frames_expire_independently_and_keep_camera_capture_separate():
+    from nurse_conversation.robot.camera_client import CameraClient
+    from rclpy.time import Time
+    from sensor_msgs.msg import CompressedImage
+
+    ros = Mock()
+    clock = ros.node.get_clock.return_value
+    clock.now.return_value = Time(seconds=11)
+    camera = CameraClient(ros, "/custom/rgb", overview=True)
+    topics = {call.args[1]: call.args[2] for call in ros.node.create_subscription.call_args_list}
+    assert len(ros.node.create_subscription.call_args_list) == len(topics) == 3
+    server = ui(sensor_frame=camera.frame, sensor_source_label="样例 <回放>")
+    async with TestClient(TestServer(server.app)) as client:
+        index = await client.get("/")
+        page = await index.text()
+        assert index.headers["Cache-Control"] == "no-store" and "样例 &lt;回放&gt;" in page
+        assert all(f"/static/{asset}?v=" in page for asset in ("app.js", "style.css", "sensors.js"))
+        missing = await client.get("/sensors/faces")
+        assert missing.status == 204 and missing.headers["X-Frame-State"] == "missing"
+
+        rgb = CompressedImage(data=b"\xff\xd8rgb\xff\xd9")
+        rgb.header.stamp.sec = 11
+        topics["/custom/rgb"](rgb)
+        faces = CompressedImage(data=b"\xff\xd8face_max_c\xff\xd9")
+        faces.header.stamp.sec = 10
+        topics["/thermal_fusion/rgb_faces/compressed"](faces)
+        etags = {}
+        for name, image in (("rgb", rgb), ("faces", faces)):
+            response = await client.get(f"/sensors/{name}")
+            assert response.content_type == "image/jpeg" and await response.read() == bytes(image.data)
+            assert response.headers["Cache-Control"] == "no-store"
+            etags[name] = response.headers["ETag"]
+        headers = {"If-None-Match": etags["faces"]}
+        assert (await client.get("/sensors/faces", headers=headers)).status == 304
+        assert await camera.capture_jpeg() == bytes(rgb.data)
+        clock.now.return_value = Time(seconds=12)
+        stale = await client.get("/sensors/faces", headers=headers)
+        assert stale.status == 204 and stale.headers["X-Frame-State"] == "stale"
+        assert (await client.get("/sensors/rgb")).status == 200
+        faces.header.stamp.sec = 12
+        topics["/thermal_fusion/rgb_faces/compressed"](faces)
+        assert (await client.get("/sensors/faces", headers=headers)).status == 200
+        clock.now.return_value = Time(seconds=12, nanoseconds=1)
+        with pytest.raises(ports.CameraUnavailable):
+            await camera.capture_jpeg()
+
+
+@pytest.mark.parametrize("big_endian", [False, True])
+async def test_overview_thermal_preserves_signed_tenths_without_row_padding(big_endian):
+    from nurse_conversation.robot.camera_client import CameraClient
+    from rclpy.time import Time
+    from sensor_msgs.msg import Image
+
+    ros = Mock()
+    ros.node.get_clock.return_value.now.return_value = Time(seconds=21)
+    camera = CameraClient(ros, "/custom/rgb", overview=True)
+    topics = {call.args[1]: call.args[2] for call in ros.node.create_subscription.call_args_list}
+    pixels = (-37, 0, 258, 365)
+    image = Image(width=2, height=2, encoding="16SC1", is_bigendian=int(big_endian), step=6)
+    image.header.stamp.sec = 21
+    image.data = struct.pack((">" if big_endian else "<") + "hh2xhh2x", *pixels)
+    topics["/thermal/temperature"](image)
+    async with TestClient(TestServer(ui(sensor_frame=camera.frame).app)) as client:
+        response = await client.get("/sensors/thermal")
+        assert response.headers["X-Frame-Width"] == response.headers["X-Frame-Height"] == "2"
+        assert await response.read() == struct.pack("<4h", *pixels)
+        assert (await client.get("/sensors/rgb")).status == 204
 
 
 @pytest.mark.parametrize("configured", [False, True])

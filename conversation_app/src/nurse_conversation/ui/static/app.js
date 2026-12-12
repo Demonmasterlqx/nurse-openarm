@@ -12,7 +12,22 @@ const STATUS_TEXT = {
 const PHASE_TEXT = { entering: "进入休息位", planning: "规划中", executing: "执行", stopping: "停止中" };
 const SIDE_TEXT = { left: "左", right: "右", both: "双侧" };
 const MOTION_TEXT = {
-  pose_home: "回到休息姿态", pose_hands_up: "举手",
+  wave: "挥手", salute: "敬礼", hug: "环抱演示", pose_home: "回到休息姿态", pose_hands_up: "举手",
+};
+const TOOL_TEXT = {
+  ...MOTION_TEXT, move_arm: "手臂定位", cancel_motion: "取消动作", set_face_expression: "切换表情",
+  get_robot_state: "机器人状态", get_task_status: "任务查询", camera: "相机拍照",
+  remember: "记住信息", forget: "删除记忆", call_caregiver: "呼叫护理员",
+};
+const EVENT_TEXT = {
+  BackendStatus: "后端状态", RobotStateChanged: "机器人状态", ResponseError: "回复错误",
+  TranscriptDelta: "对话", UserSpeechStarted: "用户开口", UserSpeechEnded: "用户停声",
+  AssistantSpeechStarted: "开始播报", AssistantSpeechEnded: "停止播报",
+  ToolCallRequested: "工具调用", ToolCallFinished: "工具结果", CameraCaptured: "相机拍照",
+  MotionStarting: "动作启动", MotionAccepted: "动作受理", MotionProgress: "动作进度",
+  MotionCompleted: "动作完成", MotionCanceled: "动作取消", MotionFailed: "动作失败",
+  MotionRejected: "动作拒绝", SafetyTriggered: "安全保护", MemoryChanged: "记忆更新",
+  CaregiverCalled: "呼叫护理员", CaregiverAcknowledged: "护理员已确认", UiError: "界面错误",
 };
 const ROBOT_TEXT = { idle: "空闲", executing: "执行中", stopping: "停止中", offline: "离线" };
 const BAD_EVENTS = new Set(["MotionFailed", "MotionRejected", "SafetyTriggered"]);
@@ -36,10 +51,10 @@ let retry = 0;
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws`);
-  ws.onopen = () => { retry = 0; chip("chip-link", "ok", "UI 已连接"); };
+  ws.onopen = () => { retry = 0; chip("chip-link", "ok", "界面已连接"); };
   ws.onmessage = (m) => handle(JSON.parse(m.data));
   ws.onclose = () => {
-    chip("chip-link", "bad", "UI 断开，重连中");
+    chip("chip-link", "bad", "界面断开，重连中");
     $("cancel").disabled = true;
     $("send").disabled = true;
     $("delivery").textContent = "连接断开，草稿已保留";
@@ -71,10 +86,13 @@ function handle(msg) {
 // ---------------------------------------------------------------- snapshot
 
 function applySnapshot(s) {
-  $("profile-name").textContent = s.profile.name;
-  $("profile-speed").textContent = s.profile.speed_scale;
-  $("backend-name").textContent = s.backend.name + (s.text_mode ? " · 文本模式" : "");
-  $("tools").replaceChildren(...s.profile.tools.map((t) => el("li", {}, t)));
+  const profile = { basic: "基础", nurse: "护理助手", demo: "演示" }[s.profile.name];
+  $("profile-name").textContent = profile ? `${profile} · ${s.profile.name}` : s.profile.name;
+  $("profile-speed").textContent = `${s.profile.speed_scale}×`;
+  $("backend-name").textContent = s.backend.name + (s.text_mode ? " · 文本" : " · 语音");
+  $("chip-speech").hidden = s.text_mode;
+  $("text").placeholder = s.backend.name === "scripted" ? "输入消息或指令，如 /wave" : "输入消息或操作指令";
+  $("tools").replaceChildren(...s.profile.tools.map(t => el("li", { title: t }, TOOL_TEXT[t] || t)));
   setBackend(s.backend.connected, s.backend.detail);
   setRobot(s.robot);
 
@@ -121,6 +139,7 @@ function applyEvent(e) {
       addNote("tool", `← ${e.name}: ${compact(e.result)}`, e.t);
       break;
     case "MotionStarting":
+      $("cancel-result").textContent = "";
       putTask({ task_id: e.task_id, motion: e.motion, side: e.side, status: "starting",
                 phase: "", progress: 0, message: "", started_at: e.t, finished_at: null });
       break;
@@ -182,6 +201,8 @@ function applyEvent(e) {
 // ---------------------------------------------------------------- transcript
 
 function upsertTranscript(role, itemId, text, final, t, replace = false) {
+  const list = $("transcript");
+  const follow = nearBottom(list);
   let item = state.items.get(itemId);
   if (!item) {
     const meta = el("span", { class: "meta" }, `${roleName(role)} · ${clock(t)}`);
@@ -189,11 +210,12 @@ function upsertTranscript(role, itemId, text, final, t, replace = false) {
     const li = el("li", { class: `msg ${role}` }, meta, body);
     item = { el: li, body, text: "" };
     state.items.set(itemId, item);
-    appendScrolled($("transcript"), li);
+    list.append(li);
   }
   item.text = final || replace ? text : item.text + text;
   item.body.textContent = item.text;
   item.el.classList.toggle("partial", !final);
+  if (follow) list.scrollTop = list.scrollHeight;
 }
 
 function addNote(kind, text, t) {
@@ -235,6 +257,7 @@ function renderCalls() {
   });
   box.replaceChildren(...rows);
   box.hidden = rows.length === 0;
+  if (rows.length && $("viewer").open) $("viewer").close();
 }
 
 function closeCall(id) {
@@ -320,7 +343,7 @@ function setBackend(connected, detail) {
 function setRobot(r) {
   state.robot = r;
   $("robot-state").textContent = ROBOT_TEXT[r.state] || r.state;
-  $("robot-motion").textContent = r.motion || "—";
+  $("robot-motion").textContent = MOTION_TEXT[r.motion] || r.motion || "—";
   const cls = r.state === "offline" ? "bad" : r.state === "idle" ? "ok" : r.state === "stopping" ? "warn" : "live";
   chip("chip-robot", cls, `机器人 ${ROBOT_TEXT[r.state] || r.state}`);
   updateCancel();
@@ -353,8 +376,9 @@ function chip(id, cls, text) {
 
 function logLine(e, cls) {
   const { kind, t, ...rest } = e;
+  const detail = kind === "TranscriptDelta" ? `${roleName(e.role)} · ${e.text}` : compact(rest);
   const li = el("li", { class: cls }, el("time", {}, clock(t)),
-    el("span", {}, el("span", { class: "k" }, kind), " ", compact(rest)));
+    el("span", {}, el("span", { class: "k", title: kind }, EVENT_TEXT[kind] || kind), " ", detail));
   const log = $("events");
   appendScrolled(log, li);
   while (log.children.length > MAX_EVENTS) log.firstElementChild.remove();
@@ -369,8 +393,12 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
+function nearBottom(list) {
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+}
+
 function appendScrolled(list, child) {
-  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  const atBottom = nearBottom(list);
   list.append(child);
   if (atBottom) list.scrollTop = list.scrollHeight;
 }
@@ -385,6 +413,16 @@ function compact(obj) {
 }
 
 // ---------------------------------------------------------------- input
+
+for (const tab of $("tabs").children) {
+  tab.addEventListener("click", () => {
+    for (const button of $("tabs").children) {
+      button.setAttribute("aria-pressed", button === tab);
+      $(button.getAttribute("aria-controls")).hidden = button !== tab;
+    }
+    $("events").scrollTop = $("events").scrollHeight;
+  });
+}
 
 $("composer").addEventListener("submit", (ev) => {
   ev.preventDefault();

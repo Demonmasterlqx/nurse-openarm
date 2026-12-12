@@ -96,7 +96,10 @@ async def run(config: Config) -> None:
         resources.push_async_callback(backend.close)
         tasks = TaskManager(motion_ports, bus, profile.speed_scale, backend.inject)
         captures = CaptureLog()
-        camera = CameraClient(ros, config.camera_topic) if "camera" in profile.tools else None
+        enable_camera = "camera" in profile.tools
+        camera = None
+        if config.ui or enable_camera:
+            camera = CameraClient(ros, config.camera_topic, overview=config.ui)
         face = FaceClient(ros) if "set_face_expression" in profile.tools else None
         assistance = None
         if config.caregiver_webhook_url:
@@ -106,7 +109,8 @@ async def run(config: Config) -> None:
             resources.push_async_callback(caregiver.close)
             assistance = AssistanceDesk(caregiver, bus, backend.inject)
         ctx = ToolContext(
-            tasks, state, bus, camera, captures, backend.attach_image, memory, assistance,
+            tasks, state, bus, camera if enable_camera else None,
+            captures, backend.attach_image, memory, assistance,
             face=face,
         )
         resources.push_async_callback(tasks.close)
@@ -128,6 +132,8 @@ async def run(config: Config) -> None:
                     memory,
                     captures,
                     assistance,
+                    sensor_frame=camera.frame,
+                    sensor_source_label=config.ui_sensor_source_label,
                 )
                 workers.append(group.create_task(ui.run()))
             if config.text_mode:

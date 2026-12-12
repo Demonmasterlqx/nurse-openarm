@@ -3,77 +3,110 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Nurse Conversation</title>
+  <title>整车总览 · OpenArm</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header class="bar">
-    <div class="brand">Nurse Conversation</div>
-    <div class="chips">
-      <span class="chip" id="chip-link"><i class="dot"></i><span>UI</span></span>
-      <span class="chip" id="chip-backend"><i class="dot"></i><span>Backend</span></span>
-      <span class="chip" id="chip-robot"><i class="dot"></i><span>Robot</span></span>
-      <span class="chip" id="chip-speech"><i class="dot"></i><span>—</span></span>
+    <div class="bar-content">
+      <div class="brand"><i aria-hidden="true"></i>OpenArm</div>
+      <h1>整车总览</h1>
+      <div class="chips">
+        <span class="chip" id="chip-link"><i class="dot"></i><span>界面连接中</span></span>
+        <span class="chip" id="chip-backend"><i class="dot"></i><span>后端连接中</span></span>
+        <span class="chip" id="chip-robot"><i class="dot"></i><span>机器人状态未知</span></span>
+      </div>
     </div>
   </header>
 
-  <section id="calls" class="calls" aria-live="assertive" hidden></section>
-
   <main class="layout">
-    <section class="panel conversation">
-      <h2>对话</h2>
-      <ol id="transcript" class="transcript" aria-live="polite"></ol>
-      <form id="composer" class="composer">
-        <input id="text" type="text" autocomplete="off" placeholder="输入文字作为一轮用户输入，scripted 后端可用 /wave、/salute side=left">
-        <button id="send" type="submit" disabled>发送</button>
-      </form>
-      <span id="delivery" role="status"></span>
+    <section id="calls" class="calls" aria-live="assertive" hidden></section>
+    <section class="sensors" aria-label="传感器画面">
+      <div id="sensor-source"><!--sensor_source--></div>
+      <article class="panel sensor" id="thermal" data-state="missing">
+        <div class="panel-head">
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0Z M12 9v9 M18 6h2 M18 10h2"/><circle cx="12" cy="18" r="1"/></svg>TI2 热成像</h2>
+          <span class="frame-status" role="status">无画面</span>
+          <button class="zoom" aria-haspopup="dialog" aria-label="放大 TI2 热成像">放大</button>
+        </div>
+        <div class="viewport"><canvas aria-label="TI2 原始温度伪彩图"></canvas><span>等待热像数据</span></div>
+        <div class="frame-meta scale"><span id="low">— °C</span><i></i><span id="high">— °C</span></div>
+      </article>
+      <article class="panel sensor" id="rgb" data-state="missing">
+        <div class="panel-head">
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 6h3l2-3h6l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></svg>RGB 原图</h2>
+          <span class="frame-status" role="status">无画面</span>
+          <button class="zoom" aria-haspopup="dialog" aria-label="放大 RGB 原图">放大</button>
+        </div>
+        <div class="viewport"><canvas aria-label="头部相机原图"></canvas><span>等待相机数据</span></div>
+        <div class="frame-meta"><span>— × —</span><time>尚未更新</time></div>
+      </article>
+      <article class="panel sensor" id="faces" data-state="missing">
+        <div class="panel-head">
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3 M16 3h3a2 2 0 0 1 2 2v3 M21 16v3a2 2 0 0 1-2 2h-3 M8 21H5a2 2 0 0 1-2-2v-3 M8 9v2 M16 9v2 M8 15q4 4 8 0"/></svg>RGB 人脸面温</h2>
+          <span class="frame-status" role="status">无画面</span>
+          <button class="zoom" aria-haspopup="dialog" aria-label="放大 RGB 人脸面温">放大</button>
+        </div>
+        <div class="viewport"><canvas aria-label="融合节点标注的人脸框和面部最高温"></canvas><span>等待融合数据</span></div>
+        <div class="frame-meta"><span>— × —</span><time>尚未更新</time></div>
+      </article>
     </section>
 
-    <aside class="side">
-      <section class="panel">
-        <h2>机器人</h2>
-        <dl class="kv">
-          <dt>状态</dt><dd id="robot-state">—</dd>
-          <dt>当前动作</dt><dd id="robot-motion">—</dd>
-        </dl>
+    <section class="panel console" aria-label="Agent 操作区">
+      <section class="conversation">
+        <div class="panel-head">
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-7l-6 4Z M7 9h10 M7 13h6"/></svg>Agent 对话</h2>
+          <span id="backend-name"></span>
+          <span class="chip" id="chip-speech"><i class="dot"></i><span></span></span>
+        </div>
+        <ol id="transcript" class="transcript" aria-live="polite"></ol>
+        <form id="composer" class="composer">
+          <input id="text" type="text" aria-label="发送给 Agent" autocomplete="off" placeholder="输入消息或操作指令">
+          <button id="send" type="submit" disabled>发送<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m21 3-7 18-3-8-8-3 18-7Z M11 13 21 3"/></svg></button>
+        </form>
+        <span id="delivery" role="status"></span>
       </section>
 
-      <section class="panel">
+      <section class="motion">
         <div class="panel-head">
-          <h2>动作任务</h2>
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>动作任务</h2>
           <button id="cancel" class="danger" disabled>取消动作</button>
         </div>
+        <dl class="kv robot">
+          <dt>机器人状态</dt><dd id="robot-state">—</dd>
+          <dt>当前动作</dt><dd id="robot-motion">—</dd>
+        </dl>
         <span id="cancel-result" role="status"></span>
         <div id="current" class="current empty">无进行中的动作</div>
         <ol id="tasks" class="tasks"></ol>
       </section>
 
-      <section class="panel">
-        <h2>Profile</h2>
-        <dl class="kv">
-          <dt>名称</dt><dd id="profile-name">—</dd>
-          <dt>速度系数</dt><dd id="profile-speed">—</dd>
-          <dt>后端</dt><dd id="backend-name">—</dd>
-        </dl>
-        <ul id="tools" class="tools"></ul>
-      </section>
-
-      <section class="panel">
-        <h2>记住的信息</h2>
-        <ul id="memory" class="memory"></ul>
-      </section>
-
-      <section class="panel events">
-        <div class="panel-head">
-          <h2>事件</h2>
+      <section class="details" aria-label="会话详情">
+        <nav id="tabs" class="tabs" aria-label="详情切换">
+          <button aria-controls="profile-panel" aria-pressed="true">角色与工具</button>
+          <button aria-controls="memory-panel" aria-pressed="false">记忆</button>
+          <button aria-controls="event-panel" aria-pressed="false">事件</button>
+        </nav>
+        <section id="profile-panel">
+          <dl class="kv">
+            <dt>角色</dt><dd id="profile-name">—</dd>
+            <dt>速度系数</dt><dd id="profile-speed">—</dd>
+          </dl>
+          <h3>可用工具</h3>
+          <ul id="tools" class="tools"></ul>
+        </section>
+        <section id="memory-panel" hidden>
+          <ul id="memory" class="memory"></ul>
+        </section>
+        <section id="event-panel" hidden>
           <label class="toggle"><input id="show-progress" type="checkbox"> 显示流式事件</label>
-        </div>
-        <ol id="events" class="event-log"></ol>
+          <ol id="events" class="event-log"></ol>
+        </section>
       </section>
-    </aside>
+    </section>
   </main>
-
+  <dialog id="viewer" aria-label="放大画面"></dialog>
   <script src="/static/app.js"></script>
+  <script src="/static/sensors.js"></script>
 </body>
 </html>

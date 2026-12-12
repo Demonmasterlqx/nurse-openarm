@@ -1,7 +1,9 @@
 import asyncio
 import json
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict
+from html import escape
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -11,12 +13,12 @@ from ..assistance import AssistanceDesk
 from ..captures import CaptureLog
 from ..conversation_handler import ConversationHandler
 from ..event_bus import EventBus
-from ..ports import MemoryPort, RobotStatePort
+from ..ports import MemoryPort, RobotStatePort, SensorFrame
 from ..profile import Profile
 from ..task_manager import TaskManager
 
-
 MAX_CLIENT_EVENTS = 256
+FRAME_TTL_MS = 2000
 
 
 class UiServer:
@@ -35,6 +37,9 @@ class UiServer:
         memory: MemoryPort,
         captures: CaptureLog,
         assistance: AssistanceDesk | None,
+        *,
+        sensor_frame: Callable[[str], tuple[SensorFrame, int] | None] | None = None,
+        sensor_source_label: str = "",
     ) -> None:
         self.memory, self.captures, self.assistance = memory, captures, assistance
         self.host, self.port = host, port
@@ -48,9 +53,38 @@ class UiServer:
         self.speech = dict(user=False, assistant=False)
         static = Path(__file__).with_name("static")
         self.app = web.Application()
+        assets = self.app.router.add_static("/static/", static, append_version=True)
+        page = (static / "index.html").read_text(encoding="utf-8")
+        for filename in ("style.css", "app.js", "sensors.js"):
+            page = page.replace(f"/static/{filename}", str(assets.url_for(filename=filename)))
+        page = page.replace("<!--sensor_source-->", escape(sensor_source_label))
 
         async def index(request):
-            return web.FileResponse(static / "index.html")
+            return web.Response(
+                text=page, content_type="text/html", headers={"Cache-Control": "no-store"}
+            )
+
+        async def sensor(request):
+            name = request.match_info["name"]
+            latest = sensor_frame(name) if sensor_frame else None
+            headers = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+            if latest is None:
+                return web.Response(status=204, headers={**headers, "X-Frame-State": "missing"})
+            frame, age_ns = latest
+            age_ms = age_ns // 1_000_000
+            if age_ms >= FRAME_TTL_MS:
+                return web.Response(status=204, headers={**headers, "X-Frame-State": "stale"})
+            headers["ETag"] = f'"{frame.received_ns}"'
+            headers["X-Frame-Age-Ms"] = str(age_ms)
+            headers["X-Frame-TTL-Ms"] = str(FRAME_TTL_MS - age_ms)
+            if request.headers.get("If-None-Match") == headers["ETag"]:
+                return web.Response(status=304, headers=headers)
+            content_type = "image/jpeg"
+            if name == "thermal":
+                content_type = "application/octet-stream"
+                headers["X-Frame-Width"] = str(frame.width)
+                headers["X-Frame-Height"] = str(frame.height)
+            return web.Response(body=frame.data, content_type=content_type, headers=headers)
 
         async def camera(request):
             jpeg = self.captures.get(request.match_info["capture_id"])
@@ -61,9 +95,9 @@ class UiServer:
             )
 
         self.app.router.add_get("/camera/{capture_id}.jpg", camera)
+        self.app.router.add_get("/sensors/{name:thermal|rgb|faces}", sensor)
         self.app.router.add_get("/", index)
         self.app.router.add_get("/ws", self.websocket)
-        self.app.router.add_static("/static/", static)
         bus.add_listener(self.broadcast)
 
     def snapshot(self):

@@ -1,13 +1,25 @@
 # Web UI 协议
 
-前端（`static/`，Claude 维护）与后端（`server.py`，codex 实现）之间的唯一约定。改动本文件即协议变更，两侧同时修改。
+前端 `static/` 与后端 `server.py` 的接口约定。
 
 ## 传输
 
-- `GET /` → `static/index.html`，`/static/*` → `static/` 下文件。
+- `GET /` → 整车总览，`Cache-Control: no-store`。`/static/*` 的脚本和样式 URL 携带内容版本。
 - `GET /ws` → WebSocket，消息均为 JSON 文本帧。
 - `GET /camera/<capture_id>.jpg` → `CaptureLog` 中的 JPEG（`image/jpeg`，`Cache-Control: no-store`）；已淘汰或不存在返回 404。只保留最近 10 张。
 - 握手必须携带 `Origin`。`UI_ALLOWED_ORIGINS` 为空时只允许 UI 自身来源，配置时只接受列出的来源。拒绝请求返回 HTTP 403。局域网内无操作员身份鉴权。
+
+### 总览画面
+
+| 同源 GET | ROS 订阅 | 200 响应体 |
+|---|---|---|
+| `/sensors/thermal` | `/thermal/temperature`，`sensor_msgs/Image`，`16SC1` | `application/octet-stream`，逐行紧排小端 int16，每单位 0.1 °C。宽高见 `X-Frame-Width`、`X-Frame-Height` |
+| `/sensors/rgb` | `CAMERA_TOPIC`，默认 `/head_camera/color/image_raw/compressed` | `image/jpeg`，原始压缩字节 |
+| `/sensors/faces` | `/thermal_fusion/rgb_faces/compressed` | `image/jpeg`，融合节点输出的原始压缩字节 |
+
+每路只保留最新帧。帧龄取 ROS 时间戳年龄与本地单调时钟接收时长的较大值，零时间戳按接收时长计。无帧或帧龄达到 2 秒返回 204，`X-Frame-State` 分别为 `missing`、`stale`。新鲜帧带 `ETag`、`X-Frame-Age-Ms` 和剩余有效期 `X-Frame-TTL-Ms`，`If-None-Match` 命中返回 304。所有响应均为 `no-store`。
+
+页面可见时每路至多一个在途请求，正常间隔 200 ms，无图、过期或失败时为 750 ms。过期画面变暗并标注，恢复后自动刷新。预览不进入 `/ws`、`CaptureLog` 或模型上下文。Agent 的 `camera` 工具单独要求一秒内带时间戳的 RGB 图。
 
 ## 服务端 → 客户端
 
