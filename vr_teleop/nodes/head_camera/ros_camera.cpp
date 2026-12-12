@@ -29,6 +29,7 @@ int main(int argc, char **argv) try {
       });
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(ros);
+  RCLCPP_INFO(ros->get_logger(), "Subscribed to %s for dora (%s)", sub->get_topic_name(), options.codec.c_str());
   while (rclcpp::ok() && stopped.wait_for(0s) != std::future_status::ready) executor.spin_once(100ms);
   if (stopped.wait_for(0s) == std::future_status::ready) stopped.get();
   rclcpp::shutdown();

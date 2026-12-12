@@ -56,7 +56,8 @@ class Fusion(Node):
         defaults.update(alpha=0.45, freeze=False, rate_hz=3.0)
         self.values = {key: self.declare_parameter(key, value).value for key, value in defaults.items()}
         self.calibration = settings(self.values)
-        self.detector = HeadSegmenter(self.declare_parameter('device', 'GPU', read_only).value)
+        device = self.declare_parameter('device', 'GPU', read_only).value
+        self.detector = HeadSegmenter(device)
         qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.images = self.create_publisher(CompressedImage, '~/image/compressed', qos)
         self.rgb_faces = self.create_publisher(CompressedImage, '~/rgb_faces/compressed', qos)
@@ -71,6 +72,8 @@ class Fusion(Node):
         self.add_on_set_parameters_callback(self.validate)
         self.add_post_set_parameters_callback(self.changed)
         self.create_service(Trigger, '~/save_calibration', self.save)
+        self.get_logger().info(f"Fusion ready device={device} rate_hz={self.values['rate_hz']:g} "
+                               f"freeze={self.values['freeze']} calibration={self.path}")
 
     def camera_info(self, info):
         self.rgb_k = np.asarray(info.k).reshape(3, 3)
@@ -82,14 +85,18 @@ class Fusion(Node):
         try:
             settings(self.values | {param.name: param.value for param in params})
         except ValueError as exc:
+            self.get_logger().warning(f'Parameters rejected: {exc}')
             return SetParametersResult(reason=str(exc))
         return SetParametersResult(successful=True)
 
     def changed(self, params):
+        previous = self.values['freeze'], self.values['rate_hz']
         self.values.update((param.name, param.value) for param in params if param.name in self.values)
         self.calibration = Calibration(**{key: self.values[key] for key in asdict(self.calibration)})
         if any(param.name == 'rate_hz' for param in params):
             self.timer.timer_period_ns = round(1e9 / self.values['rate_hz'])
+        if previous != (self.values['freeze'], self.values['rate_hz']):
+            self.get_logger().info(f"Fusion freeze={self.values['freeze']} rate_hz={self.values['rate_hz']:g}")
         self.dirty = True
 
     def save(self, _, response):
@@ -101,6 +108,7 @@ class Fusion(Node):
         finally:
             tmp.unlink(missing_ok=True)
         response.success, response.message = True, str(self.path)
+        self.get_logger().info(f'Calibration saved: {self.path}')
         return response
 
     def render(self):
@@ -110,6 +118,8 @@ class Fusion(Node):
             raw = self.bridge.imgmsg_to_cv2(thermal)
             data = prepare(self.detector, rgb.data, raw)
             skew = (Time.from_msg(rgb.header.stamp) - Time.from_msg(thermal.header.stamp)).nanoseconds / 1e6
+            if self.sample is None:
+                self.get_logger().info('First synchronized RGB/TI2 pair')
             self.sample = data, rgb, skew, self.rgb_k
         elif self.sample is None or not self.dirty:
             return

@@ -104,19 +104,21 @@ class TfBridge(Node):
         self.create_subscription(
             String, "/robot_description", self.description, LATCHED
         )
-        self.status = "waiting"
-        self.status_pub.publish(String(data=self.status))
+        self.status = None
+        self.set_status("waiting")
 
     def set_status(self, status):
         if status != self.status:
             self.status = status
             self.status_pub.publish(String(data=status))
+            self.get_logger().info(f"WebXR status={status}")
 
     def publish_control(self, name, data):
         pub = self.controls[name]
         pub.publish(pub.msg_type(data=data))
         if name == "button_b" and data and not self.button_states.get(name):
             self.toggle_pub.publish(Empty())
+            self.get_logger().info("B: requested VR toggle")
         if name == "button_a" and data and not self.button_states.get(name):
             # Any arm that is powered or powering up makes A a stop.
             powered = any(
@@ -124,6 +126,7 @@ class TfBridge(Node):
                 for msg in self.drive_states.values()
             )
             self.drive_enable_pub.publish(Bool(data=not powered))
+            self.get_logger().info(f"A: requested /openarm/enable={not powered}")
         if name.startswith("button_"):
             self.button_states[name] = data
 
@@ -166,6 +169,8 @@ class TfBridge(Node):
             received_state = True
             state[field] = msg.data
             flow.send_output("teleop_state", pa.array([state]))
+            if field == "active" and msg.data:
+                self.get_logger().info("VR tracking active")
 
         self.create_subscription(
             Bool, "/vr/enable", partial(send_state, "enabled"), LATCHED

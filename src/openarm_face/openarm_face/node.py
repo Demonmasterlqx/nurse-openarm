@@ -23,12 +23,17 @@ class FaceNode(Node):
             str(serial_port), float(startup_delay), bool(use_fake_hardware)
         )
         self.service = self.create_service(SetFaceExpression, SERVICE_NAME, self.set_expression)
-        self.get_logger().info(
-            f"face service ready at {SERVICE_NAME} (fake={bool(use_fake_hardware)})"
-        )
+        backend = "fake" if use_fake_hardware else f"serial={serial_port}"
+        self.get_logger().info(f"face service ready at {SERVICE_NAME} ({backend})")
 
     def set_expression(self, request, response):
         result = self.driver.set_expression(request.expression)
+        if result.success:
+            self.get_logger().info(f"{request.expression} submitted")
+        elif result.status == "invalid_expression":
+            self.get_logger().warning("Rejected invalid_expression")
+        else:
+            self.get_logger().error(f"{request.expression} {result.status}: {result.message}")
         response.success = result.success
         response.status = result.status
         response.message = result.message

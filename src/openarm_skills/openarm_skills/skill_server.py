@@ -46,6 +46,10 @@ def valid_goal(req):
     return req.skill_name in SKILLS and req.side in (*SIDES, "both") and 0 < req.speed_scale <= 1
 
 
+def skill_label(req):
+    return f"request_id={req.request_id!r} skill={req.skill_name!r} side={req.side!r}"
+
+
 def move_goal(group, joints, scale):
     tolerance = 1e-3
     goal = MoveGroup.Goal()
@@ -80,6 +84,7 @@ class SkillServer(Node):
     def __init__(self):
         super().__init__("skill_server")
         params = AsyncParameterClient(self, "/move_group")
+        self.get_logger().info("Waiting for /move_group SRDF")
         if not params.wait_for_services(timeout_sec=120.0):
             raise TimeoutError("/move_group parameter services unavailable")
         response = params.get_parameters(["robot_description_semantic"])
@@ -101,6 +106,7 @@ class SkillServer(Node):
             cancel_callback=lambda _: CancelResponse.ACCEPT,
         )
         self.publish()
+        self.get_logger().info("/openarm/execute_skill ready")
 
     def publish(self):
         with self.lock:
@@ -179,6 +185,7 @@ class SkillServer(Node):
         req = handle.request
         if not valid_goal(req):
             return Result.INVALID_GOAL, "invalid skill, side or speed scale"
+        self.get_logger().info(f"Starting {skill_label(req)} speed_scale={req.speed_scale:g}")
         try:
             suffix, state = SKILLS[req.skill_name]
             for side in (SIDES if req.side == "both" else (req.side,)):
@@ -192,9 +199,12 @@ class SkillServer(Node):
         return Result.SUCCESS, "skill completed"
 
     def execute(self, handle):
+        logger = self.get_logger()
+        label = skill_label(handle.request)
         with self.lock:
             if self.active is not None:
                 handle.abort()
+                logger.warning(f"Rejected {label}: busy")
                 return Result(error_code=Result.BUSY, message="another skill is executing")
             self.active = handle
             self.started = time.monotonic()
@@ -210,10 +220,16 @@ class SkillServer(Node):
             if code == Result.SUCCESS:
                 self.feedback("executing", 1.0)
                 handle.succeed()
+                logger.info(f"Completed {label}")
             elif code == Result.CANCELED:
                 handle.canceled()
+                logger.info(f"{label}: {message}")
             else:
                 handle.abort()
+                if code == Result.INVALID_GOAL:
+                    logger.warning(f"Rejected {label}: {message}")
+                else:
+                    logger.error(f"Failed {label} error_code={code}: {message}")
             return Result(success=code == Result.SUCCESS, error_code=code, message=message)
         finally:
             with self.lock:

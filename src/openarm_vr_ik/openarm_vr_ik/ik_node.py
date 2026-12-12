@@ -102,6 +102,7 @@ class IkNode(ArmNode):
         self.active_pub = self.create_publisher(Bool, "/vr/active", LATCHED)
         self.active_pub.publish(Bool(data=False))
         self.timer = self.create_timer(self.period, self.tick)
+        self.get_logger().info(f"VR IK ready input_source={source} enabled={self.enabled}")
 
     def activity(self, msg):
         # Activity has lifecycle states only. A new snapshot invalidates older list replies.
@@ -224,6 +225,8 @@ class IkNode(ArmNode):
     def set_enabled(self, msg):
         if msg.data != self.enabled:
             self.enabled = msg.data
+            if self.previous is None:
+                self.get_logger().info(f"VR enabled={self.enabled}")
             if not self.enabled:
                 self.stop("disabled")
             self.enable_pub.publish(msg)

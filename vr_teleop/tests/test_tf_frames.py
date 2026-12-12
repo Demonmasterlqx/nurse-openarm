@@ -145,6 +145,7 @@ def bridge(monkeypatch):
 
     monkeypatch.setattr(TfBridge, "create_publisher", publisher)
     monkeypatch.setattr(TfBridge, "get_clock", Mock())
+    monkeypatch.setattr(TfBridge, "get_logger", Mock())
     monkeypatch.setattr(TfBridge, "destroy_node", Mock())
     node = TfBridge()
     node.get_clock().now.side_effect = lambda: vr_ros2_pub.Time(
@@ -345,6 +346,10 @@ def test_status_tracks_both_hands_and_recovers_after_timeout(bridge):
         "lost",
         "tracking",
         "ended",
+    ]
+    logs = bridge.node.get_logger().info.call_args_list
+    assert [entry.args[0] for entry in logs] == [
+        f"WebXR status={status}" for status in samples(bridge.node.status_pub)
     ]
 
 

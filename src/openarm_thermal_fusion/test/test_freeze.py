@@ -72,6 +72,18 @@ def fusion_pair(tmp_path):
         rclpy.shutdown()
 
 
+def test_only_committed_freeze_transitions_are_logged(fusion_pair):
+    node, _, _ = fusion_pair
+    freeze = Parameter('freeze', value=True)
+    with patch.object(node.get_logger(), 'info') as info:
+        assert not node.set_parameters_atomically([freeze, Parameter('rate_hz', value=0.)]).successful
+        info.assert_not_called()
+        assert node.set_parameters_atomically([freeze]).successful
+        assert node.set_parameters_atomically([freeze]).successful
+        info.assert_called_once()
+        assert 'freeze=True' in info.call_args.args[0]
+
+
 def test_rgb_faces_keep_color_and_remove_stale_temperature_on_freeze(fusion_pair):
     node, rgb, thermal = fusion_pair
     skin = np.zeros((720, 1280), np.uint8)

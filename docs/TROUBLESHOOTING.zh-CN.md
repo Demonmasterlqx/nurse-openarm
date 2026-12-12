@@ -4,6 +4,33 @@
 
 本文收录的都是实际遇到过的问题，按出问题的环节分组。
 
+## 日志定位
+
+在仓库根目录执行 `source setup.bash`，使用与目标节点相同的 `ROS_DOMAIN_ID` 和发现设置。先监听，再复现。下面以技能、护理动作和表情为例：
+
+```bash
+ros2 topic echo --no-daemon /rosout rcl_interfaces/msg/Log \
+  --filter "m.name in ('skill_server','care_motion_player','openarm_face')"
+```
+
+**回查 ROS 节点**：用启动节点的用户和环境。Python 日志文件名常以 `python3_` 或 `python_` 开头，按内容中的节点名找，不要只看 `latest/launch.log`。
+
+```bash
+logs=${ROS_LOG_DIR:-${ROS_HOME:-$HOME/.ros}/log}
+find "$logs" -maxdepth 1 -name '*.log' -mmin -60 -exec \
+  grep -HE '\[(skill_server|care_motion_player|openarm_face|head_camera|thermal|thermal_fusion|openarm_vr_ros2_pub|openarm_vr_ik|webxr_head_camera)\]' {} +
+```
+
+技能有 `request_id` 时，在上条命令末尾加 `| grep -F -- '实际请求 ID'`。护理播放器按动作名查，ROS 日志不写终端，`--json` 的标准输出只含进度和结果。表情 `submitted` 仅表示本地提交，不是设备确认。`WebXR status=tracking` 表示双手目标新鲜，是否接管看 `/vr/active`。
+
+**其他输出**：`log/latest_build` 只含最近一次 colcon 构建涉及的包，不是节点运行日志。CAN 守护服务查 journal。VR 查 `run.sh` 所在终端或对应 dataflow 运行目录，按时间选本次的 `log_webxr.txt`、`log_vr-ros2-pub.txt` 或 `log_camera.txt`。
+
+```bash
+tail -n 50 log/latest_build/openarm_face/stdout_stderr.log  # 换成该次构建的包名
+journalctl -b -u openarm-can-setup.service -n 50 --no-pager
+ls -lt vr_teleop/dataflows/out/*/log_*.txt | head
+```
+
 ## 启动
 
 ### `[Errno 98] address already in use`（端口 8443）

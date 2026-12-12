@@ -147,7 +147,8 @@ def check(node):
         (body, _), (stop, _) = commands[side]
         assert len(body.points) > 2 and len(stop.points) == 2
     code, output = run("wave", "--json", interrupt=True)
-    assert code and json.loads(output.splitlines()[-1])["result"] == "canceled"
+    events = [json.loads(line) for line in output.splitlines()]
+    assert code and events[-1]["result"] == "canceled"
     assert all(len(commands[side]) == 2 for side in SIDES)
     print(
         "PASS: one-sided timeout, measured salute entry, Ctrl+C and JSON stdin stop",

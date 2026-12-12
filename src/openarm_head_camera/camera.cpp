@@ -59,6 +59,8 @@ int main(int argc, char **argv) try {
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(node);
   pipeline.start(config);
+  RCLCPP_INFO_STREAM(node->get_logger(), "Orbbec " << serial << " RGB MJPG " << width << 'x' << height
+                                                  << '@' << fps << " started");
   while (rclcpp::ok()) {
     auto frames = pipeline.waitForFrameset(2000);
     info.header.stamp = node->now();

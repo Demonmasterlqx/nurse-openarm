@@ -59,8 +59,11 @@ def main():
     args = arguments()
     stop = Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
-    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
+    ros_args = [*sys.argv, "--ros-args", "--disable-stdout-logs"]
+    rclpy.init(args=ros_args, signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("care_motion_player")
+    logger = node.get_logger()
+    motion = f"{args.motion} side={args.side}" if args.side else args.motion
 
     def canceled():
         return stop.is_set() or (
@@ -72,14 +75,19 @@ def main():
             print(json.dumps(asdict(update)), flush=True)
 
     try:
+        logger.info(f"Starting {motion} speed_scale={args.speed_scale:g}")
         play(node, args.motion, args.speed_scale, args.side, report, canceled)
         code, message = "ok", ""
+        logger.info(f"Completed {motion}")
     except PlaybackCanceled as exc:
         code, message = "canceled", str(exc)
+        logger.info(f"Canceled {motion}: {message}")
     except PlaybackUnconfirmed as exc:
         code, message = "unconfirmed", str(exc)
+        logger.error(f"{motion} unconfirmed: {message}")
     except (TimeoutError, RuntimeError, ValueError) as exc:
         code, message = "failed", str(exc)
+        logger.error(f"{motion} failed: {message}")
     finally:
         node.destroy_node()
         rclpy.shutdown()

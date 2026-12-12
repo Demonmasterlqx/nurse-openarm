@@ -29,13 +29,18 @@ def main():
         signal.signal(sig, lambda *_: stop.set())
 
     def publish(received, temperature):
+        nonlocal streaming
         info.header.stamp = received.to_msg()
         images.publish(Image(header=info.header, height=HEIGHT, width=WIDTH, encoding='16SC1',
                              step=WIDTH * 2, data=temperature.tobytes()))
         infos.publish(info)
+        if not streaming:
+            node.get_logger().info(f'ATK-TI2 streaming {WIDTH}x{HEIGHT}')
+            streaming = True
 
     try:
         while not stop.is_set():
+            streaming = False
             try:
                 acquire(stop, node.get_clock().now, publish)
             except (OSError, ValueError) as exc:

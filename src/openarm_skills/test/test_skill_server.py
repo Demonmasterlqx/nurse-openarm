@@ -110,6 +110,21 @@ def terminal(future, status=GoalStatus.STATUS_SUCCEEDED, code=MoveIt.SUCCESS):
     future.set_result(SimpleNamespace(status=status, result=MoveGroup.Result(error_code=MoveIt(val=code))))
 
 
+def test_busy_log_identifies_rejected_request_not_active_skill(motion):
+    server = motion.server
+    server.active = motion.outer
+    server.state.request_id = "running"
+    incoming = Mock(request=ExecuteSkill.Goal(request_id="retry", skill_name="pose_hands_up",
+                                              side="right", speed_scale=0.5))
+    assert server.execute(incoming).error_code == Result.BUSY
+    assert server.active is motion.outer and server.state.request_id == "running"
+    logger = server.get_logger()
+    logger.info.assert_not_called()
+    logger.warning.assert_called_once()
+    message = logger.warning.call_args.args[0]
+    assert "retry" in message and "pose_hands_up" in message and "running" not in message
+
+
 def test_both_completed_before_cancel(motion):
     m = motion
     goals = []
