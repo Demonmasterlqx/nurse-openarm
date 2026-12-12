@@ -174,12 +174,30 @@ def test_only_explicit_supported_commands():
         "如果我说挥手",
         "挥手是什么意思",
         "挥手然后敬礼",
-        "请让脸部屏幕显示微笑。",
+        "请不要让脸部屏幕显示微笑。",
+        "他说“请让脸部屏幕显示微笑。”",
+        "如果让脸部屏幕显示微笑，会怎样？",
+        "屏幕上的微笑是什么意思？",
+        "微笑",
+        "我已经让脸部屏幕显示微笑了。",
         "抱抱我",
         "他说“敬礼”",
         "你能不能不要挥手",
     ):
         assert explicit_command(text) in (None, ("cancel_motion", {}))
+
+
+def test_face_commands_require_a_specific_display_request():
+    for expression, text in {
+        "eyes": "请把表情换成待机张望",
+        "serious": "让面部屏幕显示严肃的表情",
+        "smile": "请让脸部屏幕显示微笑。",
+        "wink": "请在屏幕上显示眨眼",
+        "think": "换一个思考的表情吧",
+    }.items():
+        command = ("set_face_expression", {"expression": expression})
+        assert explicit_command(text) == command
+        assert explicit_command(f"Please set your face to {expression}.") == command
 
 
 async def next_event(stream, expected):
@@ -302,12 +320,64 @@ async def test_reconnect_discards_unfinished_turn_without_reopening_audio(qwen):
         assert (await anext(stream)).connected and not job.current()
         await backend.send_tool_result(job.call_id, {"state": "idle"})
         await fresh.tool("old-response", "stale", "wave")
-        await fresh.input("new", "请让脸部屏幕显示微笑。")
+        await fresh.input("new", "请选一个适合讲故事的表情。")
         await fresh.response("new-response")
         await fresh.tool("new-response", "reused", "set_face_expression", expression="smile")
         face = await next_event(stream, ports.ToolCall)
         assert face.name == "set_face_expression" and face.arguments == {"expression": "smile"}
         assert media.speaker.empty()
+
+
+@pytest.mark.parametrize("audio", [True, False])
+async def test_explicit_face_once_per_turn_without_provider_call(qwen, monkeypatch, audio):
+    monkeypatch.setenv("QWEN_ACTIONS_ENABLED", "0")
+    monkeypatch.setenv("QWEN_EXPLICIT_COMMANDS_ENABLED", "0")
+    async with qwen(audio=audio) as (backend, peer, _, _):
+        stream = backend.events()
+        for turn in ("first", "repeat"):
+            text = "请让脸部屏幕显示微笑。"
+            if audio:
+                await peer.input(turn, text)
+            else:
+                await backend.send_text(text)
+                await peer.expect("conversation.item.create")
+                await peer.expect("response.create")
+            await peer.response(turn)
+            if audio:
+                await peer.send("response.audio_transcript.done", response_id=turn, transcript="好的")
+            else:
+                await peer.send("response.text.done", response_id=turn, text="好的")
+            await peer.done(turn)
+            call = await next_event(stream, ports.ToolCall)
+            assert call.current() and call.name == "set_face_expression"
+            assert call.arguments == {"expression": "smile"}
+            await backend.send_tool_result(call.call_id, {"success": True, "status": "submitted"})
+            update = await peer.expect("session.update")
+            assert "submitted" in update["session"]["instructions"]
+            async for event in stream:
+                assert not isinstance(event, ports.ToolCall)
+                if isinstance(event, ports.ResponseDone):
+                    break
+
+
+async def test_face_coalesces_early_and_late_calls_and_rejects_mismatch(qwen):
+    async with qwen() as (backend, peer, _, _):
+        stream = backend.events()
+        await peer.input("user")
+        await peer.response("answer")
+        await peer.tool("answer", "early", "set_face_expression", expression="smile")
+        await peer.final("user", "请让脸部屏幕显示微笑。")
+        call = await next_event(stream, ports.ToolCall)
+        await peer.tool("answer", "wrong", "set_face_expression", expression="wink")
+        assert "error" in await peer.output("wrong")
+        failure = {"success": False, "status": "unavailable", "expression": "smile"}
+        await backend.send_tool_result(call.call_id, failure)
+        assert await peer.output("early") == failure
+        await peer.tool("answer", "late", "set_face_expression", expression="smile")
+        assert await peer.output("late") == failure
+        await peer.done("answer")
+        assert isinstance(await anext(stream), ports.ResponseDone)
+        await peer.expect("response.create")
 
 
 @pytest.mark.parametrize("audio", [True, False])

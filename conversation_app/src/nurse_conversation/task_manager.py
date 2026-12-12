@@ -50,27 +50,9 @@ class TaskManager:
         self, ports: Mapping[str, MotionPort], bus: EventBus, speed_scale: float, inject: Inject
     ):
         self.ports, self.bus, self.speed_scale, self.inject = ports, bus, speed_scale, inject
-        self.handover_side = ""
-        self.confirmation_utterance = None
         self.history: dict[str, MotionTask] = {}
         self.active: dict[str, ActiveGoal] = {}
         self.watchers: set[asyncio.Task] = set()
-
-    def prepare_handover(self, side):
-        self.handover_side = side
-        self.confirmation_utterance = None
-        hand = "左" if side == "left" else "右"
-        message = f"夹爪将定时松开，请在递交点接住物品。准备好后请说或输入“确认{hand}手递物”。"
-        self.bus.publish(events.TranscriptDelta("system", uuid4().hex, message, True))
-        return {"status": "awaiting_confirmation", "message": message}
-
-    def confirm_handover(self, text, utterance=None):
-        if utterance is not None and utterance != self.confirmation_utterance:
-            return None
-        side = {"确认左手递物": "left", "确认右手递物": "right"}.get(text.strip(" 。！!，,\n"))
-        if side == self.handover_side:
-            self.handover_side = ""
-            return side
 
     async def start_motion(self, motion: str, side: str) -> dict:
         port = self.ports[motion]
@@ -199,8 +181,6 @@ class TaskManager:
             return {"status": "unconfirmed", "task_id": task_id, "message": message}
 
     async def cancel_current(self, announce: bool, task_id: str = "") -> dict:
-        if not task_id:
-            self.handover_side = ""
         targets = [task_id] if task_id else list(self.active)
         requests = []
         for key in targets:

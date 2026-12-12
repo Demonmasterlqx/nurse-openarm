@@ -241,7 +241,7 @@ sequenceDiagram
 
 | Tool | 功能 | `nurse` | `demo` | `basic` |
 |---|---|---|---|---|
-| `set_face_expression` | 切换脸部表情，参数 `expression` | ✓ | ✓ | ✓ |
+| `set_face_expression` | 切换脸部屏幕表情，支持 `eyes`、`serious`、`smile`、`wink`、`think` | ✓ | ✓ | ✓ |
 | `wave` | 双手挥手 | ✓ | ✓ | ✓ |
 | `salute` | 敬礼，参数 `side` | ✓ | ✓ | ✓ |
 | `hug` | 预置环抱动作，仅无人接触演示 | | ✓ | |
@@ -252,6 +252,8 @@ sequenceDiagram
 | `remember` / `forget` | 记住或删除用户明确要求的事实（不含健康信息） | ✓ | | |
 | `call_caregiver` | 通知护理人员，`urgency` 为 `normal` / `urgent` | ✓ | | |
 | `move_arm` | MoveIt 规划到 SRDF 姿态 `home` / `hands_up`，`side` 为 `left` / `right` / `both` | | ✓ | |
+
+Qwen 收到“请让脸部屏幕显示微笑”这类明确的语音或文字指令后，直接通过 `set_face_expression` 提交。当前轮次内相同的模型调用复用提交结果，下一轮再次请求会重新提交。Web UI 的工具结果显示实际提交状态。
 
 `nurse` 启动时检查 `camera` 的 `CAMERA_TOPIC` 和 `call_caregiver` 的 `CAREGIVER_WEBHOOK_URL`。`demo` 的 `move_arm` 需要 `/openarm/execute_skill`。`basic` 提供语音和基础动作工具，用于没有相机和通知服务的调试与仿真。
 
@@ -391,7 +393,7 @@ Conversation App 按 Profile 调用预设动作。
 | `QWEN_MODEL` / `QWEN_REGION` | 见示例 | 用于构建工作空间连接地址 |
 | `QWEN_VOICE` / `QWEN_VAD` | `Tina` / `semantic_vad_ec` | Profile 中的音色优先，断线重试次数由 `QWEN_RECONNECTS` 设置，默认 3 次 |
 | `QWEN_AUDIO_TRANSPORT` | `portaudio` | ALSA 声卡名或索引沿用 `AUDIO_INPUT_DEVICE` / `AUDIO_OUTPUT_DEVICE`。`pulse_native` 用 `parec` / `pacat`，可选择已配置回声消除的源和接收端 |
-| `QWEN_ACTION_ALLOWLIST` | Profile 动作 | 逗号分隔的动作工具名。`QWEN_ACTIONS_ENABLED=0` 关闭动作，`QWEN_EXPLICIT_COMMANDS_ENABLED=0` 要求模型同时调用匹配的工具。停止仍生效 |
+| `QWEN_ACTION_ALLOWLIST` | Profile 手臂动作 | 逗号分隔的手臂动作工具名。`QWEN_ACTIONS_ENABLED=0` 关闭手臂动作，`QWEN_EXPLICIT_COMMANDS_ENABLED=0` 要求模型同时调用匹配的手臂工具。停止与屏幕表情独立生效 |
 | `QWEN_VISION_ENABLED` | `1` | 设为 `0` 时从 Qwen 会话中移除相机工具 |
 | `REALTIME_WS_URL` / `REALTIME_API_KEY` / `REALTIME_MODEL` | — | 远端使用密钥时须用 `wss://`。模型变量为空时沿用 URL 查询参数 |
 | `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` | — | `chat` 使用的模型服务。远端带密钥须 `https://` |

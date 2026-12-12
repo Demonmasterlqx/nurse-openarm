@@ -20,6 +20,33 @@ from ..config import QWEN_GESTURES
 
 SILENT_RESPONSE_TIMEOUT = 10
 
+FACE_EXPRESSIONS = {
+    "eyes": ("眼睛", "待机", "张望", "待机张望"),
+    "serious": ("认真", "严肃"),
+    "smile": ("微笑", "笑脸"),
+    "wink": ("眨眼", "眨眨眼", "眨一下眼"),
+    "think": ("沉思", "思考"),
+}
+
+
+def _face_expression(text):
+    match = re.fullmatch(
+        r"(?:把|将|让|在)?(?:你的)?(?:脸部屏幕|面部屏幕|显示屏|表情屏|屏幕|脸部?|面部|表情)"
+        r"(?:上)?(?:的?表情)?(?:显示|切换|切|换|改|设定|设置|设|变|调)(?:为|成|到)?"
+        r"(?:一个|个)?\s*(\w+?)(?:的?表情|模式)?",
+        text,
+    ) or re.fullmatch(r"(?:显示|做|换|切换|设置)(?:成|为|到)?(?:一个|个)?\s*(\w+?)的?表情", text)
+    if not match:
+        match = re.fullmatch(
+            r"(?:set|change|switch) (?:your |the )?(?:face|screen|face screen|expression|face expression) to (\w+)",
+            text,
+        ) or re.fullmatch(r"(?:show|display) (?:a )?(\w+) on (?:your |the )?(?:face|screen|face screen)", text)
+    if match:
+        for name, aliases in FACE_EXPRESSIONS.items():
+            if match[1] == name or match[1] in aliases:
+                return name
+    return None
+
 
 def explicit_command(text):
     """Match a whole direct command, never a quotation, partial ASR or assistant text."""
@@ -30,6 +57,8 @@ def explicit_command(text):
         text,
     )
     text = re.sub(r"^please\s+", "", text).rstrip("吧好吗呢")
+    if expression := _face_expression(text):
+        return "set_face_expression", {"expression": expression}
     if re.fullmatch(
         r"(?:向我|跟我|和我|做一个|做个)?(?:挥(?:一挥|挥|个|一下)?手|招招?手|打个招呼)(?:一下|动作)?|wave(?: at me)?",
         text,
@@ -116,10 +145,10 @@ class QwenBackend:
         self.audio_started = False
         self.pending_response = None
         self.deadline = None
-        self.gesture = self.gesture_token = self.gesture_result = None
+        self.command = self.command_token = self.command_result = None
         self.timer = None
         self.waiting = []
-        self.gesture_calls = []
+        self.command_calls = []
         self.jobs = {}
         self.image = None
         self.silent_retry = False
@@ -140,6 +169,11 @@ class QwenBackend:
             + "。只使用本次提供的工具。遵守角色对环境对话、隐私和动作的授权要求。"
             "每次明确指令只执行一个动作，不做伴随手势。工具返回受理不代表动作完成。"
         )
+        if "set_face_expression" in self.tool_names:
+            text += (
+                "切换脸部屏幕表情必须调用 set_face_expression。只在本轮本地工具返回成功后"
+                "确认已提交，失败或未确认时如实说明，不能仅凭回复声称屏幕已切换。"
+            )
         if self.notes:
             text += "\n本地任务通知：" + json.dumps(list(self.notes), ensure_ascii=False)
         return text
@@ -336,7 +370,7 @@ class QwenBackend:
             await self.audio.write(pcm)
             if self.turn == turn and not self.audio_started:
                 self.audio_started = True
-                self._start_gesture()
+                self._start_command()
 
     async def _invalidate(self, cancel):
         old = self.turn
@@ -469,7 +503,6 @@ class QwenBackend:
             if item_id:
                 self._link(item_id, self.turn)
             self.inbox.put_nowait(events.UserSpeechStarted())
-            self.inbox.put_nowait(ports.SpeechStarted(item_id))
             await self._configure()
         elif kind == "input_audio_buffer.speech_stopped":
             if self.listening and (not item_id or not self.user_item or item_id == self.user_item):
@@ -696,11 +729,11 @@ class QwenBackend:
             command = self.invitation
         self.invitation = None
         if command and command[0] in self.tool_names:
-            self.gesture = command
-            if command[0] == "cancel_motion" or not self.session.audio or self.audio_started:
-                self._start_gesture()
+            self.command = command
+            if command[0] not in QWEN_GESTURES or not self.session.audio or self.audio_started:
+                self._start_command()
             else:
-                self.timer = asyncio.get_running_loop().call_later(0.8, self._start_gesture)
+                self.timer = asyncio.get_running_loop().call_later(0.8, self._start_command)
 
     def _request(self, name, args, recipients):
         token = uuid4().hex
@@ -713,28 +746,27 @@ class QwenBackend:
         )
         return token
 
-    def _start_gesture(self):
-        if (
-            self.gesture
-            and not self.gesture_token
-            and (
-                self.settings.explicit_fallback
-                or self.gesture_calls
-                or self.gesture[0] == "cancel_motion"
-            )
+    def _start_command(self):
+        if not self.command or self.command_token:
+            return
+        if self.command[0] in QWEN_GESTURES and not (
+            self.settings.explicit_fallback or self.command_calls
         ):
-            self.gesture_token = self._request(*self.gesture, self.gesture_calls)
+            return
+        self.command_token = self._request(*self.command, self.command_calls)
 
     async def _dispatch(self, response, wire_id, name, args):
         if name not in self.tool_names or not self.user_text:
             await self._output(response, wire_id, {"error": "tool unavailable for this turn"})
-        elif self.gesture and self.gesture == (name, args):
-            if self.gesture_result is None:
-                self.gesture_calls.append((response, wire_id))
+        elif self.command == (name, args):
+            if self.command_result is None:
+                self.command_calls.append((response, wire_id))
                 if not self.settings.explicit_fallback:
-                    self._start_gesture()
+                    self._start_command()
             else:
-                await self._output(response, wire_id, self.gesture_result)
+                await self._output(response, wire_id, self.command_result)
+        elif name == "set_face_expression" and self.command and self.command[0] == name:
+            await self._output(response, wire_id, {"error": "expression differs from user request"})
         elif name in QWEN_GESTURES:
             await self._output(
                 response, wire_id, {"error": "a matching explicit gesture request is required"}
@@ -750,10 +782,10 @@ class QwenBackend:
         recipients = self.jobs.pop(call_id, None)
         if recipients is None:
             return
-        if call_id == self.gesture_token:
-            self.gesture_result = result
+        if call_id == self.command_token:
+            self.command_result = result
             if not recipients:
-                self.notes.append(f"{self.gesture[0]}: {json.dumps(result, ensure_ascii=False)}")
+                self.notes.append(f"{self.command[0]}: {json.dumps(result, ensure_ascii=False)}")
                 await self._configure()
         for response, wire_id in recipients:
             await self._output(response, wire_id, result)

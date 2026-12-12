@@ -76,32 +76,17 @@ class ConversationHandler:
                 self.bus.publish(
                     events.TranscriptDelta(event.role, event.item_id, event.text, event.final, event.replace)
                 )
-                if event.role == "user" and event.final:
-                    self._confirm_handover(event.text, event.item_id)
             elif isinstance(event, events.Event):
                 self.bus.publish(event)
             elif isinstance(event, ports.ToolCall):
                 self._schedule(self._tool(event))
-            elif isinstance(event, ports.SpeechStarted):
-                self.ctx.tasks.confirmation_utterance = event.item_id
             elif isinstance(event, ports.BackendError):
                 if event.fatal:
                     self.disconnect_detail = event.message
                     raise ConnectionError(event.message)
                 self.bus.publish(events.ResponseError(event.message))
 
-    async def _handover(self, side):
-        result = await self.ctx.tasks.start_motion("handover", side)
-        await self.backend.inject(f"递物请求结果：{result}", True)
-
-    def _confirm_handover(self, text, utterance=None):
-        side = self.ctx.tasks.confirm_handover(text, utterance)
-        if side:
-            self._schedule(self._handover(side))
-        return side
-
     async def send_text(self, text: str) -> None:
         await self.connected.wait()
         self.bus.publish(events.TranscriptDelta("user", uuid4().hex, text, True))
-        if not self._confirm_handover(text):
-            await self.backend.send_text(text)
+        await self.backend.send_text(text)

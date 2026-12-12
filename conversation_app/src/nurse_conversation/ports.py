@@ -52,13 +52,6 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
-class SpeechStarted:
-    """The provider detected a new user utterance."""
-
-    item_id: str | None = None
-
-
-@dataclass(frozen=True)
 class ResponseDone:
     """The assistant finished one model response."""
 
@@ -69,7 +62,7 @@ class BackendError:
     fatal: bool = False
 
 
-BackendEvent = Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError | Event
+BackendEvent = Transcript | ToolCall | ResponseDone | BackendError | Event
 
 
 class ConversationBackend(Protocol):
@@ -122,8 +115,8 @@ SKILL_ERRORS = {
     7: "timeout",
 }
 
-CARE_MOTIONS = ("wave", "salute", "hug", "handover")
-SKILLS = ("pose_home", "pose_hands_up", "gripper_open", "gripper_close")
+CARE_MOTIONS = ("wave", "salute", "hug")
+SKILLS = ("pose_home", "pose_hands_up")
 
 
 @dataclass(frozen=True)

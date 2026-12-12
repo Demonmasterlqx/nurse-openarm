@@ -346,59 +346,6 @@ async def test_concurrent_cancel_keeps_first_initiator():
     inject.assert_awaited_once_with("wave 已取消", False)
 
 
-@pytest.mark.parametrize("channel", ["text", "voice"])
-async def test_handover_warns_before_user_confirmation(channel):
-    from nurse_conversation.backends.scripted import ScriptedBackend
-
-    bus, motion, backend = EventBus(), FakeMotion(), ScriptedBackend()
-    tasks = TaskManager({"handover": motion}, bus, 0.8, backend.inject)
-    handler = ConversationHandler(
-        backend, ToolRegistry(["handover"]), tool_context(tasks, FakeState(), bus), bus, SESSION
-    )
-    queue = bus.subscribe()
-    async with asyncio.timeout(2):
-        runner = asyncio.create_task(handler.run())
-        await handler.connected.wait()
-        if channel == "voice":
-            await backend.queue.put(ports.SpeechStarted("previous"))
-            await backend.queue.put(ports.Transcript("user", "previous", "确认", False))
-            while not (
-                isinstance(event := await queue.get(), events.TranscriptDelta)
-                and event.item_id == "previous"
-            ):
-                pass
-        await handler.send_text("/handover side=left")
-        while not isinstance(event := await queue.get(), events.ToolCallFinished):
-            pass
-        assert "定时松开" in event.result["message"]
-        assert event.result["status"] == "awaiting_confirmation" and tasks.snapshot() == []
-        await handler.send_text("确认右手递物")
-        assert tasks.snapshot() == []
-        if channel == "text":
-            await handler.send_text("确认左手递物")
-        else:
-            # A late ASR final from before the prompt cannot authorize motion.
-            await backend.queue.put(ports.Transcript("user", "previous", "确认左手递物。", True))
-            while not (
-                isinstance(event := await queue.get(), events.TranscriptDelta)
-                and event.item_id == "previous"
-            ):
-                pass
-            await asyncio.sleep(0)
-            assert tasks.snapshot() == []
-            await backend.queue.put(ports.SpeechStarted("u"))
-            await backend.queue.put(ports.Transcript("user", "u", "确认左手递物。", True))
-        while not isinstance(await queue.get(), events.MotionAccepted):
-            pass
-        assert motion.goal.motion == "handover" and motion.goal.side == "left"
-        await handler.send_text("确认左手递物")
-        assert len(tasks.snapshot()) == 1
-        motion.handle.outcome.set_result(OK)
-        await backend.close()
-        await runner
-        await tasks.close()
-
-
 async def test_rejected_task_matches_snapshot():
     bus = EventBus()
     queue = bus.subscribe()

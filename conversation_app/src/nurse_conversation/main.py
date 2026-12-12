@@ -49,12 +49,11 @@ def make_backend(config: Config) -> ConversationBackend:
 
 async def run(config: Config) -> None:
     profile = load_profile(config.profiles_dir, config.profile)
-    unavailable = {"gripper", "handover"}
     if config.qwen:
-        unavailable.update(QWEN_GESTURES - config.qwen.gestures)
+        unavailable = QWEN_GESTURES - config.qwen.gestures
         if not config.qwen.vision:
             unavailable.add("camera")
-    profile = replace(profile, tools=[name for name in profile.tools if name not in unavailable])
+        profile = replace(profile, tools=[name for name in profile.tools if name not in unavailable])
     for tool, value, key in (
         ("camera", config.camera_topic, "CAMERA_TOPIC"),
         ("call_caregiver", config.caregiver_webhook_url, "CAREGIVER_WEBHOOK_URL"),
