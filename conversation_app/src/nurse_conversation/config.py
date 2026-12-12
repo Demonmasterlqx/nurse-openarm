@@ -5,7 +5,7 @@ import os
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from dotenv import dotenv_values
 
@@ -16,6 +16,7 @@ QWEN_GESTURES = {"wave", "salute", "hug", "move_arm"}
 class QwenSettings:
     url: str = field(repr=False)
     key: str = field(repr=False)
+    omni: bool
     voice: str
     vad: str
     reconnects: int
@@ -28,6 +29,7 @@ class QwenSettings:
     def load(cls, env):
         key = env("QWEN_API_KEY") or env("DASHSCOPE_API_KEY", "")
         url = env("QWEN_WS_URL")
+        model = env("QWEN_MODEL") or "qwen-audio-3.1-realtime-flash"
         if not url:
             workspace = env("QWEN_WORKSPACE_ID") or env("DASHSCOPE_WORKSPACE_ID", "")
             region = env("QWEN_REGION") or "cn-beijing"
@@ -37,7 +39,7 @@ class QwenSettings:
                 raise ValueError("qwen requires QWEN_WORKSPACE_ID or QWEN_WS_URL")
             if region not in {"cn-beijing", "ap-southeast-1"}:
                 raise ValueError("unsupported QWEN_REGION")
-            query = urlencode({"model": env("QWEN_MODEL") or "qwen3.8-omni-flash-realtime"})
+            query = urlencode({"model": model})
             url = f"wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?{query}"
         parts = urlsplit(url)
         loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"} and not key
@@ -46,10 +48,16 @@ class QwenSettings:
             raise ValueError("invalid QWEN_WS_URL: expected a secure workspace endpoint")
         if not loopback and not key:
             raise ValueError("qwen requires QWEN_API_KEY or DASHSCOPE_API_KEY")
-        vad = env("QWEN_VAD") or "semantic_vad_ec"
+        model = parse_qs(parts.query).get("model", [model])[0]
+        omni = "omni" in model.lower()
+        vad = env("QWEN_VAD") or ("semantic_vad_ec" if omni else "server_vad")
         transport = env("QWEN_AUDIO_TRANSPORT") or "portaudio"
-        if vad not in {"semantic_vad_ec", "semantic_vad", "server_vad"}:
-            raise ValueError("unsupported QWEN_VAD")
+        modes = (
+            {"semantic_vad_ec", "semantic_vad", "server_vad"}
+            if omni else {"server_vad", "smart_turn_v2"}
+        )
+        if vad not in modes:
+            raise ValueError("unsupported QWEN_VAD for the selected Qwen model")
         if transport not in {"pulse_native", "portaudio"}:
             raise ValueError("unsupported QWEN_AUDIO_TRANSPORT")
         gestures = QWEN_GESTURES.copy() if env("QWEN_ACTIONS_ENABLED", "1") == "1" else set()
@@ -58,7 +66,8 @@ class QwenSettings:
         return cls(
             url=url,
             key=key,
-            voice=env("QWEN_VOICE") or "Tina",
+            omni=omni,
+            voice=env("QWEN_VOICE") or ("Tina" if omni else "longanlingxin_v3.1"),
             vad=vad,
             reconnects=min(5, max(0, int(env("QWEN_RECONNECTS") or "3"))),
             transport=transport,

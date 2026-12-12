@@ -1,4 +1,4 @@
-"""Qwen Omni duplex WebSocket. Server VAD owns voice turns; tool continuations
+"""Qwen Audio and Omni duplex WebSocket. Server VAD owns voice turns; tool continuations
 belong to their parent turn. Only the audio device reports playback completion.
 """
 
@@ -9,8 +9,10 @@ import logging
 import re
 from collections import deque
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 from uuid import uuid4
 
+import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
@@ -136,7 +138,8 @@ class QwenBackend:
         self.call_turns = {}
         self.tickets = deque(maxlen=128)
         self.typed_turns = deque(maxlen=128)
-        self.need_parent = self.auto_cancel = False
+        self.need_parent = False
+        self.auto_cancel = not self.settings.omni
         self._reset_turn()
 
     def _reset_turn(self):
@@ -166,7 +169,10 @@ class QwenBackend:
             self.session.instructions
             + "\n当前通道："
             + channel
-            + "。只使用本次提供的工具。遵守角色对环境对话、隐私和动作的授权要求。"
+            + "。用户指定语言时立即切换。要求今后使用某种语言时，保持到用户另有要求。否则跟随本轮的主要语言："
+            "粤语（广东话）用自然口语粤语和粤语发音，普通话用普通话，英语用英语。"
+            "工具结果和本地通知也用同一语言转达，不随工具的数据语言切换。"
+            "只使用本次提供的工具。遵守角色对环境对话、隐私和动作的授权要求。"
             "每次明确指令只执行一个动作，不做伴随手势。工具返回受理不代表动作完成。"
         )
         if "set_face_expression" in self.tool_names:
@@ -190,6 +196,8 @@ class QwenBackend:
                 return
 
     def _vad(self):
+        if self.settings.vad == "smart_turn_v2":
+            return {"type": self.settings.vad}
         return {"type": self.settings.vad, "silence_duration_ms": 600}
 
     async def _configure(self, initial=False):
@@ -205,24 +213,30 @@ class QwenBackend:
             session.update(
                 tools=tools,
                 modalities=["text", "audio"] if self.session.audio else ["text"],
-                audio={
-                    "input": {
-                        "format": {
-                            "type": "pcm",
-                            "sample_rate": 16000,
-                            "sample_format": "s16le",
-                            "channels": 1,
-                            "packing": "interleaved",
-                            "channel_layout": "mono",
-                        }
-                    },
-                    "output": {"voice": self.session.voice or self.settings.voice},
-                },
                 input_audio_transcription={"model": "qwen3-asr-flash-realtime"},
                 turn_detection=self._vad() if self.session.audio else None,
-                video={"input": {"representation_compact": "normal"}},
-                enable_search=False,
             )
+            voice = self.session.voice or self.settings.voice
+            if self.settings.omni:
+                session.update(
+                    audio={
+                        "input": {
+                            "format": {
+                                "type": "pcm",
+                                "sample_rate": 16000,
+                                "sample_format": "s16le",
+                                "channels": 1,
+                                "packing": "interleaved",
+                                "channel_layout": "mono",
+                            }
+                        },
+                        "output": {"voice": voice},
+                    },
+                    video={"input": {"representation_compact": "normal"}},
+                    enable_search=False,
+                )
+            else:
+                session.update(voice=voice, input_audio_format="pcm", output_audio_format="pcm")
         await self._send({"type": "session.update", "session": session})
 
     async def connect(self, session):
@@ -246,10 +260,12 @@ class QwenBackend:
                 elif kind == "error" or "code" in event:
                     raise ValueError("Qwen rejected session configuration")
 
+    def _headers(self):
+        return {"Authorization": "Bearer " + self.settings.key} if self.settings.key else {}
+
     async def _network(self):
         logger = logging.getLogger("nurse_conversation.qwen.transport")
         logger.disabled = True
-        headers = {"Authorization": "Bearer " + self.settings.key} if self.settings.key else {}
         detail = "Qwen session unavailable"
         try:
             for attempt in range(self.settings.reconnects + 1):
@@ -258,7 +274,7 @@ class QwenBackend:
                         await asyncio.sleep(min(2 ** (attempt - 1), 4))
                     async with connect(
                         self.settings.url,
-                        additional_headers=headers,
+                        additional_headers=self._headers(),
                         logger=logger,
                         max_size=4 * 1024 * 1024,
                         open_timeout=10,
@@ -415,8 +431,20 @@ class QwenBackend:
         self.tickets.append(self.turn)
         message = {"type": "response.create"}
         if instructions:
-            message["response"] = {"instructions": instructions}
+            if self.settings.omni:
+                message["response"] = {"instructions": instructions}
+            else:
+                await self._text_item(instructions)
         await self._send(message)
+
+    async def _text_item(self, text):
+        self.typed_turns.append(self.turn)
+        item = {
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_text", "text": text}],
+        }
+        await self._send({"type": "conversation.item.create", "item": item})
 
     async def send_text(self, text):
         async with self.control:
@@ -425,13 +453,7 @@ class QwenBackend:
                 return
             await self._invalidate(True)
             self.user_text = text
-            self.typed_turns.append(self.turn)
-            item = {
-                "type": "message",
-                "role": "user",
-                "content": [{"type": "input_text", "text": text}],
-            }
-            await self._send({"type": "conversation.item.create", "item": item})
+            await self._text_item(text)
             self._reserve(text)
             await self._create()
 
@@ -450,17 +472,47 @@ class QwenBackend:
             if respond and idle and self.online:
                 await self._invalidate(False)
                 await self._create(
-                    "请直接转达以下通知，不执行其他任务：" + json.dumps(text, ensure_ascii=False)
+                    "用当前对话语言直接转达以下通知，不调用工具：" + json.dumps(text, ensure_ascii=False)
                 )
             else:
                 self.notes.append(text)
                 if self.online:
                     await self._configure()
 
-    async def attach_image(self, jpeg, note):
-        if len(jpeg) > 192 * 1024:
-            raise ports.CameraUnavailable("Qwen image exceeds 256 KiB after encoding")
-        self.image = base64.b64encode(jpeg).decode()
+    async def attach_image(self, jpeg: bytes, note: str) -> str | None:
+        if self.settings.omni:
+            if len(jpeg) > 192 * 1024:
+                raise ports.CameraUnavailable("Qwen image exceeds 256 KiB after encoding")
+            self.image = base64.b64encode(jpeg).decode()
+            return None
+
+        # Audio has no image input. Keep the observation local to this tool invocation.
+        host = urlsplit(self.settings.url).hostname
+        image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+        messages = [
+            {"role": "system", "content": "简短回答画面中可见的事实，勿推测身份或诊断。"},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image}},
+                    {"type": "text", "text": note},
+                ],
+            },
+        ]
+        try:
+            async with asyncio.timeout(15), httpx.AsyncClient(trust_env=False, timeout=None) as client:
+                reply = await client.post(
+                    f"https://{host}/compatible-mode/v1/chat/completions",
+                    headers=self._headers(),
+                    json={"model": "qwen3-vl-plus", "messages": messages, "max_tokens": 256},
+                )
+                reply.raise_for_status()
+                observation = reply.json()["choices"][0]["message"]["content"]
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
+            raise ports.CameraUnavailable("Qwen vision request failed") from None
+        if not isinstance(observation, str) or not observation.strip():
+            raise ports.CameraUnavailable("Qwen vision returned no observation")
+        return observation.strip()
 
     async def events(self):
         while True:
@@ -503,9 +555,13 @@ class QwenBackend:
             if item_id:
                 self._link(item_id, self.turn)
             self.inbox.put_nowait(events.UserSpeechStarted())
-            await self._configure()
+            if self.settings.omni:
+                await self._configure()
         elif kind == "input_audio_buffer.speech_stopped":
             if self.listening and (not item_id or not self.user_item or item_id == self.user_item):
+                if event.get("reason") == "turn_invalid":
+                    await self._invalidate(False)
+                    return
                 self.listening = False
                 self.inbox.put_nowait(events.UserSpeechEnded())
         elif kind == "input_audio_buffer.committed":
@@ -536,15 +592,12 @@ class QwenBackend:
             "conversation.item.input_audio_transcription.delta",
             "conversation.item.input_audio_transcription.completed",
         }:
-            if (
-                self.voice_turn
-                and self.user_item is None
-                and item_id
-                and item_id not in self.parents
-            ):
+            if not self.voice_turn or not item_id or self.user_text is not None:
+                return
+            if self.user_item is None and item_id not in self.parents:
                 self.user_item = item_id
                 self._link(item_id, self.turn)
-            if item_id != self.user_item or not item_id or self.user_text is not None:
+            if item_id != self.user_item:
                 return
             final = kind.endswith("completed")
             text = (
@@ -677,23 +730,9 @@ class QwenBackend:
                 )
                 self.invitation = explicit_command(offered[1]) if offered else None
         elif kind == "response.function_call_arguments.done":
-            wire_id, name = event.get("call_id"), event.get("name")
-            if not wire_id or wire_id in self.call_turns:
-                return
-            self._remember(self.call_turns, wire_id, self.turn)
-            response.pending.add(wire_id)
-            response.called = response.tool_started = True
-            try:
-                args = json.loads(event["arguments"])
-                if not isinstance(args, dict):
-                    raise TypeError
-            except (KeyError, ValueError, TypeError):
-                await self._output(response, wire_id, {"error": "invalid tool arguments"})
-                return
-            if self.user_item and self.user_text is None:
-                self.waiting.append((response, wire_id, name, args))
-            else:
-                await self._dispatch(response, wire_id, name, args)
+            await self._function_call(response, event)
+        elif kind == "response.output_item.done" and event["item"].get("type") == "function_call":
+            await self._function_call(response, event["item"])
         elif kind == "response.done":
             result = event.get("response", {})
             if self.pending_response is response:
@@ -703,9 +742,7 @@ class QwenBackend:
                 return
             for item in result.get("output", []):
                 if item.get("type") == "function_call":
-                    await self._response(
-                        item, "response.function_call_arguments.done", response_id, response
-                    )
+                    await self._function_call(response, item)
             response.done = True
             self._finish_audio(response)
             self.inbox.put_nowait(ports.ResponseDone())
@@ -720,6 +757,27 @@ class QwenBackend:
             ):
                 self.silent_retry = True
                 await self._create()
+
+    async def _function_call(self, response, event):
+        wire_id, name = event.get("call_id"), event.get("name")
+        if not wire_id or not name or wire_id in self.call_turns:
+            return
+        if event.get("status", "completed") != "completed":
+            return
+        self._remember(self.call_turns, wire_id, self.turn)
+        response.pending.add(wire_id)
+        response.called = response.tool_started = True
+        try:
+            args = json.loads(event["arguments"])
+            if not isinstance(args, dict):
+                raise TypeError
+        except (KeyError, ValueError, TypeError):
+            await self._output(response, wire_id, {"error": "invalid tool arguments"})
+            return
+        if self.voice_turn and self.user_text is None:
+            self.waiting.append((response, wire_id, name, args))
+        else:
+            await self._dispatch(response, wire_id, name, args)
 
     def _reserve(self, text):
         command = explicit_command(text)

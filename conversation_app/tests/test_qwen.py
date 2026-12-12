@@ -3,15 +3,22 @@ import base64
 import json
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
+import httpx
 import numpy as np
 import pytest
 from nurse_conversation import events, ports
 from nurse_conversation.audio.qwen import QwenAudio
-from nurse_conversation.backends.qwen import explicit_command
-from nurse_conversation.config import load_config
+from nurse_conversation.backends.qwen import QwenBackend, explicit_command
+from nurse_conversation.captures import CaptureLog
+from nurse_conversation.config import QwenSettings, load_config
+from nurse_conversation.conversation_handler import ConversationHandler
+from nurse_conversation.event_bus import EventBus
 from nurse_conversation.main import make_backend
 from nurse_conversation.profile import load_profile
+from nurse_conversation.tools.core import ToolContext
 from nurse_conversation.tools.registry import ToolRegistry
 from websockets.asyncio.server import serve
 
@@ -47,7 +54,8 @@ class Peer:
 
     async def input(self, item, text=None):
         await self.send("input_audio_buffer.speech_started", item_id=item)
-        await self.expect("session.update")
+        if "audio" in self.session:
+            await self.expect("session.update")
         if text:
             await self.final(item, text)
         await self.send("input_audio_buffer.speech_stopped", item_id=item)
@@ -86,7 +94,10 @@ class Peer:
 @pytest.fixture
 def local_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for name in ("NURSE_BACKEND", "QWEN_API_KEY", "DASHSCOPE_API_KEY", "QWEN_ACTION_ALLOWLIST"):
+    for name in (
+        "NURSE_BACKEND", "QWEN_API_KEY", "DASHSCOPE_API_KEY", "QWEN_ACTION_ALLOWLIST",
+        "QWEN_MODEL", "QWEN_VOICE", "QWEN_VAD",
+    ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("QWEN_WS_URL", "ws://127.0.0.1:1")
 
@@ -106,6 +117,8 @@ async def qwen(monkeypatch, local_config):
         history = False
         async for packet in ws:
             message = json.loads(packet)
+            if "audio" not in peer.session and message["type"] == "session.update":
+                assert set(message["session"]) == {"instructions"}
             if message["type"] == "conversation.item.create":
                 history = True
             if message["type"] == "response.create" and not history:
@@ -139,6 +152,24 @@ async def qwen(monkeypatch, local_config):
             )
 
     return start
+
+
+def test_model_defaults_and_explicit_overrides():
+    env = {"QWEN_WORKSPACE_ID": "example", "QWEN_API_KEY": uuid4().hex}
+    audio = QwenSettings.load(env.get)
+    assert parse_qs(urlsplit(audio.url).query)["model"] == ["qwen-audio-3.1-realtime-flash"]
+    assert not audio.omni and (audio.voice, audio.vad) == ("longanlingxin_v3.1", "server_vad")
+    env.update(QWEN_VOICE="custom", QWEN_VAD="smart_turn_v2")
+    custom = QwenSettings.load(env.get)
+    assert (custom.voice, custom.vad) == ("custom", "smart_turn_v2")
+    env.update(QWEN_VOICE="", QWEN_VAD="semantic_vad_ec")
+    with pytest.raises(ValueError, match="QWEN_VAD"):
+        QwenSettings.load(env.get)
+    env.update(QWEN_MODEL="qwen3.8-omni-flash-realtime", QWEN_VAD="")
+    omni = QwenSettings.load(env.get)
+    assert omni.omni and (omni.voice, omni.vad) == ("Tina", "semantic_vad_ec")
+    env.update(QWEN_WS_URL=omni.url, QWEN_MODEL="qwen-audio-3.1-realtime-flash")
+    assert QwenSettings.load(env.get) == omni
 
 
 def test_default_backend_and_profile_authorization(local_config, monkeypatch):
@@ -210,10 +241,14 @@ async def test_pcm_late_asr_and_actual_playback_completion(qwen):
     async with qwen() as (backend, peer, media, _):
         session = peer.session
         assert session["modalities"] == ["text", "audio"]
-        assert session["audio"]["input"]["format"]["sample_rate"] == 16000
-        assert session["turn_detection"] == {"type": "semantic_vad_ec", "silence_duration_ms": 600}
+        assert session["voice"] == "longanlingxin_v3.1"
+        assert session["input_audio_format"] == session["output_audio_format"] == "pcm"
+        assert session["input_audio_transcription"] == {"model": "qwen3-asr-flash-realtime"}
+        assert session["turn_detection"] == {"type": "server_vad", "silence_duration_ms": 600}
+        assert {"audio", "video", "output_audio"}.isdisjoint(session)
         assert session["instructions"].startswith(backend.session.instructions)
         assert "直接以实时语音回复" in session["instructions"]
+        assert all(lang in session["instructions"] for lang in ("粤语", "普通话", "英语"))
         names = {tool["function"]["name"] for tool in session["tools"]}
         assert {"wave", "salute", "camera", "remember", "call_caregiver"} <= names
         assert names.isdisjoint({"speak", "hug", "gripper", "handover"})
@@ -297,7 +332,6 @@ async def test_user_interrupts_before_fallback_and_no_auto_cancel(qwen):
         await peer.response("old")
         await peer.send("input_audio_buffer.speech_started", item_id="next")
         await peer.expect("response.cancel")
-        await peer.expect("session.update")
         await peer.final("first", "停止手臂动作。")
         await peer.send("response.audio.delta", response_id="old", delta="AAA=")
         await peer.tool("old", "stale", "cancel_motion")
@@ -406,8 +440,11 @@ async def test_fresh_keyboard_input_and_profile_tools(qwen, audio):
 async def test_fresh_greeting_interrupted_by_first_ui_message(qwen):
     async with qwen() as (backend, peer, media, _):
         await backend.inject("你好，我是护理助手。", True)
-        greeting = await peer.expect("response.create")
-        assert "你好，我是护理助手。" in greeting["response"]["instructions"]
+        greeting = (await peer.expect("conversation.item.create"))["item"]
+        assert greeting["content"][0]["type"] == "input_text"
+        assert "你好，我是护理助手。" in greeting["content"][0]["text"]
+        assert await peer.expect("response.create") == {"type": "response.create"}
+        await peer.send("conversation.item.created", item=dict(greeting, id="greeting"))
         await backend.send_text("请问现在几点？")
         item = (await peer.expect("conversation.item.create"))["item"]
         await peer.expect("response.create")
@@ -420,6 +457,165 @@ async def test_fresh_greeting_interrupted_by_first_ui_message(qwen):
         event = await anext(backend.events())
         assert event.role == "assistant" and event.text == "收到" and event.final
         assert media.speaker.empty()
+
+
+async def test_provider_state_call_and_notifications(qwen, monkeypatch):
+    monkeypatch.setenv("QWEN_VAD", "smart_turn_v2")
+    async with qwen() as (backend, peer, _, _):
+        assert peer.session["turn_detection"] == {"type": "smart_turn_v2"}
+        stream = backend.events()
+        await peer.send("input_audio_buffer.speech_started", item_id="noise")
+        await peer.send("input_audio_buffer.speech_stopped", item_id="noise", reason="turn_invalid")
+        await peer.final("noise", "停止手臂动作。")
+        await peer.input("user", "你對手而家做緊咩？")
+        await peer.response("answer")
+        item = dict(type="function_call", id="fn", name="get_robot_state", call_id="state")
+        await peer.send("response.output_item.added", response_id="answer", item=item)
+        await peer.send("conversation.item.created", previous_item_id="user", item=item)
+        await peer.send(
+            "response.function_call_arguments.done",
+            response_id="answer", item_id="fn", call_id="state", name="get_robot_state", arguments="{}",
+        )
+        item.update(status="completed", arguments="{}")
+        await peer.send("response.output_item.done", response_id="answer", item=item)
+        await peer.send(
+            "response.done", response={"id": "answer", "status": "completed", "output": [item]}
+        )
+        call = await next_event(stream, ports.ToolCall)
+        assert call.name == "get_robot_state" and call.arguments == {}
+        assert isinstance(await anext(stream), ports.ResponseDone)
+        await backend.send_tool_result(call.call_id, {"state": "idle"})
+        assert await peer.output("state") == {"state": "idle"}
+        await peer.expect("response.create")
+        await peer.response("follow")
+        await peer.send("response.audio_transcript.done", response_id="follow", transcript="而家冇郁。")
+        await peer.done("follow")
+        assert (await anext(stream)).text == "而家冇郁。"
+        assert isinstance(await anext(stream), ports.ResponseDone)
+        await backend.inject("wave 已完成", False)
+        assert "wave 已完成" in (await peer.expect("session.update"))["session"]["instructions"]
+        await backend.inject("护理人员已收到呼叫", True)
+        notice = (await peer.expect("conversation.item.create"))["item"]
+        assert "护理人员已收到呼叫" in notice["content"][0]["text"]
+        await peer.expect("response.create")
+        await peer.response("notice")
+        await peer.tool("notice", "unexpected", "camera", question="看看")
+        assert "error" in await peer.output("unexpected")
+
+
+def camera_handler(backend, jpeg):
+    bus = EventBus()
+    camera = Mock(capture_jpeg=AsyncMock(return_value=jpeg))
+    ctx = ToolContext(None, None, bus, camera, CaptureLog(), backend.attach_image, None, None)
+    return ConversationHandler(backend, ToolRegistry(["camera"]), ctx, bus, backend.session)
+
+
+async def test_audio_camera_workspace_request(monkeypatch):
+    settings = QwenSettings.load({"QWEN_WORKSPACE_ID": "example", "QWEN_API_KEY": uuid4().hex}.get)
+    backend = QwenBackend(settings, "", "")
+    jpeg = b"\xff\xd8rgb\xff\xd9"
+    question = "What color is the cup?"
+    reply = Mock(json=Mock(return_value={"choices": [{"message": {"content": "Blue cup"}}]}))
+    post = AsyncMock(return_value=reply)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    assert await backend.attach_image(jpeg, question) == "Blue cup"
+    post.assert_awaited_once()
+    assert post.await_args.args == (
+        "https://example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
+    )
+    assert post.await_args.kwargs["headers"]["Authorization"] == "Bearer " + settings.key
+    body = post.await_args.kwargs["json"]
+    assert body["model"] == "qwen3-vl-plus"
+    image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    assert body["messages"][-1]["content"] == [
+        {"type": "image_url", "image_url": {"url": image}},
+        {"type": "text", "text": question},
+    ]
+
+
+async def test_audio_camera_observation_per_call_and_interrupt(qwen, monkeypatch):
+    jpeg = b"\xff\xd8rgb\xff\xd9"
+    question = "What color is the cup?"
+    ready, release = asyncio.Event(), asyncio.Event()
+
+    async def observe(client, url, **kwargs):
+        ready.set()
+        await release.wait()
+        return Mock(json=Mock(return_value={"choices": [{"message": {"content": "Blue cup"}}]}))
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", observe)
+    async with qwen() as (backend, peer, _, _):
+        handler = camera_handler(backend, jpeg)
+        stream = backend.events()
+        await peer.input("user", question)
+        await peer.response("answer")
+        await peer.tool("answer", "one", "camera", question=question)
+        await peer.tool("answer", "two", "camera", question=question)
+        await peer.done("answer")
+        release.set()
+        for wire_id in ("one", "two"):
+            await handler._tool(await next_event(stream, ports.ToolCall))
+            result = await peer.output(wire_id)
+            assert result["observation"] == "Blue cup"
+            assert handler.ctx.captures.get(result["capture_id"]) == jpeg
+        assert handler.ctx.camera.capture_jpeg.await_count == 2
+        await peer.expect("response.create")
+        await peer.response("follow")
+        await peer.tool("follow", "late", "camera", question=question)
+        await peer.done("follow")
+        call = await next_event(stream, ports.ToolCall)
+        await next_event(stream, ports.ResponseDone)
+        ready.clear()
+        release.clear()
+        pending = asyncio.create_task(handler._tool(call))
+        await ready.wait()
+        await peer.input("next", "請講廣東話")
+        await next_event(stream, events.UserSpeechStarted)
+        release.set()
+        await pending
+        assert not call.current()
+        await backend.inject("收到", False)
+        update = await peer.expect("session.update")
+        assert "Blue cup" not in update["session"]["instructions"]
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+async def test_camera_failure_returns_unavailable(local_config, monkeypatch, timeout):
+    backend = make_backend(load_config([]))
+    reply = Mock(json=Mock(return_value={"choices": []}))
+    post = AsyncMock(return_value=reply, side_effect=httpx.ReadTimeout("timeout") if timeout else None)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    with pytest.raises(ports.CameraUnavailable, match="Qwen vision request failed"):
+        await backend.attach_image(b"jpeg", "杯子在哪？")
+
+
+async def test_omni_keeps_native_image_and_greeting(qwen, monkeypatch):
+    monkeypatch.setenv("QWEN_MODEL", "qwen3.8-omni-flash-realtime")
+    async with qwen() as (backend, peer, _, _):
+        assert peer.session["audio"]["input"]["format"]["sample_rate"] == 16000
+        assert peer.session["audio"]["output"]["voice"] == "Tina"
+        vad = {"type": "semantic_vad_ec", "silence_duration_ms": 600}
+        assert peer.session["turn_detection"] == vad
+        await backend.inject("你好", True)
+        assert "你好" in (await peer.expect("response.create"))["response"]["instructions"]
+        await peer.response("greet")
+        await peer.send("response.audio_transcript.done", response_id="greet", transcript="你好")
+        await peer.done("greet")
+        await peer.input("user", "帮我看看")
+        await peer.response("answer")
+        await peer.tool("answer", "photo", "camera", question="看看")
+        await peer.done("answer")
+        call = await next_event(backend.events(), ports.ToolCall)
+        await camera_handler(backend, b"jpeg")._tool(call)
+        result = await peer.output("photo")
+        assert result["status"] == "captured" and "observation" not in result
+        assert (await peer.expect("session.update"))["session"]["turn_detection"] is None
+        await peer.expect("input_audio_buffer.append")
+        assert base64.b64decode((await peer.expect("input_image_buffer.append"))["image"]) == b"jpeg"
+        await peer.expect("input_audio_buffer.commit")
+        await peer.send("input_audio_buffer.committed", item_id="image")
+        assert (await peer.expect("session.update"))["session"]["turn_detection"] == vad
+        await peer.expect("response.create")
 
 
 async def test_no_late_tool_during_silent_response_retry(qwen, monkeypatch):

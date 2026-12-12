@@ -83,14 +83,9 @@ class ConversationBackend(Protocol):
         records it so later turns can see it.
         """
 
-    async def attach_image(self, jpeg: bytes, note: str) -> None:
-        """Make a camera frame visible to the model for its next response.
-
-        Called from inside a tool before the tool returns. The backend places
-        the image after that tool's result in the conversation (chat APIs
-        forbid anything between an assistant tool call and its tool message),
-        so the continuation that follows the tool result can see it. `note`
-        travels with the image as text, e.g. what the user asked to look at.
+    async def attach_image(self, jpeg: bytes, note: str) -> str | None:
+        """Queue a native image after the tool result, or return a visual observation
+        for the tool result when the conversational model only accepts text/audio.
         """
 
     async def interrupt(self) -> None:
@@ -99,7 +94,7 @@ class ConversationBackend(Protocol):
     async def close(self) -> None: ...
 
 
-AttachImage = Callable[[bytes, str], Awaitable[None]]
+AttachImage = Callable[[bytes, str], Awaitable[str | None]]
 
 
 # --- robot ----------------------------------------------------------------------

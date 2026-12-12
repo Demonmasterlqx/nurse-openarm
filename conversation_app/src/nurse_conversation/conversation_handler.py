@@ -62,7 +62,10 @@ class ConversationHandler:
             async def attach_image(jpeg, note):
                 if not call.current():
                     raise ports.CameraUnavailable("Camera request was interrupted")
-                await self.backend.attach_image(jpeg, note)
+                observation = await self.backend.attach_image(jpeg, note)
+                if not call.current():
+                    raise ports.CameraUnavailable("Camera request was interrupted")
+                return observation
 
             ctx = replace(ctx, attach_image=attach_image)
         self.bus.publish(events.ToolCallRequested(call.call_id, call.name, call.arguments))

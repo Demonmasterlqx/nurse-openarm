@@ -145,14 +145,16 @@ flowchart LR
 
 | Backend | 实现 | 用途 |
 |---|---|---|
-| `QwenBackend` | Qwen Omni 实时 WebSocket | 语音与文字多轮对话，服务端 VAD、实时播音、工具调用 |
+| `QwenBackend` | Qwen Audio 3.1 或 Omni 实时 WebSocket | 语音与文字多轮对话，服务端 VAD、实时播音、工具调用 |
 | `RealtimeBackend` | OpenAI-compatible Realtime WebSocket | 纯文本对话，配合 `--text` |
 | `ChatBackend` | OpenAI 兼容 `/chat/completions`，流式 + tool calling | 纯文本，接任意普通 LLM（只能配合 `--text`） |
 | `ScriptedBackend` | 无模型，`/wave`、`/salute side=left` 直接转成 Tool 调用 | 仿真、UI 开发、测试 |
 
-`inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时请求模型回应。Task Manager 用它回报动作结果。`attach_image(jpeg, note)` 让模型在下一次回复中看到相机画面。
+`inject(text, respond)` 把系统侧消息写进会话上下文，`respond=True` 时请求模型回应。Task Manager 用它回报动作结果。
 
-Qwen 的 Web UI 和终端文字输入作为用户消息 `input_text` 发送，然后请求回复。启动问候通过单次回复的 `instructions` 发送。模型调用工具时，应用按 `call_id` 返回结果，等当前回复结束且该轮结果到齐后再请求续答。
+Qwen 的 Web UI 和终端文字输入作为用户消息 `input_text` 发送，然后请求回复。Audio 3.1 也用这组事件发起问候和即时通知。模型调用工具时，应用按 `call_id` 返回结果，等当前回复结束且该轮结果到齐后再请求续答。
+
+Audio 3.1 会话中，每次调用 `camera` 都用同一工作空间的凭据将一帧新鲜 RGB JPEG 和问题发送给 `qwen3-vl-plus`。工作空间需开通该模型。工具结果的 `observation` 提供文字观察，取图或识别失败返回 `unavailable`，打断或断线后丢弃迟到的观察。Omni 通过原会话接收图像。总览三路画面仅供本地查看。
 
 ### Tool Registry
 
@@ -392,8 +394,9 @@ Conversation App 按 Profile 调用预设动作。
 |---|---|---|
 | `NURSE_BACKEND` | `qwen` | `qwen` 默认语音，加 `--text` 切换到文字。`chat` 和 `realtime` 需要 `--text`，`scripted` 自动使用文字模式 |
 | `QWEN_API_KEY` / `QWEN_WORKSPACE_ID` | — | 也可使用 `DASHSCOPE_API_KEY` / `DASHSCOPE_WORKSPACE_ID`。`QWEN_WS_URL` 可指定工作空间的安全 WebSocket 地址 |
-| `QWEN_MODEL` / `QWEN_REGION` | 见示例 | 用于构建工作空间连接地址 |
-| `QWEN_VOICE` / `QWEN_VAD` | `Tina` / `semantic_vad_ec` | Profile 中的音色优先，断线重试次数由 `QWEN_RECONNECTS` 设置，默认 3 次 |
+| `QWEN_MODEL` / `QWEN_REGION` | `qwen-audio-3.1-realtime-flash` / `cn-beijing` | 用于构建工作空间连接地址。显式 `QWEN_WS_URL` 中的模型优先 |
+| `QWEN_VOICE` / `QWEN_VAD` | `longanlingxin_v3.1` 女声 / `server_vad` | Audio 3.1 也支持 `smart_turn_v2`。选用 `qwen3.8-omni-flash-realtime` 时两项留空默认 `Tina` / `semantic_vad_ec`。Profile 中的音色优先 |
+| `QWEN_RECONNECTS` | `3` | 断线重试次数 |
 | `QWEN_AUDIO_TRANSPORT` | `portaudio` | ALSA 声卡名或索引沿用 `AUDIO_INPUT_DEVICE` / `AUDIO_OUTPUT_DEVICE`。`pulse_native` 用 `parec` / `pacat`，可选择已配置回声消除的源和接收端 |
 | `QWEN_ACTION_ALLOWLIST` | Profile 手臂动作 | 逗号分隔的手臂动作工具名。`QWEN_ACTIONS_ENABLED=0` 关闭手臂动作，`QWEN_EXPLICIT_COMMANDS_ENABLED=0` 要求模型同时调用匹配的手臂工具。停止与屏幕表情独立生效 |
 | `QWEN_VISION_ENABLED` | `1` | 设为 `0` 时从 Qwen 会话中移除相机工具 |
@@ -424,7 +427,7 @@ uv run nurse-conversation --profile basic --backend scripted --text
 
 启动控制链后可用护理动作。启用技能工具的 Profile 还需要技能服务。
 
-`qwen` 使用 16 kHz 单声道 PCM16 上行和 24 kHz 单声道 PCM16 下行，按 20 ms 分帧。PortAudio 可在 48 kHz 或 44.1 kHz 声卡上重采样。原生 PulseAudio 模式优先使用 `AUDIO_*_DEVICE` 指定的设备名，也可用 `QWEN_INPUT_SOURCE` / `QWEN_OUTPUT_SINK`。
+`qwen` 跟随用户的粤语、普通话或英语，明确指定语言时按要求切换。语音使用 16 kHz 单声道 PCM16 上行和 24 kHz 单声道 PCM16 下行，按 20 ms 分帧。PortAudio 可在 48 kHz 或 44.1 kHz 声卡上重采样。原生 PulseAudio 模式优先使用 `AUDIO_*_DEVICE` 指定的设备名，也可用 `QWEN_INPUT_SOURCE` / `QWEN_OUTPUT_SINK`。
 
 PortAudio 模式需要系统库 `libportaudio2` 和 Python 的 `audio` 额外依赖。板载 ALSA 声卡可设置 `PA_ALSA_PLUGHW=1` 使用格式转换。在本机选择具体设备名或索引，避免单独选择 `sysdefault`。
 

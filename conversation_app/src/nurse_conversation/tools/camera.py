@@ -27,9 +27,12 @@ class Camera(Tool):
     async def __call__(self, ctx: ToolContext, question: str) -> dict:
         try:
             jpeg = await ctx.camera.capture_jpeg()
-            await ctx.attach_image(jpeg, question)
+            observation = await ctx.attach_image(jpeg, question)
         except CameraUnavailable as exc:
             return {"status": "unavailable", "message": str(exc)}
         capture_id = ctx.captures.put(jpeg)
         ctx.bus.publish(CameraCaptured(capture_id, question))
-        return {"status": "captured", "capture_id": capture_id}
+        result = {"status": "captured", "capture_id": capture_id}
+        if observation:
+            result["observation"] = observation
+        return result
