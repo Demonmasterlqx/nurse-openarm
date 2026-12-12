@@ -152,6 +152,24 @@ vr_teleop/scripts/run.sh camera_preview
 curl --cacert vr_teleop/config/tls/root.crt -fsS -o /dev/null -w '%{http_code}\n' https://localhost:8443/   # 200
 ```
 
+### 无相机样例回放
+
+在仓库根目录开三个终端，各执行 `source setup.bash` 和 `export ROS_DOMAIN_ID=87 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`（选空闲的 mock 域）。分别运行以下三组命令，跳过双相机启动步骤。
+
+```bash
+# 终端 1：循环发布 RGB JPEG、CameraInfo 和 TI2 原始温度
+python3 src/openarm_thermal_fusion/test/publish_camera_pair.py
+
+# 终端 2：由融合节点识别人脸并计算面温
+ros2 run --prefix "$OPENARM_FUSION_PYTHON" openarm_thermal_fusion thermal_fusion --ros-args -p device:=CPU
+
+# 终端 3：在网页操作台标明回放来源
+cd conversation_app
+UI_SENSOR_SOURCE_LABEL='样例回放 · 合成温度' uv run nurse-conversation --profile basic --backend scripted --text --ui-port 7861
+```
+
+打开 `http://localhost:7861` 查看三路画面和 Agent。发布器默认按 3 Hz 回放 `test/data/camera-pair.zip`（Matplotlib 示例肖像和合成温度），也可在脚本名后传入同格式 ZIP 路径。`UI_SENSOR_SOURCE_LABEL` 只设置页面标识。
+
 ### 手动粗标定
 
 1. 在实际工作距离放置两台相机都能看到的静止目标，例如带三个不对称温热标记的平板。两镜头 +Z 朝向场景，+X 向右、+Y 向上；`tx_mm/ty_mm/tz_mm` 为 TI2 光心在 RGB 坐标系中的位置。`distance_mm` 是 TI2 至与传感器平行的工作平面的距离。

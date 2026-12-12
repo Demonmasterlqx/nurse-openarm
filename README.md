@@ -68,7 +68,7 @@ Agent 把任务进度作为 `event` 推送给浏览器。收到 `cancel_motion` 
 
 ### 表情与感知
 
-车载 ROS 2 的 `head_camera` 和 `thermal_camera` 分别采集并发布头部 RGB 相机和 TI2 热像仪的数据。
+车载 ROS 2 的 `head_camera` 和 `thermal_camera` 分别采集 RGB 和 TI2 数据。网页操作台同屏显示热像、原色 RGB、带逐脸面温的原色 RGB 和 Agent 对话。
 
 ```mermaid
 ---
@@ -77,16 +77,23 @@ config:
 ---
 flowchart TB
     rgb[实体 · 头部 RGB 相机] --> image["车载 ROS 2 感知层<br/>/head_camera/color/image_raw/compressed"]
-    ti[实体 · TI2] -->|/thermal/temperature| fusion["车载 ROS 2 感知层<br/>thermal_fusion"]
+    ti[实体 · TI2] --> heat["车载 ROS 2 感知层<br/>/thermal/temperature"]
+    heat --> fusion[车载 · thermal_fusion]
     image --> fusion
-    fusion --> out["/thermal_fusion/faces<br/>/thermal_fusion/image/compressed"]
-    image --> video[车载 · openarm-ros-camera]
+    fusion --> annotated["/thermal_fusion/rgb_faces/compressed"]
+    heat -->|热像| ui[车载应用层 · 网页服务]
+    image -->|原色 RGB| ui
+    annotated -->|逐脸面温 RGB| ui
+    ui -->|"HTTP /sensors/{name}"| web["操作员 · 网页操作台<br/>三路画面与 Agent 对话"]
+    image --> video["车载 · 视频桥<br/>openarm-ros-camera"]
     video -.->|可选 H.264 / WebRTC| quest[操作员 · Quest]
     image -->|camera 按需取一帧 JPEG| agent[车载 · 应用层 Agent]
     agent -->|"set_face_expression<br/>/openarm/face/set_expression"| face["车载 ROS 2 功能层<br/>openarm_face 节点内独立串口"]
-    face -.-> fake[车载 fake · 仅记录表情]
-    face -->|"USB 串口 9600 波特<br/>单个 ASCII 字符 0～4"| led[实体 · Arduino Uno 驱动 LED]
+    face -.-> fake["车载 fake<br/>仅记录表情"]
+    face -->|"USB 串口 9600 波特<br/>单个 ASCII 字符 0～4"| led["实体 · Arduino Uno<br/>驱动 LED"]
 ```
+
+`thermal_fusion` 另发标定叠加图 `/thermal_fusion/image/compressed` 和逐脸数据 `/thermal_fusion/faces`。[无相机样例回放](docs/OPERATION.zh-CN.md#无相机样例回放)
 
 用户说“请让脸部屏幕显示微笑”，Agent 通过 `set_face_expression` 工具向 `/openarm/face/set_expression` 服务请求 `smile`，`openarm_face` 向 Uno 写入字符 `2`。真机的 `submitted` 表示本地串口写入完成，Uno 无回执。fake 在内存中记录表情后返回 `submitted`。
 
