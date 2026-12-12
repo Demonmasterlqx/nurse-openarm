@@ -56,7 +56,7 @@
       <section class="conversation">
         <div class="panel-head">
           <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18H5a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-7l-6 4Z M7 9h10 M7 13h6"/></svg>Agent 对话</h2>
-          <span id="backend-name"></span>
+          <div id="backend-name"><span id="backend-mode"></span><div id="dialogue-size">对话日志 —</div></div>
           <span class="chip" id="chip-speech"><i class="dot"></i><span></span></span>
         </div>
         <ol id="transcript" class="transcript" aria-live="polite"></ol>
@@ -76,6 +76,14 @@
           <dt>机器人状态</dt><dd id="robot-state">—</dd>
           <dt>当前动作</dt><dd id="robot-motion">—</dd>
         </dl>
+        <div id="drive" hidden>
+          <div class="drive-sides"><span id="drive-left"></span><span id="drive-right"></span></div>
+          <div class="drive-buttons">
+            <button id="enable-arms" disabled>使能双臂</button>
+            <button id="disable-arms" class="danger" disabled>失能双臂</button>
+          </div>
+          <div id="drive-result" role="status"></div>
+        </div>
         <span id="cancel-result" role="status"></span>
         <div id="current" class="current empty">无进行中的动作</div>
         <ol id="tasks" class="tasks"></ol>

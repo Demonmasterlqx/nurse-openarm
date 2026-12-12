@@ -1,5 +1,8 @@
 import asyncio
+from ipaddress import ip_address
 import json
+import logging
+import socket
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
@@ -19,6 +22,26 @@ from ..task_manager import TaskManager
 
 MAX_CLIENT_EVENTS = 256
 FRAME_TTL_MS = 2000
+LOG = logging.getLogger(__name__)
+
+
+def browser_urls(address):
+    host, port = address[:2]
+    ip = ip_address(host)
+    hosts = [host]
+    if ip.is_unspecified:
+        ipv6 = ip.version == 6
+        hosts = ["::1" if ipv6 else "127.0.0.1"]
+        # A UDP route lookup selects the outbound interface without sending data.
+        try:
+            with socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_DGRAM) as route:
+                route.connect(("2001:db8::1" if ipv6 else "192.0.2.1", 9))
+                lan = route.getsockname()[0]
+                if not ip_address(lan).is_loopback:
+                    hosts.append(lan)
+        except OSError:
+            pass  # Loopback still works on an isolated host.
+    return "  ".join(f"http://{'[' + h + ']' if ':' in h else h}:{port}/" for h in hosts)
 
 
 class UiServer:
@@ -38,11 +61,15 @@ class UiServer:
         captures: CaptureLog,
         assistance: AssistanceDesk | None,
         *,
+        drive=None,
+        log_stats: Callable[[], dict] | None = None,
         sensor_frame: Callable[[str], tuple[SensorFrame, int] | None] | None = None,
         sensor_wait: Callable[[str, int | None], Awaitable[None]] | None = None,
         sensor_source_label: str = "",
     ) -> None:
         self.memory, self.captures, self.assistance = memory, captures, assistance
+        self.drive = drive
+        self.log_stats = log_stats
         self.host, self.port = host, port
         self.handler, self.tasks, self.state = handler, tasks, state
         self.profile, self.text_mode = profile, text_mode
@@ -161,6 +188,7 @@ class UiServer:
     def snapshot(self):
         return dict(
             type="snapshot",
+            **({"dialogue_log": self.log_stats()} if self.log_stats else {}),
             profile=dict(
                 name=self.profile.name,
                 tools=self.profile.tools,
@@ -169,6 +197,7 @@ class UiServer:
             backend=self.backend,
             text_mode=self.text_mode,
             speech=self.speech.copy(),
+            **({"drive": asdict(self.drive.latest)} if self.drive else {}),
             robot=asdict(self.state.latest()),
             tasks=self.tasks.snapshot(),
             transcript=list(self.transcript),
@@ -191,11 +220,25 @@ class UiServer:
             while True:
                 await ws.send_json({"type": "event", "event": events.to_json(await queue.get())})
 
+        async def sizes(previous):
+            while True:
+                await asyncio.sleep(1)
+                latest = self.log_stats()
+                if latest != previous:
+                    await ws.send_json({"type": "dialogue_log", **latest})
+                    previous = latest
+
+        async def cancel(task_id):
+            result = await self.tasks.cancel_current(announce=True, task_id=task_id)
+            await ws.send_json({"type": "cancel_result", "task_id": task_id, "result": result})
+
         self.clients[ws] = queue, request.transport
         try:
-            await ws.send_json(self.snapshot())
+            snapshot = self.snapshot()
+            await ws.send_json(snapshot)
             async with asyncio.TaskGroup() as group:
                 writer = group.create_task(forward())
+                meter = group.create_task(sizes(snapshot["dialogue_log"])) if self.log_stats else None
                 try:
                     async for msg in ws:
                         if msg.type == WSMsgType.ERROR:
@@ -210,13 +253,11 @@ class UiServer:
                         match data:
                             case {"type": "text", "text": str(text)} if text.strip():
                                 await self.handler.send_text(text)
+                            case {"type": "drive_power", "enable": bool(enable), "previous": str(previous)} if self.drive:
+                                if not self.drive.request(enable, previous):
+                                    await ws.send_json({"type": "error", "message": "双臂请求已变化，未发送使能"})
                             case {"type": "cancel_motion", "task_id": str(task_id)} if task_id:
-                                result = await self.tasks.cancel_current(
-                                    announce=True, task_id=task_id
-                                )
-                                await ws.send_json(
-                                    {"type": "cancel_result", "task_id": task_id, "result": result}
-                                )
+                                group.create_task(cancel(task_id))
                             case {"type": "caregiver_ack", "call_id": str(call_id)} if call_id:
                                 result = (
                                     await self.assistance.acknowledge(call_id)
@@ -239,15 +280,18 @@ class UiServer:
                                 )
                 finally:
                     writer.cancel()
+                    if meter:
+                        meter.cancel()
         finally:
             self.clients.pop(ws, None)
         return ws
 
     async def run(self) -> None:
-        runner = web.AppRunner(self.app)
+        runner = web.AppRunner(self.app, access_log=None)
         await runner.setup()
         try:
             await web.TCPSite(runner, self.host, self.port).start()
+            LOG.info("Web UI  %s", "  ".join(browser_urls(address) for address in runner.addresses))
             await asyncio.Future()
         finally:
             self.bus.remove_listener(self.broadcast)
@@ -264,6 +308,9 @@ class UiServer:
             self.speech["user"] = isinstance(event, events.UserSpeechStarted)
         elif isinstance(event, (events.AssistantSpeechStarted, events.AssistantSpeechEnded)):
             self.speech["assistant"] = isinstance(event, events.AssistantSpeechStarted)
+        elif isinstance(event, events.ToolCallFinished) and event.name == "speak":
+            if status := event.result.get("status"):
+                self.speech["playback"] = status
         for ws, (queue, transport) in tuple(self.clients.items()):
             if queue.full():
                 del self.clients[ws]

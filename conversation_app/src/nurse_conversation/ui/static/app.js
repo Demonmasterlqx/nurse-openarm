@@ -14,12 +14,16 @@ const SIDE_TEXT = { left: "左", right: "右", both: "双侧" };
 const MOTION_TEXT = {
   wave: "挥手", salute: "敬礼", hug: "环抱演示", pose_home: "回到休息姿态", pose_hands_up: "举手",
 };
+["开门迎客", "太极云手", "彩蝶双飞", "轻舟摇桨", "秧歌摆袖", "小小指挥家", "湖面起浪", "欢乐对鼓", "月下圆舞", "花开送福"]
+  .forEach((name, index) => { MOTION_TEXT[`dance_${String(index + 1).padStart(2, "0")}`] = name; });
+MOTION_TEXT.dance_all = "十支舞顺序连演";
 const TOOL_TEXT = {
-  ...MOTION_TEXT, move_arm: "手臂定位", cancel_motion: "取消动作", set_face_expression: "切换表情",
+  ...MOTION_TEXT, dance: "舞蹈", speak: "语音播报", move_arm: "手臂定位", cancel_motion: "取消动作", set_face_expression: "切换表情",
   get_robot_state: "机器人状态", get_task_status: "任务查询", camera: "相机拍照",
   remember: "记住信息", forget: "删除记忆", call_caregiver: "呼叫护理员",
 };
 const EVENT_TEXT = {
+  DriveStatus: "双臂请求", DriveFeedback: "双臂当前反馈",
   BackendStatus: "后端状态", RobotStateChanged: "机器人状态", ResponseError: "回复错误",
   TranscriptDelta: "对话", UserSpeechStarted: "用户开口", UserSpeechEnded: "用户停声",
   AssistantSpeechStarted: "开始播报", AssistantSpeechEnded: "停止播报",
@@ -56,6 +60,10 @@ function connect() {
   ws.onclose = () => {
     chip("chip-link", "bad", "界面断开，重连中");
     $("cancel").disabled = true;
+    $("enable-arms").disabled = $("disable-arms").disabled = true;
+    $("drive-result").className = "warn";
+    $("drive-result").textContent = "已断开，驱动状态未知";
+    $("drive-left").textContent = $("drive-right").textContent = "";
     $("send").disabled = true;
     $("delivery").textContent = "连接断开，草稿已保留";
     setTimeout(connect, Math.min(5000, 500 * 2 ** retry++));
@@ -70,6 +78,7 @@ function send(msg) {
 
 function handle(msg) {
   if (msg.type === "snapshot") return applySnapshot(msg);
+  if (msg.type === "dialogue_log") return showLogSize(msg);
   if (msg.type === "event") return applyEvent(msg.event);
   if (msg.type === "cancel_result") {
     const result = msg.result;
@@ -85,19 +94,36 @@ function handle(msg) {
 
 // ---------------------------------------------------------------- snapshot
 
+function showLogSize(stats) {
+  const label = $("dialogue-size");
+  label.hidden = !stats;
+  if (!stats) return;
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = stats.bytes, unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+  const size = value == null ? "—" : `${value.toFixed(unit ? 2 : 0)} ${units[unit]}`;
+  const warning = stats.error ? " · 写入异常" : stats.lost ? ` · 丢失 ${stats.lost} 条` : "";
+  label.textContent = `对话日志 ${size}${warning}`;
+  label.title = stats.bytes == null ? "" : `全部会话 · ${stats.bytes} 字节`;
+}
+
 function applySnapshot(s) {
   const profile = { basic: "基础", nurse: "护理助手", demo: "演示" }[s.profile.name];
   $("profile-name").textContent = profile ? `${profile} · ${s.profile.name}` : s.profile.name;
   $("profile-speed").textContent = `${s.profile.speed_scale}×`;
-  $("backend-name").textContent = s.backend.name + (s.text_mode ? " · 文本" : " · 语音");
+  $("backend-mode").textContent = s.backend.name + (s.text_mode ? " · 文本" : " · 语音");
+  showLogSize(s.dialogue_log);
   $("chip-speech").hidden = s.text_mode;
   $("text").placeholder = s.backend.name === "scripted" ? "输入消息或指令，如 /wave" : "输入消息或操作指令";
   $("tools").replaceChildren(...s.profile.tools.map(t => el("li", { title: t }, TOOL_TEXT[t] || t)));
   setBackend(s.backend.connected, s.backend.detail);
   setRobot(s.robot);
+  $("drive").hidden = !s.drive;
+  if (s.drive) setDrive(s.drive);
 
   $("send").disabled = false;
   $("delivery").textContent = "";
+  state.playback = s.speech.playback;
   setSpeech("user", s.speech.user);
   setSpeech("assistant", s.speech.assistant);
   state.tasks.clear();
@@ -121,6 +147,16 @@ function applySnapshot(s) {
 
 function applyEvent(e) {
   switch (e.kind) {
+    case "DriveStatus":
+      setDrive(e);
+      if (e.feedback_only) e = { kind: "DriveFeedback", t: e.t, left: e.left, right: e.right };
+      break;
+    case "ToolCallFinished":
+      if (e.name === "speak" && e.result.status) {
+        state.playback = e.result.status;
+        setSpeech("assistant", false);
+      }
+      break;
     case "TranscriptDelta":
       upsertTranscript(e.role, e.item_id, e.text, e.final, e.t, e.replace);
       break;
@@ -128,16 +164,11 @@ function applyEvent(e) {
     case "UserSpeechEnded": setSpeech("user", false); break;
     case "AssistantSpeechStarted": setSpeech("assistant", true); break;
     case "AssistantSpeechEnded":
+      state.playback = e.interrupted ? "interrupted" : "spoken";
       setSpeech("assistant", false);
       if (e.interrupted) markLastAssistantInterrupted();
       break;
     case "BackendStatus": setBackend(e.connected, e.detail); break;
-    case "ToolCallRequested":
-      addNote("tool", `→ ${e.name}(${compact(e.arguments)})`, e.t);
-      break;
-    case "ToolCallFinished":
-      addNote("tool", `← ${e.name}: ${compact(e.result)}`, e.t);
-      break;
     case "MotionStarting":
       $("cancel-result").textContent = "";
       putTask({ task_id: e.task_id, motion: e.motion, side: e.side, status: "starting",
@@ -147,7 +178,7 @@ function applyEvent(e) {
       patchTask(e.task_id, { status: "running" });
       break;
     case "ResponseError":
-      addNote("system", e.message, e.t);
+      addNote("system", "我暂时没能回答，请稍后再试。", e.t);
       break;
     case "MotionRejected":
       putTask({ task_id: e.task_id, motion: e.motion, side: e.side, status: "rejected",
@@ -167,13 +198,13 @@ function applyEvent(e) {
       break;
     case "SafetyTriggered":
       patchTask(e.task_id, { message: e.message });
-      addNote("system", `安全层介入：${e.message}`, e.t);
+      addNote("system", "为了安全，我现在没法继续这个动作。", e.t);
       break;
     case "RobotStateChanged":
       setRobot({ ...(state.robot || {}), state: e.state, motion: e.motion });
       break;
     case "CameraCaptured":
-      addCapture(e.capture_id, e.note, e.t);
+      addCapture(e.capture_id, e.source, e.t);
       break;
     case "MemoryChanged":
       if (e.action === "added") state.memory.set(e.fact_id, { fact_id: e.fact_id, text: e.text, created_at: e.t });
@@ -184,7 +215,7 @@ function applyEvent(e) {
       state.calls.set(e.call_id, { call_id: e.call_id, reason: e.reason, urgency: e.urgency,
                                    created_at: e.t, delivered: e.delivered, message: e.message });
       renderCalls();
-      addNote("system", `呼叫护理人员（${e.urgency === "urgent" ? "紧急" : "普通"}）：${e.reason}${e.delivered ? "" : " · 通知未送达"}`, e.t);
+      addNote("system", e.delivered ? "我已发出呼叫，正在等护理人员确认。" : "我没能联系上护理人员，请向身边的人求助。", e.t);
       break;
     case "CaregiverAcknowledged":
       closeCall(e.call_id);
@@ -223,7 +254,8 @@ function addNote(kind, text, t) {
   appendScrolled($("transcript"), li);
 }
 
-function addCapture(id, note, t) {
+function addCapture(id, source, t) {
+  const note = { rgb: "彩色原图", thermal: "热成像", faces: "面部温度标注" }[source] || "照片";
   const img = el("img", { src: `/camera/${encodeURIComponent(id)}.jpg`, alt: note });
   img.addEventListener("error", () => img.replaceWith(el("span", { class: "gone" }, "图像已不在缓存中")));
   const li = el("li", { class: "msg camera" },
@@ -354,7 +386,32 @@ function setSpeech(who, on) {
   const { user, assistant } = state.speech;
   if (user) chip("chip-speech", "live", "用户说话");
   else if (assistant) chip("chip-speech", "ok", "机器人说话");
+  else if (state.playback === "failed") chip("chip-speech", "bad", "播放失败");
+  else if (state.playback === "interrupted") chip("chip-speech", "warn", "播放已打断");
+  else if (state.playback === "spoken") chip("chip-speech", "ok", "播放完成");
   else chip("chip-speech", "", "安静");
+}
+
+function setDrive(drive) {
+  state.drive = drive;
+  const sides = { enabled: "已使能", disabled: "已失能", unknown: "未知", enabling: "使能中",
+                  rejected: "已拒绝", unconfirmed: "未确认" };
+  const results = { pending: "等待反馈", confirmed: "已确认", rejected: "已拒绝",
+                    unconfirmed: "未确认", superseded: "已被失能请求替代", failed: "发送失败" };
+  $("drive-left").textContent = `左臂 · ${sides[drive.left]}`;
+  $("drive-right").textContent = `右臂 · ${sides[drive.right]}`;
+  $("enable-arms").disabled = drive.status === "pending";
+  $("disable-arms").disabled = drive.status === "pending" && !drive.enable;
+  const result = $("drive-result");
+  const matched = drive.matched.length === 1 ? ` · 仅${SIDE_TEXT[drive.matched[0]]}臂反馈` : "";
+  const target = drive.enable ? "enabled" : "disabled";
+  const confirmed = drive.status === "confirmed";
+  const current = drive.left === target && drive.right === target;
+  result.className = confirmed && current ? "ok" : "warn";
+  const changed = drive.left === "unknown" || drive.right === "unknown" ? "当前反馈不全" : "当前反馈已变化";
+  result.textContent = drive.status === "idle" ? "" :
+    `上次${drive.enable ? "使能" : "失能"}请求${results[drive.status]}${matched}` +
+    (confirmed && !current ? ` · ${changed}` : "");
 }
 
 function updateCancel() {
@@ -376,6 +433,8 @@ function chip(id, cls, text) {
 
 function logLine(e, cls) {
   const { kind, t, ...rest } = e;
+  if (kind === "ToolCallRequested") delete rest.arguments;
+  if (kind === "ToolCallFinished") rest.result = rest.result.status || (rest.result.error ? "参数或权限错误" : "已返回");
   const detail = kind === "TranscriptDelta" ? `${roleName(e.role)} · ${e.text}` : compact(rest);
   const li = el("li", { class: cls }, el("time", {}, clock(t)),
     el("span", {}, el("span", { class: "k", title: kind }, EVENT_TEXT[kind] || kind), " ", detail));
@@ -436,6 +495,16 @@ $("composer").addEventListener("submit", (ev) => {
 });
 
 $("cancel").addEventListener("click", () => send({ type: "cancel_motion", task_id: activeTask().task_id }));
+
+for (const [id, enable] of [["enable-arms", true], ["disable-arms", false]]) {
+  $(id).addEventListener("click", () => {
+    if (send({ type: "drive_power", enable, previous: state.drive.request_id })) {
+      $("enable-arms").disabled = true;
+      $("drive-result").className = "warn";
+      $("drive-result").textContent = "等待请求受理";
+    }
+  });
+}
 
 chip("chip-speech", "", "安静");
 connect();

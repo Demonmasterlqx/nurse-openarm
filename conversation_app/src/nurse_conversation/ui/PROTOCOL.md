@@ -6,6 +6,7 @@
 
 - `GET /` → 整车总览，`Cache-Control: no-store`。`/static/*` 的脚本和样式 URL 携带内容版本。
 - `GET /ws` → WebSocket，消息均为 JSON 文本帧。
+- 启用日志时，快照含 `dialogue_log: {bytes, error, lost}`。变化后的推送为 `{"type":"dialogue_log","bytes":2178,"error":false,"lost":0}`。`bytes` 为全部会话文件的总字节数，首次统计完成前为 `null`。`lost` 是本进程已知丢失的记录数。
 - `GET /media/{rgb|faces|thermal}` → 每路独立的 WebSocket，传输总览画面。所有 WebSocket 使用相同的来源检查。
 - `GET /camera/<capture_id>.jpg` → `CaptureLog` 中的 JPEG（`image/jpeg`，`Cache-Control: no-store`）；已淘汰或不存在返回 404。只保留最近 10 张。
 - 握手必须携带 `Origin`。`UI_ALLOWED_ORIGINS` 为空时只允许 UI 自身来源，配置时只接受列出的来源。拒绝请求返回 HTTP 403。局域网内无操作员身份鉴权。
@@ -26,7 +27,7 @@
 - 新鲜帧：一条 JSON 文本（如 `{"stamp_ns":"1764260000123456789","age_ms":30,"ttl_ms":1970,"width":256,"height":192}`），紧跟一条二进制消息，内容与上表对应响应体相同。`stamp_ns` 是十进制 ROS 采集时间戳，`"0"` 表示未知；此时按帧龄估计显示时间。JPEG 的宽高字段为 0，以图像自身为准。浏览器从收到元数据起计剩余有效期 `ttl_ms`，包含传输和解码时间；断流时独立标记过期。
 - 客户端处理完二进制消息后回复文本 `ack`，解码失败也要回复。每连接至多一帧在途，确认后只发送更新的最新帧，发送至确认超过 5 秒则断开。页面隐藏时关闭预览连接，恢复可见时重新连接；意外断线按 0.5 至 5 秒退避重连。
 
-预览不进入对话事件流。
+预览不进入 `/ws`、`CaptureLog` 或模型上下文。Agent 的 `camera` 按 `source` 选择 `rgb`（默认）、`thermal` 或 `faces`，单独要求一秒内带时间戳的画面。热像拍照生成带摄氏色阶的 JPEG。`CameraCaptured.source` 标识该照片的来源。工具名、参数与结果由操作员事件展示。
 
 ## 服务端 → 客户端
 
@@ -58,6 +59,8 @@
 }
 ```
 
+- `drive` 在安装驱动控制适配器时存在。`request_id` 是当前版本，`enable` 为上次所请求的布尔值（初始 `null`），`status` 为 `idle`、`pending`、`confirmed`、`rejected`、`unconfirmed`、`superseded` 或 `failed`。`left`、`right` 分别给出近期反馈 `enabled`、`disabled`、`enabling`、`rejected`、`unconfirmed` 或 `unknown`。`matched` 列出与本次 DDS 发布者及请求值相符的侧别。更新由 `DriveStatus` 事件传送。`feedback_only=true` 表示仅更新当前反馈，保留的请求结果属于上次点击。
+- `speech.playback` 在 `speak` 返回后记录 `spoken`、`interrupted` 或 `failed`；收到字幕表示开始播放。
 - `tasks`：`TaskManager.snapshot()`，新的在前。
 - `transcript`：本次运行中已结束（`final`）的条目，旧的在前，最多 200 条。
 - `memory`：`MemoryPort.facts()`，旧的在前。
@@ -90,6 +93,7 @@
 | 消息 | 作用 |
 |---|---|
 | `{"type": "text", "text": "…"}` | `ConversationHandler.send_text()`，作为一轮用户输入 |
+| `{"type":"drive_power","enable":false,"previous":"…"}` | 仅操作员点击「使能双臂」或「失能双臂」才发送，模型、语音、动作与会话生命周期均无此入口。`previous` 取最近快照或 `DriveStatus.request_id`。使能版本过时返回 `error`。失能可以覆盖等待中的使能。双方反馈确认后才标记 `confirmed` |
 | `{"type": "cancel_motion", "task_id": "…"}` | 取消本会话中该 ID 的目标 |
 | `{"type": "caregiver_ack", "call_id": "…"}` | `AssistanceDesk.acknowledge()`，护理人员确认已响应 |
 
