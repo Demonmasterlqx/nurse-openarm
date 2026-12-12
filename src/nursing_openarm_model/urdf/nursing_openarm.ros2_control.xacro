@@ -36,8 +36,7 @@
         <xacro:unless value="$(arg use_fake_hardware)">
           <plugin>openarm_hardware/OpenArmHW</plugin>
           <param name="arm_prefix">${side}_</param>
-          <param name="hand">true</param>
-          <param name="ee_type">parallel_link</param>
+          <param name="hand">false</param>
           <param name="feedback_timeout_ms">$(arg feedback_timeout_ms)</param>
           <param name="missing_motor_warning_cycles">$(arg missing_motor_warning_cycles)</param>
           <param name="feedback_timeout_action">$(arg feedback_timeout_action)</param>
@@ -48,7 +47,6 @@
           <param name="kp5">10.0</param><param name="kd5">0.7</param>
           <param name="kp6">10.0</param><param name="kd6">0.6</param>
           <param name="kp7">10.0</param><param name="kd7">0.5</param>
-          <param name="kp_hand">5.0</param><param name="kd_hand">0.1</param>
         </xacro:unless>
         <param name="can_interface">${can_interface}</param>
         <xacro:if value="$(arg can_fd)"><param name="can_fd">true</param></xacro:if>
@@ -61,7 +59,6 @@
       <xacro:controlled_joint name="openarm_${side}_joint5" index="5"/>
       <xacro:controlled_joint name="openarm_${side}_joint6" index="6"/>
       <xacro:controlled_joint name="openarm_${side}_joint7" index="7"/>
-      <xacro:controlled_joint name="openarm_${side}_finger_joint1" index="8"/>
     </ros2_control>
   </xacro:macro>
 
