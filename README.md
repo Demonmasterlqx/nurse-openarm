@@ -8,51 +8,89 @@
 
 ## 系统架构
 
+图中“车载”均指主机 `linge-umi-nux-14`。**应用层、ROS 2 功能与感知层、ros2_control 实时与驱动层**都在这台主机上运行。
+
+### 对话与工具派发
+
 ```mermaid
 ---
 config:
-  flowchart:
-    nodeSpacing: 18
-    rankSpacing: 58
-    padding: 8
-    wrappingWidth: 280
+  flowchart: {nodeSpacing: 20, padding: 8, subGraphTitleMargin: {bottom: 10}}
 ---
 flowchart TB
-    mic[麦克风] -->|16 kHz PCM| qwen["本机 nurse-conversation<br/>Qwen 适配器"]
-    cloud[Qwen 云端] <-->|WSS| qwen
-    qwen -->|24 kHz PCM| speaker[扬声器]
-    web[Web 操作台] <-->|"文本输入、操作员取消<br/>事件与任务进度流"| agent
-    qwen <-->|工具调用与结果| agent["对话 Agent<br/>ToolRegistry · TaskManager"]
-    agent -.->|按配置启用| resources["本地记忆<br/>护理员 webhook"]
-
-    rgb[头部 RGB 相机] --->|"camera 按需取图<br/>单帧 JPEG"| agent
-    rgb -->|可选 H.264 视频| quest[Quest / WebXR]
-    rgb --> fusion[thermal_fusion]
-    ti[TI2 温度图] --> fusion
-    fusion --> thermal["/thermal_fusion/faces<br/>/thermal_fusion/image/compressed"]
-
-    agent -->|set_face_expression| face["/openarm/face/set_expression"]
-    face -->|"真机 USB 串口<br/>9600 波特<br/>单个 ASCII 字符 0～4"| uno[Arduino Uno]
-    uno --> led[LED 表情屏]
-
-    agent <-->|"wave、salute、cancel<br/>返回动作进度"| care[护理动作播放器]
-    agent -.->|可选演示 move_arm| skill["/openarm/execute_skill"]
-    skill --> moveit[MoveIt]
-    quest -->|左右腕部位姿| ik[VR IK]
-    care -->|JointTrajectory| jtc[左右臂 JTC]
-    ik -->|JointTrajectory| jtc
-    moveit -->|FollowJointTrajectory| jtc
-    jtc -->|1 kHz| mit["左右臂 MIT<br/>每臂七轴，双手固定在腕部"]
-    mit --> real[真机 OpenArmHW / CAN]
-    mit --> fake[假硬件 2 × GenericSystem]
-    real --> states["/joint_states"]
-    fake --> states
-    wheels["底盘模型<br/>四个被动车轮关节"] -.->|显示零位| states
-    states --> feedback["动作反馈<br/>护理播放器、VR IK、MoveIt"]
-    states --> status[Agent 机器人状态]
+    mic[实体麦克风] -->|16 kHz PCM| adapter
+    cloud[云端 · Qwen 语音服务 WSS] <-->|"上传音频、图文和工具结果<br/>下发用户语音转写、<br/>语音回复和工具建议"| adapter
+    adapter -->|24 kHz PCM| speaker[实体扬声器]
+    web["操作员浏览器<br/>WebSocket /ws"] <-->|"发送 text、cancel_motion<br/>接收 event 和 cancel_result"| agent
+    subgraph app [车载 · 应用层]
+        adapter["nurse-conversation<br/>Qwen 适配器"] <-->|"文字 / 转写<br/>工具请求 / 结果"| agent["Agent 按 profile 派发<br/>ToolRegistry · TaskManager"]
+        agent <-->|remember / forget| memory[可选本地记忆]
+    end
+    agent -.->|call_caregiver| hook[外部 · 已配置的护理员 webhook]
 ```
 
-护理动作、VR、手动回零和 MoveIt 共用左右臂 JTC。切换来源前请先结束当前轨迹，发起进程异常退出后，已提交的长轨迹可能继续执行。两个 MIT 启动入口默认同时启动 VR IK 和表情服务。表情驱动沿用 `use_fake_hardware`，真机首次收到有效表情命令时打开 `face_serial_port`（默认 `/dev/ttyACM0`）。独立运行表情驱动时给 bringup 加 `face:=false`。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md) · [表情服务](src/openarm_face/README.md)
+### 双臂运动与反馈
+
+```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 20, rankSpacing: 44, padding: 8, wrappingWidth: 300, subGraphTitleMargin: {bottom: 10}}
+---
+flowchart TB
+    agent[车载 · 应用层 TaskManager] -->|"默认 wave、salute<br/>hug 仅限 demo<br/>启动子进程"| care
+    care -->|"stdout · JSON 进度与结果"| agent
+    agent -.->|"demo 可选 move_arm<br/>/openarm/execute_skill"| skill
+    quest[操作员 · Quest WebXR] -->|手柄位姿| bridge
+    subgraph ros [车载 · ROS 2 功能层]
+        care[care_motion_player --json]
+        skill[skill_server] -->|/move_action| move[MoveIt]
+        bridge[vr-ros2-pub] -->|"/vr/webxr/{side}/target"| ik[openarm_vr_ik]
+    end
+    care -->|~/joint_trajectory| jtc
+    move -->|~/follow_joint_trajectory| jtc
+    ik -->|~/joint_trajectory| jtc
+    subgraph rt [车载 · 实时与驱动层]
+        jtc[ros2_control 左右臂 JTC] -->|1 kHz 链式参考| mit[左右臂 MIT]
+        mit --> hw[OpenArmHW]
+        mit -.-> mock["mock · 每侧一个 GenericSystem"]
+        hw -->|关节反馈| jsb["joint_state_broadcaster<br/>另发四个被动车轮关节零位供显示"]
+        mock -->|模拟反馈| jsb
+    end
+    hw <-->|"CAN 左 can1、右 can0"| arms["实体双臂 · 每侧七轴<br/>双手固定在腕部"]
+    jsb -->|"真机 /openarm/raw_joint_states"| filter["车载 ROS 2 · measured_joint_states<br/>过滤未知关节位置"]
+    filter -->|/joint_states| users["动作反馈 · 播放器、IK、MoveIt<br/>应用层 · Agent 机器人状态"]
+    jsb -->|"mock 直发 /joint_states"| users
+```
+
+图中 `~` 代表 `/{side}_joint_trajectory_controller`，`{side}` 为 `left` 或 `right`。手动回零也走 `~/follow_joint_trajectory`。切换来源前请先结束当前轨迹，发起进程异常退出后，已提交的长轨迹可能继续执行。
+
+Agent 把任务进度作为 `event` 推送给浏览器。收到 `cancel_motion` 时，TaskManager 通过关闭播放器的 stdin 请求停止护理动作。
+
+### 表情与感知
+
+车载 ROS 2 的 `head_camera` 和 `thermal_camera` 分别采集并发布头部 RGB 相机和 TI2 热像仪的数据。
+
+```mermaid
+---
+config:
+  flowchart: {nodeSpacing: 20, rankSpacing: 44, padding: 8, wrappingWidth: 330}
+---
+flowchart TB
+    rgb[实体 · 头部 RGB 相机] --> image["车载 ROS 2 感知层<br/>/head_camera/color/image_raw/compressed"]
+    ti[实体 · TI2] -->|/thermal/temperature| fusion["车载 ROS 2 感知层<br/>thermal_fusion"]
+    image --> fusion
+    fusion --> out["/thermal_fusion/faces<br/>/thermal_fusion/image/compressed"]
+    image --> video[车载 · openarm-ros-camera]
+    video -.->|可选 H.264 / WebRTC| quest[操作员 · Quest]
+    image -->|camera 按需取一帧 JPEG| agent[车载 · 应用层 Agent]
+    agent -->|"set_face_expression<br/>/openarm/face/set_expression"| face["车载 ROS 2 功能层<br/>openarm_face 节点内独立串口"]
+    face -.-> fake[车载 fake · 仅记录表情]
+    face -->|"USB 串口 9600 波特<br/>单个 ASCII 字符 0～4"| led[实体 · Arduino Uno 驱动 LED]
+```
+
+用户说“请让脸部屏幕显示微笑”，Agent 通过 `set_face_expression` 工具向 `/openarm/face/set_expression` 服务请求 `smile`，`openarm_face` 向 Uno 写入字符 `2`。真机的 `submitted` 表示本地串口写入完成，Uno 无回执。fake 在内存中记录表情后返回 `submitted`。
+
+两个 MIT 入口默认启动 VR IK 和表情服务。表情驱动沿用 `use_fake_hardware`，串口 `face_serial_port` 默认 `/dev/ttyACM0`。独立运行表情驱动时传 `face:=false`。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md) · [表情服务](src/openarm_face/README.md)
 
 ## 文档
 
