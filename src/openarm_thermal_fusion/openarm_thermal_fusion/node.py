@@ -19,7 +19,7 @@ from std_srvs.srv import Trigger
 import yaml
 
 from openarm_perception_msgs.msg import FaceTemperature, FaceTemperatureArray
-from .alignment import Calibration, analyze
+from .alignment import Calibration, analyze, draw_faces
 from .head_segmentation import HeadSegmenter
 from .replay import prepare
 
@@ -28,6 +28,13 @@ def paired(rgb, thermal, callback):
     sync = ApproximateTimeSynchronizer([rgb, thermal], queue_size=10, slop=0.1)
     sync.registerCallback(callback)
     return sync
+
+
+def encode_jpeg(header, image):
+    ok, jpeg = cv2.imencode('.jpg', image, [cv2.IMWRITE_JPEG_QUALITY, 86])
+    if not ok:
+        raise ValueError('叠加图编码失败')
+    return CompressedImage(header=header, format='jpeg', data=jpeg.tobytes())
 
 
 def settings(values):
@@ -52,6 +59,7 @@ class Fusion(Node):
         self.detector = HeadSegmenter(self.declare_parameter('device', 'GPU', read_only).value)
         qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.images = self.create_publisher(CompressedImage, '~/image/compressed', qos)
+        self.rgb_faces = self.create_publisher(CompressedImage, '~/rgb_faces/compressed', qos)
         self.faces = self.create_publisher(FaceTemperatureArray, '~/faces', qos)
         self.create_subscription(CameraInfo, '/head_camera/color/camera_info', self.camera_info, qos)
         self.sync = paired(Subscriber(self, CompressedImage, '/head_camera/color/image_raw/compressed', qos),
@@ -102,23 +110,27 @@ class Fusion(Node):
             raw = self.bridge.imgmsg_to_cv2(thermal)
             data = prepare(self.detector, rgb.data, raw)
             skew = (Time.from_msg(rgb.header.stamp) - Time.from_msg(thermal.header.stamp)).nanoseconds / 1e6
-            self.sample = data, rgb.header, skew, self.rgb_k
+            self.sample = data, rgb, skew, self.rgb_k
         elif self.sample is None or not self.dirty:
             return
         self.dirty = False
-        data, header, skew, rgb_k = self.sample
-        overlay, records = analyze(*data, self.calibration, self.values['alpha'], rgb_k)
-        ok, jpeg = cv2.imencode('.jpg', overlay, [cv2.IMWRITE_JPEG_QUALITY, 86])
-        if not ok:
-            raise ValueError('叠加图编码失败')
-        self.images.publish(CompressedImage(header=header, format='jpeg', data=jpeg.tobytes()))
+        (color, raw, heads), rgb, skew, rgb_k = self.sample
+        overlay, records = analyze(color, raw, heads, self.calibration, self.values['alpha'], rgb_k)
+        self.images.publish(encode_jpeg(rgb.header, overlay))
+        if self.rgb_faces.get_subscription_count():
+            if records:
+                annotated = color.copy()
+                draw_faces(annotated, records, large_labels=True)
+                self.rgb_faces.publish(encode_jpeg(rgb.header, annotated))
+            else:
+                self.rgb_faces.publish(rgb)
         faces = []
         for record in records:
             for key in ('face_max_c', 'estimated_oral_c'):
                 if record[key] is None:
                     record[key] = math.nan
             faces.append(FaceTemperature(**record))
-        self.faces.publish(FaceTemperatureArray(header=header, rgb_minus_thermal_ms=skew, faces=faces))
+        self.faces.publish(FaceTemperatureArray(header=rgb.header, rgb_minus_thermal_ms=skew, faces=faces))
 
 
 def main():

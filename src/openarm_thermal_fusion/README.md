@@ -2,6 +2,8 @@
 
 `device` 默认为 `GPU`，加载失败不回退。`config/thermal_calibration.yaml` 保存当前工作平面的标定；启动时可用 `calibration_file` 指向其他可写路径。在线使用相机发布的 K；参考预览 ZIP 不含 K，回放使用参考 Gemini 出厂值。`replay camera-pair.zip --output overlay.png` 输出参考格式的逐脸 JSON；在融合 venv 的 Python 下运行。
 
+`/thermal_fusion/rgb_faces/compressed`（`sensor_msgs/CompressedImage`，JPEG，best effort）沿用配对 RGB 的时间戳、坐标和原色，标出与 `/thermal_fusion/faces` 一致的人脸框、编号和 `face_max_c`（°C）；缺温只标框和编号，无脸直传该帧 RGB。
+
 | 文件 | 来源 | SHA256 |
 |---|---|---|
 | `yolov8-lite-t.onnx` | derronqi/yolov8-face；hpc203/yolov8-face-landmarks-opencv-dnn，`1f91851f7d8d9475e5b4f0c1d6e5e385aa9bf0f4` | `caa9eb121eee8fbf25a5985d3cee4e314df5a08feb4bb8c224fecdeb4afd9b86` |
