@@ -1,6 +1,7 @@
-import os
+import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -37,19 +38,61 @@ def test_cli_rejects_pipeline_before_startup(monkeypatch, capsys):
     assert "invalid choice: 'pipeline'" in capsys.readouterr().err
 
 
-def test_wheel_loads_profiles_tools_and_backends(tmp_path):
-    subprocess.run(
-        [sys.executable, "-m", "hatchling", "build", "-t", "wheel", "-d", str(tmp_path)],
-        cwd=APP,
-        check=True,
-    )
+def test_sdist_and_wheel_load_profiles_tools_and_backends(tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    for name in ("pyproject.toml", "uv.lock", "Readme.md", ".env.example"):
+        shutil.copyfile(APP / name, project / name)
+    for directory in ("src", "profiles", "docs", "tests"):
+        shutil.copytree(
+            APP / directory, project / directory, symlinks=True,
+            ignore=shutil.ignore_patterns(".env*", "__pycache__"),
+        )
+
+    private = {".env", ".env.local", ".coverage", "session.log"}
+    sentinel = f"private-distribution-sentinel-{tmp_path.name}".encode()
+
+    def build(source, target):
+        for name in private:
+            (source / name).write_bytes(sentinel)
+        (source / "src/nurse_conversation/.env.local").write_bytes(sentinel)
+        subprocess.run(
+            [sys.executable, "-m", "hatchling", "build", "-t", target, "-d", str(tmp_path)],
+            cwd=source,
+            check=True,
+        )
+
+    build(project, "sdist")
+    with tarfile.open(next(tmp_path.glob("*.tar.gz"))) as archive:
+        for member in archive:
+            assert Path(member.name).name not in private
+            if member.isfile():
+                assert sentinel not in archive.extractfile(member).read(), member.name
+        archive.extractall(tmp_path / "source", filter="data")
+    (source,) = (tmp_path / "source").iterdir()
+    for name in (
+        ".env.example", "pyproject.toml", "uv.lock", "Readme.md", "docs/REAL_ROBOT_CHECKLIST.md",
+        "tests/test_distribution.py", "src/nurse_conversation/backends/qwen.py",
+    ):
+        assert (source / name).is_file(), name
+
+    build(source, "wheel")
+    installed = tmp_path / "installed"
     with ZipFile(next(tmp_path.glob("*.whl"))) as wheel:
+        for name in wheel.namelist():
+            assert Path(name).name not in private
+            assert sentinel not in wheel.read(name), name
+        assert "nurse_conversation/backends/qwen.py" in wheel.namelist()
+        for profile in ("basic", "demo", "nurse"):
+            path = f"profiles/{profile}/profile.md"
+            assert (source / path).read_bytes() == wheel.read(f"nurse_conversation/{path}")
         retired = (
             "/tencent", "/pipeline.py", "/audio/models/", "/audio/stream.py", "/audio/vad.py",
             "/speech.py", "/interruption.py", "/tools/speak.py", "/pcm.py",
+            "/tools/gripper.py", "/tools/handover.py",
         )
         assert not [name for name in wheel.namelist() if any(part in name for part in retired)]
-        wheel.extractall(tmp_path)
+        wheel.extractall(installed)
     subprocess.run(
         [
             sys.executable,
@@ -70,8 +113,8 @@ for name in ('nurse', 'demo', 'basic'):
     assert 'set_face_expression' in ToolRegistry(profile.tools).names()
 """,
         ],
-        cwd=tmp_path,
-        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        cwd=installed,
+        env={"PYTHONPATH": str(installed)},
         check=True,
     )
 

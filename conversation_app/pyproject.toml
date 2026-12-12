@@ -31,6 +31,12 @@ nurse-conversation = "nurse_conversation.main:main"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build]
+exclude = [".env*", "!/.env.example", "*.log", "*.pyc"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/nurse_conversation", "profiles", "tests", "docs", "Readme.md", "uv.lock", ".env.example"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/nurse_conversation"]
 
