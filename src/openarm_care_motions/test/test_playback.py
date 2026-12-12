@@ -7,8 +7,10 @@ import pytest
 from rclpy.time import Time
 
 from openarm_care_motions import executor
+from openarm_care_motions.dances import frames
 from openarm_care_motions.motion_io import arm_messages
 from openarm_care_motions.motions import load
+from openarm_care_motions.trajectory import generate
 
 
 class Plant:
@@ -102,6 +104,17 @@ def test_both_arms_confirm_entry_before_half_speed_body(monkeypatch):
     (_, start, entry), (published, body_start, body) = plant.commands
     assert published >= start + round(entry.times[-1] * 1e9) + 200_000_000
     assert body_start > published and body.times[-1] == pytest.approx(2 * plant.frames[-1]["time"])
+
+
+def test_entry_can_remain_half_speed_when_body_is_full_rate(monkeypatch):
+    plant = Plant(monkeypatch)
+    playback = executor.Playback(plant, plant.updates.append, plant.canceled)
+    playback.run_profile(frames("02"), "gesture", 1.0, entry_speed=0.5)
+    (_, _, entry), (_, _, body) = plant.commands
+    assert entry.times[-1] == pytest.approx(
+        generate(frames("02")[:1], 0.5, plant.current, "gesture").times[-1]
+    )
+    assert body.times[-1] == pytest.approx(20)
 
 
 def test_entry_boundary_and_body_motion_evidence(monkeypatch):

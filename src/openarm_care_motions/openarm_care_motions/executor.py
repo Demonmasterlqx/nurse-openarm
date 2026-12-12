@@ -102,7 +102,7 @@ class Playback:
                 raise TimeoutError(f"{self.io.feedback_problem} before playback")
             self.io.spin()
 
-    def run_profile(self, frames, profile, speed):
+    def run_profile(self, frames, profile, speed, entry_speed=None):
         self.profile = profile
         _, current, velocity = self.ready_sample()
         body = generate(frames, speed)
@@ -110,7 +110,12 @@ class Playback:
         first = body.spline(0)
         entry = None
         if arrival_error(current, velocity, first, ENTRY_POSITION, ENTRY_SPEED):
-            entry = generate(frames[:1], speed, current, self.profile)
+            entry = generate(
+                frames[:1],
+                speed if entry_speed is None else entry_speed,
+                current,
+                self.profile,
+            )
         if self.validate is not None:
             self.validate(body, entry)
         self.total = body.times[-1] + (entry.times[-1] if entry is not None else 0.0)

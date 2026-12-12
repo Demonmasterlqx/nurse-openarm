@@ -26,7 +26,11 @@ def test_score_and_motion_share_beats(number, safety, tmp_path):
     np.testing.assert_allclose([v, a], 0, atol=1e-11)
     assert safety.check_path(path, "gesture", tcp_accel_limit=2.0)["contacts"] == 0
     rate, pcm = wavfile.read(write_score(number, tmp_path))
-    assert rate == RATE and 28 <= len(pcm) / rate == path.times[-1] <= 32
+    duration = len(pcm) / rate
+    if number == "02":
+        assert duration == path.times[-1] == pytest.approx(20)
+    else:
+        assert 28 <= duration == path.times[-1] <= 32
     assert len(dance.markers) >= 3
     for beat, _ in dance.markers:
         at = dance.seconds(beat)
@@ -47,6 +51,14 @@ def test_score_and_motion_share_beats(number, safety, tmp_path):
         np.testing.assert_allclose(
             path.spline(t)[:, :7], path.spline(t - dance.seconds(1))[:, 7:14] * MIRROR, atol=1e-12
         )
+
+
+def test_perform_taiji_is_safe_at_full_rate(safety):
+    metrics = safety.check_path(generate(frames("02")), "gesture", tcp_accel_limit=2.0)
+    assert metrics["proximal"] < 0.5
+    assert metrics["acceleration"] < 1.0
+    assert metrics["tcp_speed"] < 0.25
+    assert metrics["tcp_acceleration"] < 0.5
 
 
 def test_row_orders_tip_landmarks_and_acceleration_limit(safety):

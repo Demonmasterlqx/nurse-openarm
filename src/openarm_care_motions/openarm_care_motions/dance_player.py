@@ -112,7 +112,11 @@ def main():
                     raise PlaybackCanceled("canceled during preparation")
                 keys = frames(number)
                 prepared[number] = (keys, write_score(number, directory, args.speed_scale))
-                log("prepared", speed_scale=args.speed_scale)
+                log(
+                    "prepared",
+                    speed_scale=args.speed_scale,
+                    duration_s=keys[-1]["time"] / args.speed_scale,
+                )
             for number in numbers:
                 dance = DANCES[number]
                 keys, wav = prepared[number]
@@ -125,6 +129,7 @@ def main():
                     log,
                 )
                 fault = None
+                approach_logged = False
 
                 def canceled():
                     nonlocal fault
@@ -138,6 +143,10 @@ def main():
                     return False
 
                 def report(update):
+                    nonlocal approach_logged
+                    if update.phase == "entering" and not approach_logged:
+                        approach_logged = True
+                        log("approach", progress=update.progress, elapsed=update.elapsed)
                     if update.phase == "stopping":
                         audio.close()
                         log("arm_stop_sent")
@@ -149,8 +158,9 @@ def main():
                         headless_audio=args.headless_audio,
                         speed_scale=args.speed_scale,
                     )
+                    entry_speed = 0.5 if number == "02" else args.speed_scale
                     Playback(io, report, canceled, audio.start, validate).run_profile(
-                        keys, "gesture", args.speed_scale
+                        keys, "gesture", args.speed_scale, entry_speed
                     )
                     deadline = monotonic() + 0.5
                     while not audio.done:
