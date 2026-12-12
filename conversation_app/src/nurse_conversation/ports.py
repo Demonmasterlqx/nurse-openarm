@@ -1,34 +1,26 @@
 """Boundary between the core and the outside world.
 
 The core (handler, task manager, tools, profile, event bus) depends only on the
-protocols in this file. Each protocol has exactly one kind of coupling behind it:
+protocols in this file:
 
-    ConversationBackend  -> network (Realtime WebSocket / chat completions /
-                            ASR and chat services)
-    AudioIO              -> sound card
+    ConversationBackend  -> Qwen voice and text, text APIs or scripted commands
     MotionPort           -> local care player or /openarm/execute_skill
     RobotStatePort       -> joint feedback, local care playback and skill state
     CameraPort           -> ROS compressed head camera topic
+    FacePort             -> ROS face expression service
     MemoryPort           -> JSON file on disk
     CaregiverPort        -> HTTP webhook
 
-Adapters live in backends/, audio/, robot/, camera/, memory/ and caregiver/.
+Adapters live in backends/, audio/, robot/, memory/ and caregiver/.
 Nothing in the core imports an adapter module; main.py is the only place that
 wires them together.
-
-Audio format everywhere inside the app: PCM16 little-endian, mono, 24 kHz,
-20 ms frames (960 bytes). Adapters resample at their own boundary.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-SAMPLE_RATE = 24_000
-FRAME_SAMPLES = 480
-FRAME_BYTES = FRAME_SAMPLES * 2
-INPUT_BUFFER_SECONDS = 0.5
-
+from .events import Event
 
 # --- conversation backend -----------------------------------------------------
 
@@ -56,20 +48,14 @@ class ToolCall:
     call_id: str
     name: str
     arguments: dict
+    current: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
 class SpeechStarted:
-    """Server-side VAD detected the user. Local VAD is usually earlier."""
+    """The provider detected a new user utterance."""
 
     item_id: str | None = None
-
-
-@dataclass(frozen=True)
-class InputDiscarded:
-    """Internal ASR notification for an empty, failed or dropped microphone turn."""
-
-    item_id: str
 
 
 @dataclass(frozen=True)
@@ -83,16 +69,11 @@ class BackendError:
     fatal: bool = False
 
 
-BackendEvent = Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError
+BackendEvent = Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError | Event
 
 
 class ConversationBackend(Protocol):
     async def connect(self, session: SessionConfig) -> None: ...
-
-    async def send_audio(self, pcm: bytes) -> None: ...
-
-    async def clear_input(self) -> None:
-        """Discard the unfinished microphone turn after an input gap."""
 
     async def send_text(self, text: str) -> None:
         """A complete user turn typed instead of spoken; triggers a response."""
@@ -105,7 +86,7 @@ class ConversationBackend(Protocol):
     async def inject(self, text: str, respond: bool) -> None:
         """Add a system-side message (e.g. a motion outcome) to the context.
 
-        respond=True asks the model to speak about it now; respond=False only
+        respond=True asks the model to reply now; respond=False only
         records it so later turns can see it.
         """
 
@@ -119,12 +100,6 @@ class ConversationBackend(Protocol):
         travels with the image as text, e.g. what the user asked to look at.
         """
 
-    async def user_speech(self, active: bool) -> None:
-        """Local VAD edge from the microphone (True: the user started talking).
-
-        The speech pipeline uses these edges to open and finish Tencent ASR turns.
-        """
-
     async def interrupt(self) -> None:
         """Cancel the response in progress and truncate unplayed assistant audio."""
 
@@ -132,31 +107,6 @@ class ConversationBackend(Protocol):
 
 
 AttachImage = Callable[[bytes, str], Awaitable[None]]
-
-
-# --- audio ----------------------------------------------------------------------
-
-
-class SpeechUnavailable(Exception):
-    """Speech synthesis could not produce the requested audio."""
-
-
-class AudioIO(Protocol):
-    def start(self) -> None: ...
-
-    def frames(self) -> AsyncIterator[bytes | None]:
-        """Microphone frames. None marks a discarded input turn."""
-
-    async def play(self, pcm: bytes) -> None:
-        """Queue assistant audio for playback; returns without waiting."""
-
-    def clear(self) -> None:
-        """Drop all queued, not yet played assistant audio."""
-
-    @property
-    def playing(self) -> bool: ...
-
-    async def close(self) -> None: ...
 
 
 # --- robot ----------------------------------------------------------------------
@@ -243,6 +193,10 @@ class RobotStatePort(Protocol):
 
     def on_change(self, callback: Callable[[RobotState], None]) -> None:
         """callback is invoked on the event loop thread."""
+
+
+class FacePort(Protocol):
+    async def set_expression(self, expression: str) -> dict: ...
 
 
 Inject = Callable[[str, bool], Awaitable[None]]

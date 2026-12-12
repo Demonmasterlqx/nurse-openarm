@@ -135,38 +135,6 @@ async def test_webhook_desk_and_ack(http_service, status):
         await port.close()
 
 
-BASE = dict(
-    CHAT_BASE_URL="http://localhost/v1",
-    CHAT_MODEL="llm",
-    TENCENT_APP_ID="123",
-    TENCENT_SECRET_ID="id",
-    TENCENT_SECRET_KEY="key",
-)
-
-
-@pytest.mark.parametrize("missing", BASE)
-def test_pipeline_required_settings(monkeypatch, tmp_path, missing):
-    monkeypatch.chdir(tmp_path)
-    for key, val in BASE.items():
-        monkeypatch.setenv(key, val)
-    assert load_config(["--backend", "pipeline"]).tencent_app_id == "123"
-    monkeypatch.delenv(missing)
-    with pytest.raises(ValueError, match=missing):
-        load_config(["--backend", "pipeline"])
-
-
-def test_pipeline_audio_requires_local_vad(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    for key, val in BASE.items():
-        monkeypatch.setenv(key, val)
-    monkeypatch.setenv("LOCAL_VAD_ENABLED", "false")
-    with pytest.raises(ValueError, match="LOCAL_VAD_ENABLED=true"):
-        load_config(["--backend", "pipeline"])
-    assert not load_config(["--backend", "pipeline", "--text"]).local_vad
-    monkeypatch.setenv("LOCAL_VAD_ENABLED", "true")
-    assert load_config(["--backend", "pipeline"]).local_vad
-
-
 @pytest.mark.parametrize(
     "url,key",
     [
@@ -195,12 +163,13 @@ def test_chat_configuration(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="--text"):
         load_config(["--backend", "chat"])
-    for key in ("CHAT_BASE_URL", "CHAT_MODEL"):
+    settings = {"CHAT_BASE_URL": "http://localhost/v1", "CHAT_MODEL": "llm"}
+    for key in settings:
         monkeypatch.setenv(key, "")
-    for key in ("CHAT_BASE_URL", "CHAT_MODEL"):
+    for key, value in settings.items():
         with pytest.raises(ValueError, match=key):
             load_config(["--backend", "chat", "--text"])
-        monkeypatch.setenv(key, BASE[key])
+        monkeypatch.setenv(key, value)
     monkeypatch.setenv("CHAT_TEMPERATURE", "0.2")
     assert load_config(["--backend", "chat", "--text"]).chat_temperature == 0.2
 

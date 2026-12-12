@@ -3,16 +3,75 @@
 import argparse
 import os
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
+
+QWEN_GESTURES = {"wave", "salute", "hug", "move_arm"}
+
+
+@dataclass(frozen=True)
+class QwenSettings:
+    url: str = field(repr=False)
+    key: str = field(repr=False)
+    voice: str
+    vad: str
+    reconnects: int
+    transport: str
+    gestures: frozenset[str]
+    explicit_fallback: bool
+    vision: bool
+
+    @classmethod
+    def load(cls, env):
+        key = env("QWEN_API_KEY") or env("DASHSCOPE_API_KEY", "")
+        url = env("QWEN_WS_URL")
+        if not url:
+            workspace = env("QWEN_WORKSPACE_ID") or env("DASHSCOPE_WORKSPACE_ID", "")
+            region = env("QWEN_REGION") or "cn-beijing"
+            if not workspace or not workspace.isascii() or not all(
+                char.isalnum() or char == "-" for char in workspace
+            ):
+                raise ValueError("qwen requires QWEN_WORKSPACE_ID or QWEN_WS_URL")
+            if region not in {"cn-beijing", "ap-southeast-1"}:
+                raise ValueError("unsupported QWEN_REGION")
+            query = urlencode({"model": env("QWEN_MODEL") or "qwen3.8-omni-flash-realtime"})
+            url = f"wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?{query}"
+        parts = urlsplit(url)
+        loopback = parts.hostname in {"localhost", "127.0.0.1", "::1"} and not key
+        secure = parts.scheme == "wss" and (parts.hostname or "").endswith(".maas.aliyuncs.com")
+        if parts.username is not None or parts.fragment or not (secure or loopback and parts.scheme == "ws"):
+            raise ValueError("invalid QWEN_WS_URL: expected a secure workspace endpoint")
+        if not loopback and not key:
+            raise ValueError("qwen requires QWEN_API_KEY or DASHSCOPE_API_KEY")
+        vad = env("QWEN_VAD") or "semantic_vad_ec"
+        transport = env("QWEN_AUDIO_TRANSPORT") or "portaudio"
+        if vad not in {"semantic_vad_ec", "semantic_vad", "server_vad"}:
+            raise ValueError("unsupported QWEN_VAD")
+        if transport not in {"pulse_native", "portaudio"}:
+            raise ValueError("unsupported QWEN_AUDIO_TRANSPORT")
+        gestures = QWEN_GESTURES.copy() if env("QWEN_ACTIONS_ENABLED", "1") == "1" else set()
+        if names := env("QWEN_ACTION_ALLOWLIST", "").strip():
+            gestures.intersection_update(name.strip() for name in names.split(","))
+        return cls(
+            url=url,
+            key=key,
+            voice=env("QWEN_VOICE") or "Tina",
+            vad=vad,
+            reconnects=min(5, max(0, int(env("QWEN_RECONNECTS") or "3"))),
+            transport=transport,
+            gestures=frozenset(gestures),
+            explicit_fallback=env("QWEN_EXPLICIT_COMMANDS_ENABLED", "1") == "1",
+            vision=env("QWEN_VISION_ENABLED", "1") == "1",
+        )
 
 
 @dataclass(frozen=True)
 class Config:
     backend: str
+    qwen: QwenSettings | None
     realtime_ws_url: str
     realtime_api_key: str
     realtime_model: str
@@ -20,9 +79,6 @@ class Config:
     chat_api_key: str
     chat_model: str
     chat_temperature: float | None
-    tencent_app_id: str
-    tencent_secret_id: str
-    tencent_secret_key: str
     camera_topic: str
     memory_path: Path
     caregiver_webhook_url: str
@@ -33,8 +89,6 @@ class Config:
     text_mode: bool  # stdin instead of microphone/speaker
     audio_input_device: str
     audio_output_device: str
-    interrupt_mode: str
-    local_vad: bool
     ui: bool
     ui_host: str
     ui_port: int
@@ -43,22 +97,32 @@ class Config:
 
 def load_config(argv: list[str] | None = None) -> Config:
     """Read process configuration before opening ROS, audio or network resources."""
-    load_dotenv(Path.cwd() / ".env")
-    env = os.environ.get
-    parser = argparse.ArgumentParser()
-    backends = ("realtime", "chat", "pipeline", "scripted")
-    parser.add_argument("--backend", choices=backends, default=env("NURSE_BACKEND", "scripted"))
-    parser.add_argument("--profile", default=env("NURSE_PROFILE", "nurse"))
-    parser.add_argument("--text", action="store_true")
-    parser.add_argument("--no-ui", action="store_true")
-    parser.add_argument("--ui-port", type=int, default=env("UI_PORT", "7860"))
+    parser = argparse.ArgumentParser(description="OpenArm nursing assistant")
+    backends = ("qwen", "realtime", "chat", "scripted")
+    parser.add_argument(
+        "--backend", choices=backends,
+        help="Qwen voice or text (default), chat or realtime with --text, or scripted text commands",
+    )
+    parser.add_argument("--profile", help="assistant profile (default: nurse)")
+    parser.add_argument("--text", action="store_true", help="use stdin and Web UI without audio")
+    parser.add_argument("--no-ui", action="store_true", help="disable the Web UI")
+    parser.add_argument("--ui-port", type=int, help="Web UI port (default: 7860)")
     args = parser.parse_args(argv)
-    if args.backend not in backends:
-        raise ValueError(f"unknown backend {args.backend}")
-    if args.backend in {"chat", "realtime"} and not args.text:
-        raise ValueError(f"{args.backend} requires --text")
+    settings = dotenv_values(Path.cwd() / ".env")
+
+    def env(name, default=None):
+        return os.environ.get(name, settings.get(name, default))
+
+    backend = args.backend or env("NURSE_BACKEND", "qwen")
+    if backend not in backends:
+        raise ValueError(f"unknown backend {backend}")
+    if backend in {"chat", "realtime"} and not args.text:
+        raise ValueError(f"{backend} requires --text")
+    qwen = QwenSettings.load(env) if backend == "qwen" else None
+    pulse = qwen and qwen.transport == "pulse_native"
     config = Config(
-        backend=args.backend,
+        backend=backend,
+        qwen=qwen,
         realtime_ws_url=env("REALTIME_WS_URL", ""),
         realtime_api_key=env("REALTIME_API_KEY", ""),
         realtime_model=env("REALTIME_MODEL", ""),
@@ -66,9 +130,6 @@ def load_config(argv: list[str] | None = None) -> Config:
         chat_api_key=env("CHAT_API_KEY", ""),
         chat_model=env("CHAT_MODEL", ""),
         chat_temperature=float(value) if (value := env("CHAT_TEMPERATURE")) else None,
-        tencent_app_id=env("TENCENT_APP_ID", ""),
-        tencent_secret_id=env("TENCENT_SECRET_ID", ""),
-        tencent_secret_key=env("TENCENT_SECRET_KEY", ""),
         camera_topic=env("CAMERA_TOPIC", "/head_camera/color/image_raw/compressed"),
         memory_path=Path(
             env("MEMORY_PATH") or "~/.local/share/nurse_conversation/memory.json"
@@ -77,21 +138,15 @@ def load_config(argv: list[str] | None = None) -> Config:
         caregiver_webhook_token=env("CAREGIVER_WEBHOOK_TOKEN", ""),
         robot_name=env("ROBOT_NAME") or socket.gethostname(),
         profiles_dir=Path(__file__).with_name("profiles"),
-        profile=args.profile,
-        text_mode=args.text,
-        audio_input_device=env("AUDIO_INPUT_DEVICE", ""),
-        audio_output_device=env("AUDIO_OUTPUT_DEVICE", ""),
-        interrupt_mode=env("INTERRUPT_MODE", "shadow"),
-        local_vad=env("LOCAL_VAD_ENABLED", "true").lower() == "true",
+        profile=args.profile if args.profile is not None else env("NURSE_PROFILE", "nurse"),
+        text_mode=args.text or backend == "scripted",
+        audio_input_device=env("AUDIO_INPUT_DEVICE") or (env("QWEN_INPUT_SOURCE", "") if pulse else ""),
+        audio_output_device=env("AUDIO_OUTPUT_DEVICE") or (env("QWEN_OUTPUT_SINK", "") if pulse else ""),
         ui=not args.no_ui,
         ui_host=env("UI_HOST", "0.0.0.0"),
-        ui_port=args.ui_port,
+        ui_port=args.ui_port if args.ui_port is not None else int(env("UI_PORT", "7860")),
         ui_origins=tuple(o.strip() for o in env("UI_ALLOWED_ORIGINS", "").split(",") if o.strip()),
     )
-    if config.interrupt_mode not in {"rules", "shadow", "active"}:
-        raise ValueError("INTERRUPT_MODE requires rules, shadow or active")
-    if config.backend == "pipeline" and not config.text_mode and not config.local_vad:
-        raise ValueError("pipeline audio requires LOCAL_VAD_ENABLED=true")
     for origin in config.ui_origins:
         parts = urlsplit(origin)
         if (
@@ -104,9 +159,7 @@ def load_config(argv: list[str] | None = None) -> Config:
     required = {
         "realtime": ("REALTIME_WS_URL",),
         "chat": ("CHAT_BASE_URL", "CHAT_MODEL"),
-        "pipeline": (
-            "CHAT_BASE_URL", "CHAT_MODEL", "TENCENT_APP_ID", "TENCENT_SECRET_ID", "TENCENT_SECRET_KEY"
-        ),
+        "qwen": (),
         "scripted": (),
     }
     for key in required[config.backend]:

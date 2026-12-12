@@ -1,7 +1,6 @@
 """Deterministic backend without any model.  Coupling: none.
 
-Used for simulation runs, UI development and tests. Text-only: send_audio is
-ignored.
+Used for text-only simulation runs, UI development and tests.
 
 send_text grammar:
   /<tool> [key=value ...]   -> emits ToolCall(name=<tool>, arguments={key: value})
@@ -33,12 +32,6 @@ class ScriptedBackend:
         self.queue.put_nowait(ResponseDone())
 
     async def connect(self, session: SessionConfig) -> None:
-        pass
-
-    async def send_audio(self, pcm: bytes) -> None:
-        pass
-
-    async def clear_input(self) -> None:
         pass
 
     async def send_text(self, text: str) -> None:
@@ -79,9 +72,6 @@ class ScriptedBackend:
     async def inject(self, text: str, respond: bool) -> None:
         if respond:
             self.reply(f"[系统] {text}")
-
-    async def user_speech(self, active: bool) -> None:
-        pass
 
     async def interrupt(self) -> None:
         pass

@@ -13,7 +13,6 @@ const PHASE_TEXT = { entering: "进入休息位", planning: "规划中", executi
 const SIDE_TEXT = { left: "左", right: "右", both: "双侧" };
 const MOTION_TEXT = {
   pose_home: "回到休息姿态", pose_hands_up: "举手",
-  gripper_open: "张开夹爪", gripper_close: "闭合夹爪",
 };
 const ROBOT_TEXT = { idle: "空闲", executing: "执行中", stopping: "停止中", offline: "离线" };
 const BAD_EVENTS = new Set(["MotionFailed", "MotionRejected", "SafetyTriggered"]);

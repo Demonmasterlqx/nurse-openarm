@@ -8,14 +8,12 @@ dependencies = [
     "httpx>=0.27",
     "jsonschema>=4.23",
     "numpy>=1.26",
-    "opencc-python-reimplemented>=0.1.7,<0.2",
     "python-dotenv>=1.0",
-    "websocket-client>=1.8,<2",
     "websockets>=13",
 ]
 
 [project.optional-dependencies]
-audio = ["sounddevice>=0.5", "onnxruntime>=1.19"]
+audio = ["sounddevice>=0.5"]
 
 [dependency-groups]
 dev = [

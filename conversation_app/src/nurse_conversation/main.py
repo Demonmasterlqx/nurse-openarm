@@ -7,51 +7,40 @@ import stat
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from typing import TYPE_CHECKING, cast
 
 from .assistance import AssistanceDesk
 from .captures import CaptureLog
-from .config import Config, load_config
+from .config import QWEN_GESTURES, Config, load_config
 from .conversation_handler import ConversationHandler
 from .event_bus import EventBus
 from .events import ResponseError, RobotStateChanged, ToolCallFinished, TranscriptDelta
 from .memory.json_store import JsonMemory, facts_section
 from .ports import CARE_MOTIONS, SKILLS, ConversationBackend, SessionConfig
 from .profile import load_profile
-from .speech import SpeechPlayback
 from .task_manager import TaskManager
 from .tools.core import ToolContext
 from .tools.registry import ToolRegistry
 
 
-if TYPE_CHECKING:
-    from .backends.pipeline import PipelineBackend
-
-
 def make_backend(config: Config) -> ConversationBackend:
+    if config.backend == "qwen":
+        from .backends.qwen import QwenBackend
+
+        return QwenBackend(config.qwen, config.audio_input_device, config.audio_output_device)
     if config.backend == "realtime":
         from .backends.realtime import RealtimeBackend
 
         return RealtimeBackend(
             config.realtime_ws_url, config.realtime_api_key, config.realtime_model
         )
-    if config.backend in {"chat", "pipeline"}:
-        from .backends.chat import ChatBackend, ChatSession
+    if config.backend == "chat":
+        from .backends.chat import ChatBackend
 
-        chat_args = (
+        return ChatBackend(
             config.chat_base_url,
             config.chat_api_key,
             config.chat_model,
             config.chat_temperature,
-        )
-        if config.backend == "chat":
-            return ChatBackend(*chat_args)
-        from .backends.pipeline import PipelineBackend
-        from .backends.tencent_asr import TencentAsrStream
-
-        credentials = (config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
-        return PipelineBackend(
-            TencentAsrStream(*credentials), ChatSession(*chat_args)
         )
     from .backends.scripted import ScriptedBackend
 
@@ -60,8 +49,12 @@ def make_backend(config: Config) -> ConversationBackend:
 
 async def run(config: Config) -> None:
     profile = load_profile(config.profiles_dir, config.profile)
-    if config.backend != "pipeline" or config.text_mode:
-        profile = replace(profile, tools=[name for name in profile.tools if name != "speak"])
+    unavailable = {"gripper", "handover"}
+    if config.qwen:
+        unavailable.update(QWEN_GESTURES - config.qwen.gestures)
+        if not config.qwen.vision:
+            unavailable.add("camera")
+    profile = replace(profile, tools=[name for name in profile.tools if name not in unavailable])
     for tool, value, key in (
         ("camera", config.camera_topic, "CAMERA_TOPIC"),
         ("call_caregiver", config.caregiver_webhook_url, "CAREGIVER_WEBHOOK_URL"),
@@ -72,6 +65,7 @@ async def run(config: Config) -> None:
     from .caregiver.webhook import WebhookCaregiver
     from .robot.camera_client import CameraClient
     from .robot.care_player import CarePlayer
+    from .robot.face_client import FaceClient
     from .robot.motion_client import SKILL_ACTION, MotionClient
     from .robot.ros import RosBridge
     from .robot.state_client import StateClient
@@ -80,7 +74,7 @@ async def run(config: Config) -> None:
     async with AsyncExitStack() as resources:
         ros = RosBridge(asyncio.get_running_loop())
         resources.callback(ros.shutdown)
-        enable_skills = bool({"move_arm", "gripper"}.intersection(profile.tools))
+        enable_skills = "move_arm" in profile.tools
         state = StateClient(ros, enable_skills)
         care = CarePlayer(state)
         resources.push_async_callback(care.close)
@@ -104,6 +98,7 @@ async def run(config: Config) -> None:
         tasks = TaskManager(motion_ports, bus, profile.speed_scale, backend.inject)
         captures = CaptureLog()
         camera = CameraClient(ros, config.camera_topic) if "camera" in profile.tools else None
+        face = FaceClient(ros) if "set_face_expression" in profile.tools else None
         assistance = None
         if config.caregiver_webhook_url:
             caregiver = WebhookCaregiver(
@@ -112,29 +107,11 @@ async def run(config: Config) -> None:
             resources.push_async_callback(caregiver.close)
             assistance = AssistanceDesk(caregiver, bus, backend.inject)
         ctx = ToolContext(
-            tasks, state, bus, camera, captures, backend.attach_image, memory, assistance
+            tasks, state, bus, camera, captures, backend.attach_image, memory, assistance,
+            face=face,
         )
         resources.push_async_callback(tasks.close)
-        audio = None
-        if not config.text_mode:
-            from .audio.stream import AudioStream
-
-            audio = AudioStream(
-                config.audio_input_device,
-                config.audio_output_device,
-                bus,
-                config.local_vad,
-            )
-            resources.push_async_callback(audio.close)
-        if "speak" in profile.tools:
-            from .backends.tencent_tts import TencentTts
-
-            tts = TencentTts(config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
-            ctx.speech = SpeechPlayback(tts.speak, audio, bus)
-            cast("PipelineBackend", backend).bind_playback(
-                ctx.speech, profile.wake_words, config.interrupt_mode
-            )
-        handler = ConversationHandler(backend, audio, registry, ctx, bus, session)
+        handler = ConversationHandler(backend, registry, ctx, bus, session)
         async with asyncio.TaskGroup() as group:
             workers = []
             if config.ui:
@@ -200,7 +177,6 @@ async def print_events(bus):
 
 def main() -> None:
     logging.basicConfig()
-    logging.getLogger("nurse_conversation.interruption").setLevel(logging.INFO)
     try:
         asyncio.run(run(load_config()))
     except KeyboardInterrupt:

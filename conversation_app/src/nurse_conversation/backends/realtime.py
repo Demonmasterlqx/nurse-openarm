@@ -75,12 +75,6 @@ class RealtimeBackend:
             self.want_reply = True
             await self._flush_reply()
 
-    async def send_audio(self, pcm: bytes) -> None:
-        raise NotImplementedError("realtime backend is text only")
-
-    async def clear_input(self):
-        raise NotImplementedError("realtime backend is text only")
-
     async def send_text(self, text: str) -> None:
         await self._message("user", text, True)
 
@@ -168,9 +162,6 @@ class RealtimeBackend:
 
     async def inject(self, text: str, respond: bool) -> None:
         await self._message("system", text, respond)
-
-    async def user_speech(self, active: bool) -> None:
-        pass
 
     async def interrupt(self) -> None:
         pass

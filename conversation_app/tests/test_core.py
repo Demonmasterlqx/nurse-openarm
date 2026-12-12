@@ -10,7 +10,6 @@ from nurse_conversation.captures import CaptureLog
 from nurse_conversation.conversation_handler import ConversationHandler
 from nurse_conversation.event_bus import EventBus
 from nurse_conversation.profile import load_profile
-from nurse_conversation.speech import SpeechPlayback
 from nurse_conversation.task_manager import TaskManager
 from nurse_conversation.tools import wave
 from nurse_conversation.tools.core import ToolContext
@@ -65,8 +64,6 @@ class FakeBackend:
     def __init__(self):
         self.queue = asyncio.Queue()
         self.inject = AsyncMock()
-        self.interrupt = AsyncMock()
-        self.user_speech = AsyncMock()
         self.send_tool_result = AsyncMock()
         self.send_text = AsyncMock()
         self.connect = AsyncMock()
@@ -76,28 +73,9 @@ class FakeBackend:
             yield event
 
 
-class FakeAudio:
-    def start(self):
-        pass
-
-    playing = False
-
-    async def frames(self):
-        await asyncio.Future()
-        yield b""
-
-    async def play(self, pcm):
-        self.playing = True
-
-    def clear(self):
-        self.playing = False
-
-
 def test_profile_and_registry():
     _, _, body = (PROFILES / "nurse/profile.md").read_text().split("+++", 2)
     assert PROFILE.instructions == body.strip() and PROFILE.speed_scale == 0.8
-    assert all("speak" in load_profile(PROFILES, name).tools for name in ("basic", "demo", "nurse"))
-    assert PROFILE.wake_words == ["护士", "護士", "nurse"]
     registry = ToolRegistry(PROFILE.tools)
     assert registry.names() == PROFILE.tools == [s["name"] for s in registry.schemas()]
     assert "hug" in load_profile(PROFILES, "demo").tools and "hug" not in registry.names()
@@ -121,8 +99,6 @@ def test_profile_and_registry():
         ("speed_scale = 1", "speed_scale = true"),
         ("speed_scale = 1", "speed_scale = ["),
         ("body", ""),
-        ("speed_scale = 1", 'speed_scale = 1\nwake_words = "nurse"'),
-        ("speed_scale = 1", 'speed_scale = 1\nwake_words = [" "]'),
         ("speed_scale = 1", "speed_scale = 1\nother = 1"),
         ("speed_scale = 1", "speed_scale = 1\nvoice = 4"),
     ],
@@ -224,55 +200,34 @@ async def test_task_events(result, announce, event, respond):
     }
 
 
-@pytest.mark.parametrize("local", [False, True])
-async def test_vad_alone_preserves_speech_and_motion(local):
-    bus, motion, audio, backend = EventBus(), FakeMotion(), FakeAudio(), FakeBackend()
+async def test_speech_interruption_preserves_motion_until_cancel():
+    bus, motion, backend = EventBus(), FakeMotion(), FakeBackend()
     queue = bus.subscribe()
     tasks = TaskManager({"wave": motion}, bus, 0.8, backend.inject)
     await tasks.start_motion("wave", "")
     ctx = tool_context(tasks, FakeState(), bus)
-    async def synthesize(*args):
-        yield b"voice"
-        await asyncio.Future()
-
-    ctx.speech = SpeechPlayback(synthesize, audio, bus)
-    handler = ConversationHandler(backend, audio, ToolRegistry(PROFILE.tools), ctx, bus, SESSION)
-    runner = asyncio.create_task(handler.run())
-    await handler.connected.wait()
-    await backend.queue.put(ports.ToolCall("voice", "speak", {"text": "Hello", "language": "en"}))
-    while not isinstance(await queue.get(), events.AssistantSpeechStarted):
-        pass
-    if local:
-        bus.publish(events.UserSpeechStarted())
-        bus.publish(events.UserSpeechEnded())
-    else:
-        await backend.queue.put(ports.SpeechStarted())
-    await backend.queue.put(ports.BackendError("processed"))
-    while not isinstance(await queue.get(), events.ResponseError):
-        pass
-    assert audio.playing and not motion.handle.cancel_requested.is_set()
-    backend.interrupt.assert_not_awaited()
-    # Simulate the pipeline accepting an addressed call during this slow tool.
-    assert ctx.speech.interrupt()
-    while not isinstance(e := await queue.get(), events.AssistantSpeechEnded):
-        pass
-    assert e.interrupted and not audio.playing and not motion.handle.cancel_requested.is_set()
-    await backend.queue.put(ports.ToolCall("1", "cancel_motion", {}))
-    await motion.handle.cancel_requested.wait()
-    await backend.queue.put(ports.Transcript("user", "two", "continue", True))
-    while not isinstance(await asyncio.wait_for(queue.get(), 1), events.TranscriptDelta):
-        pass
-    backend.send_tool_result.assert_awaited_once_with("voice", {"status": "interrupted"})
-    await handler.send_text("hi")
-    backend.send_text.assert_awaited_once_with("hi")
-    motion.handle.outcome.set_result(CANCELED)
-    while not isinstance(await queue.get(), events.ToolCallFinished):
-        pass
-    await backend.queue.put(None)
-    await runner
-    assert backend.inject.await_args_list[0].args == ("hello", True)
-    forwarded = [call.args for call in backend.user_speech.await_args_list]
-    assert forwarded == ([(True,), (False,)] if local else [])
+    handler = ConversationHandler(backend, ToolRegistry(PROFILE.tools), ctx, bus, SESSION)
+    async with asyncio.timeout(2):
+        runner = asyncio.create_task(handler.run())
+        await handler.connected.wait()
+        backend.inject.assert_awaited_once_with("hello", True)
+        await backend.queue.put(events.UserSpeechStarted())
+        await backend.queue.put(events.AssistantSpeechEnded(interrupted=True))
+        while not isinstance(event := await queue.get(), events.AssistantSpeechEnded):
+            pass
+        assert event.interrupted and not motion.handle.cancel_requested.is_set()
+        await backend.queue.put(ports.ToolCall("1", "cancel_motion", {}))
+        await motion.handle.cancel_requested.wait()
+        await backend.queue.put(ports.Transcript("user", "two", "continue", True))
+        while not isinstance(await queue.get(), events.TranscriptDelta):
+            pass
+        await handler.send_text("hi")
+        backend.send_text.assert_awaited_once_with("hi")
+        motion.handle.outcome.set_result(CANCELED)
+        while not isinstance(await queue.get(), events.ToolCallFinished):
+            pass
+        await backend.queue.put(None)
+        await runner
 
 
 async def test_ui(unused_tcp_port):
@@ -280,7 +235,6 @@ async def test_ui(unused_tcp_port):
     tasks = TaskManager({"wave": motion}, bus, 1.0, backend.inject)
     handler = ConversationHandler(
         backend,
-        None,
         ToolRegistry(PROFILE.tools),
         tool_context(tasks, state, bus),
         bus,
@@ -371,8 +325,6 @@ def test_config(tmp_path, monkeypatch):
     (tmp_path / ".env").write_text("NURSE_PROFILE=demo\nUI_PORT=9001\nNURSE_BACKEND=realtime\n")
     with pytest.raises(ValueError, match="REALTIME_WS_URL"):
         load_config(["--text"])
-    with pytest.raises(ValueError, match="pipeline"):
-        load_config(["--backend", "pipeline"])
     config = load_config(["--backend", "scripted", "--ui-port", "9002", "--text", "--no-ui"])
     assert (
         config.text_mode and not config.ui and config.profile == "demo" and config.ui_port == 9002
@@ -400,9 +352,8 @@ async def test_handover_warns_before_user_confirmation(channel):
 
     bus, motion, backend = EventBus(), FakeMotion(), ScriptedBackend()
     tasks = TaskManager({"handover": motion}, bus, 0.8, backend.inject)
-    demo = load_profile(PROFILES, "demo")
     handler = ConversationHandler(
-        backend, None, ToolRegistry(demo.tools), tool_context(tasks, FakeState(), bus), bus, SESSION
+        backend, ToolRegistry(["handover"]), tool_context(tasks, FakeState(), bus), bus, SESSION
     )
     queue = bus.subscribe()
     async with asyncio.timeout(2):
@@ -505,27 +456,24 @@ async def test_stop_without_terminal_result_is_unconfirmed(monkeypatch):
     await tasks.close()
 
 
-async def test_session_ready_starts_audio_and_recoverable_error_keeps_session():
-    from unittest.mock import Mock
-
-    backend, audio, bus = FakeBackend(), FakeAudio(), EventBus()
+async def test_session_ready_and_recoverable_error_keeps_session():
+    backend, bus = FakeBackend(), EventBus()
     ready = asyncio.Event()
 
     async def connect(session):
         await ready.wait()
 
     backend.connect = connect
-    audio.start = Mock()
     handler = ConversationHandler(
-        backend, audio, ToolRegistry([]), tool_context(None, FakeState(), bus), bus, SESSION
+        backend, ToolRegistry([]), tool_context(None, FakeState(), bus), bus, SESSION
     )
     queue = bus.subscribe()
     runner = asyncio.create_task(handler.run())
     await asyncio.sleep(0)
-    audio.start.assert_not_called()
+    assert not handler.connected.is_set()
+    backend.inject.assert_not_awaited()
     ready.set()
     await handler.connected.wait()
-    audio.start.assert_called_once()
     await backend.queue.put(ports.BackendError("request refused"))
     while not isinstance(await asyncio.wait_for(queue.get(), 1), events.ResponseError):
         pass
@@ -534,27 +482,6 @@ async def test_session_ready_starts_audio_and_recoverable_error_keeps_session():
     with pytest.raises(ExceptionGroup):
         await runner
     assert (await queue.get()).detail == "1011 backend failure"
-
-
-async def test_stalled_audio_send_expires_without_replay(monkeypatch):
-    class Microphone(FakeAudio):
-        async def frames(self):
-            yield b"buffered"
-
-    async def stalled(pcm):
-        await asyncio.Future()
-
-    monkeypatch.setattr(ports, "INPUT_BUFFER_SECONDS", 0.03)
-    backend = FakeBackend()
-    backend.send_audio = AsyncMock(side_effect=stalled)
-    bus = EventBus()
-    handler = ConversationHandler(
-        backend, Microphone(), ToolRegistry([]), tool_context(None, FakeState(), bus), bus, SESSION
-    )
-    with pytest.raises(ExceptionGroup):
-        await asyncio.wait_for(handler.run(), 1)
-    backend.send_audio.assert_awaited_once()
-    assert "上行超时" in handler.disconnect_detail
 
 
 async def test_unknown_cancel_ack_is_not_resent():

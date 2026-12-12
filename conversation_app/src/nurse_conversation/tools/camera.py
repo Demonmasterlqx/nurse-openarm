@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 from ..events import CameraCaptured
 from ..ports import CameraUnavailable
 from .core import Tool, ToolContext
@@ -10,7 +12,7 @@ class Camera(Tool):
         "asks what you see or refers to something in front of you. Describe only "
         "what is visible; do not guess identities or medical conditions."
     )
-    parameters_schema = {
+    parameters_schema: ClassVar[dict] = {
         "type": "object",
         "properties": {
             "question": {
@@ -25,9 +27,9 @@ class Camera(Tool):
     async def __call__(self, ctx: ToolContext, question: str) -> dict:
         try:
             jpeg = await ctx.camera.capture_jpeg()
+            await ctx.attach_image(jpeg, question)
         except CameraUnavailable as exc:
             return {"status": "unavailable", "message": str(exc)}
         capture_id = ctx.captures.put(jpeg)
         ctx.bus.publish(CameraCaptured(capture_id, question))
-        await ctx.attach_image(jpeg, question)
         return {"status": "captured", "capture_id": capture_id}

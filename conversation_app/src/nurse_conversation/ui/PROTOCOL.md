@@ -18,8 +18,8 @@
 ```json
 {
   "type": "snapshot",
-  "profile": {"name": "nurse", "tools": ["wave", "salute", "..."], "speed_scale": 0.8},
-  "backend": {"name": "pipeline", "connected": true, "detail": ""},
+  "profile": {"name": "nurse", "tools": ["wave", "salute", "set_face_expression", "..."], "speed_scale": 0.8},
+  "backend": {"name": "qwen", "connected": true, "detail": ""},
   "text_mode": false,
   "speech": {"user": false, "assistant": false},
   "robot": {"state": "idle", "motion": "", "request_id": "", "progress": 0.0},

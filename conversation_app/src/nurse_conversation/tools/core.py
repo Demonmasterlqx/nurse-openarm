@@ -6,11 +6,10 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ..captures import CaptureLog
 from ..event_bus import EventBus
-from ..ports import AttachImage, CameraPort, MemoryPort, RobotStatePort
+from ..ports import AttachImage, CameraPort, FacePort, MemoryPort, RobotStatePort
 
 if TYPE_CHECKING:
     from ..assistance import AssistanceDesk
-    from ..speech import SpeechPlayback
     from ..task_manager import TaskManager
 
 
@@ -26,7 +25,7 @@ class ToolContext:
     attach_image: AttachImage  # bound to the backend's attach_image
     memory: MemoryPort
     assistance: "AssistanceDesk | None"  # None when CAREGIVER_WEBHOOK_URL is unset
-    speech: "SpeechPlayback | None" = None
+    face: FacePort | None = None
 
 
 class Tool(ABC):

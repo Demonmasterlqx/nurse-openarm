@@ -319,6 +319,7 @@ async def test_action_contract(ros_action, target, field, reason, outcome):
 
 
 async def test_demo_requires_skill_server(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     # A private action name keeps this test independent of other ROS processes.
     name = f"/conversation_review_{uuid4().hex}/skill"
     skill, _, field, errors = motion_client.SKILL_ACTION

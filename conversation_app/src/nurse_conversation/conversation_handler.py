@@ -1,11 +1,12 @@
-"""Connect audio, backend and tools for the lifetime of one conversation."""
+"""Route backend events and tool calls for one conversation."""
 
 import asyncio
+from dataclasses import replace
 from uuid import uuid4
 
 from . import events, ports
 from .event_bus import EventBus
-from .ports import AudioIO, ConversationBackend, SessionConfig
+from .ports import ConversationBackend, SessionConfig
 from .tools.core import ToolContext
 from .tools.registry import ToolRegistry
 
@@ -14,13 +15,12 @@ class ConversationHandler:
     def __init__(
         self,
         backend: ConversationBackend,
-        audio: AudioIO | None,
         registry: ToolRegistry,
         ctx: ToolContext,
         bus: EventBus,
         session: SessionConfig,
     ) -> None:
-        self.backend, self.audio = backend, audio
+        self.backend = backend
         self.registry, self.ctx, self.bus = registry, ctx, bus
         self.session = session
         self.connected = asyncio.Event()
@@ -31,27 +31,17 @@ class ConversationHandler:
         task = self.group.create_task(job)
         self.pending.add(task)
         task.add_done_callback(self.pending.discard)
-        return task
 
     async def run(self) -> None:
-        queue = self.bus.subscribe()
         try:
             await self.backend.connect(self.session)
-            if self.audio is not None:
-                self.audio.start()
             async with asyncio.TaskGroup() as self.group:
                 self.connected.set()
                 self.bus.publish(events.BackendStatus(True, ""))
                 if self.session.greeting:
                     await self.backend.inject(self.session.greeting, True)
-                workers = [
-                    self._schedule(self._downlink()),
-                    self._schedule(self._local_speech(queue)),
-                ]
-                if self.audio is not None:
-                    workers.append(self._schedule(self._uplink()))
                 try:
-                    await asyncio.wait(workers, return_when=asyncio.FIRST_COMPLETED)
+                    await self._downlink()
                 finally:
                     self.connected.clear()
                     for task in self.pending:
@@ -61,35 +51,22 @@ class ConversationHandler:
             raise
         finally:
             self.connected.clear()
-            self.bus.unsubscribe(queue)
             self.bus.publish(events.BackendStatus(False, self.disconnect_detail))
 
-    async def _uplink(self):
-        try:
-            async for pcm in self.audio.frames():
-                async with asyncio.timeout(ports.INPUT_BUFFER_SECONDS):
-                    if pcm is None:
-                        await self.backend.clear_input()
-                    else:
-                        await self.backend.send_audio(pcm)
-        except TimeoutError as exc:
-            self.disconnect_detail = "麦克风上行超时，语段已丢弃"
-            raise ConnectionError(self.disconnect_detail) from exc
-        except ConnectionError as exc:
-            self.disconnect_detail = str(exc)
-            raise
-
-    async def _local_speech(self, queue):
-        while True:
-            event = await queue.get()
-            if isinstance(event, events.UserSpeechStarted):
-                await self.backend.user_speech(True)
-            elif isinstance(event, events.UserSpeechEnded):
-                await self.backend.user_speech(False)
-
     async def _tool(self, call):
+        ctx = self.ctx
+        if call.current is not None and not call.current():
+            return
+        if call.current is not None and call.name == "camera":
+
+            async def attach_image(jpeg, note):
+                if not call.current():
+                    raise ports.CameraUnavailable("Camera request was interrupted")
+                await self.backend.attach_image(jpeg, note)
+
+            ctx = replace(ctx, attach_image=attach_image)
         self.bus.publish(events.ToolCallRequested(call.call_id, call.name, call.arguments))
-        result = await self.registry.call(self.ctx, call.name, call.arguments)
+        result = await self.registry.call(ctx, call.name, call.arguments)
         self.bus.publish(events.ToolCallFinished(call.call_id, call.name, result))
         await self.backend.send_tool_result(call.call_id, result)
 
@@ -101,6 +78,8 @@ class ConversationHandler:
                 )
                 if event.role == "user" and event.final:
                     self._confirm_handover(event.text, event.item_id)
+            elif isinstance(event, events.Event):
+                self.bus.publish(event)
             elif isinstance(event, ports.ToolCall):
                 self._schedule(self._tool(event))
             elif isinstance(event, ports.SpeechStarted):
