@@ -3,10 +3,10 @@
 The core (handler, task manager, tools, profile, event bus) depends only on the
 protocols in this file:
 
-    ConversationBackend  -> Qwen voice and text, text APIs or scripted commands
-    MotionPort           -> local care player or /openarm/execute_skill
+    ConversationBackend  -> Qwen, DeepSeek/Tencent, text APIs or scripted commands
+    MotionPort           -> local care/dance player or /openarm/execute_skill
     RobotStatePort       -> joint feedback, local care playback and skill state
-    CameraPort           -> ROS compressed head camera topic
+    CameraPort           -> three ROS camera views
     FacePort             -> ROS face expression service
     MemoryPort           -> JSON file on disk
     CaregiverPort        -> HTTP webhook
@@ -21,6 +21,12 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from .events import Event
+
+SAMPLE_RATE = 24_000
+FRAME_SAMPLES = 480
+FRAME_BYTES = FRAME_SAMPLES * 2
+INPUT_BUFFER_SECONDS = 0.5
+
 
 # --- conversation backend -----------------------------------------------------
 
@@ -52,6 +58,20 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
+class SpeechStarted:
+    """A microphone turn was opened for recognition."""
+
+    item_id: str | None = None
+
+
+@dataclass(frozen=True)
+class InputDiscarded:
+    """Internal ASR notification for an empty, failed or dropped microphone turn."""
+
+    item_id: str
+
+
+@dataclass(frozen=True)
 class ResponseDone:
     """The assistant finished one model response."""
 
@@ -62,7 +82,7 @@ class BackendError:
     fatal: bool = False
 
 
-BackendEvent = Transcript | ToolCall | ResponseDone | BackendError | Event
+BackendEvent = Transcript | ToolCall | SpeechStarted | ResponseDone | BackendError | Event
 
 
 class ConversationBackend(Protocol):
@@ -97,6 +117,31 @@ class ConversationBackend(Protocol):
 AttachImage = Callable[[bytes, str], Awaitable[str | None]]
 
 
+# --- audio ----------------------------------------------------------------------
+
+
+class SpeechUnavailable(Exception):
+    """Speech synthesis could not produce the requested audio."""
+
+
+class AudioIO(Protocol):
+    def start(self) -> None: ...
+
+    def frames(self) -> AsyncIterator[bytes | None]:
+        """Microphone frames. None marks a discarded input turn."""
+
+    async def play(self, pcm: bytes) -> None:
+        """Queue assistant audio for playback; returns without waiting."""
+
+    def clear(self) -> None:
+        """Drop all queued, not yet played assistant audio."""
+
+    @property
+    def playing(self) -> bool: ...
+
+    async def close(self) -> None: ...
+
+
 # --- robot ----------------------------------------------------------------------
 
 # Mirrors ExecuteSkill.Result error codes.
@@ -112,11 +157,17 @@ SKILL_ERRORS = {
 
 CARE_MOTIONS = ("wave", "salute", "hug")
 SKILLS = ("pose_home", "pose_hands_up")
+TAIJI_NUMBER = "02"
+DANCES = {
+    "01": "开门迎客", TAIJI_NUMBER: "太极云手", "03": "彩蝶双飞", "04": "轻舟摇桨", "05": "秧歌摆袖",
+    "06": "小小指挥家", "07": "湖面起浪", "08": "欢乐对鼓", "09": "月下圆舞", "10": "花开送福",
+    "all": "十支舞顺序连演",
+}
 
 
 @dataclass(frozen=True)
 class MotionGoal:
-    motion: str  # a name from CARE_MOTIONS or SKILLS
+    motion: str  # a name from CARE_MOTIONS, SKILLS or dance_<id>
     side: str  # "left" | "right" | "" for care motions; "left" | "right" | "both" for skills
     speed_scale: float
     request_id: str
@@ -198,8 +249,8 @@ class CameraUnavailable(Exception):
 
 
 class CameraPort(Protocol):
-    async def capture_jpeg(self) -> bytes:
-        """One color frame as JPEG. Raises CameraUnavailable."""
+    async def capture_jpeg(self, source: str = "rgb") -> bytes:
+        """One fresh RGB, thermal or annotated frame as JPEG. Raises CameraUnavailable."""
 
 
 @dataclass(frozen=True)

@@ -140,6 +140,17 @@ class SafetyTriggered(Event):
 
 
 @dataclass(frozen=True)
+class DriveStatus(Event):
+    request_id: str
+    left: str = "unknown"
+    right: str = "unknown"
+    enable: bool | None = None
+    status: str = "idle"
+    matched: tuple[str, ...] = ()
+    feedback_only: bool = False
+
+
+@dataclass(frozen=True)
 class RobotStateChanged(Event):
     state: str  # "idle" | "executing" | "stopping" | "offline"
     motion: str
@@ -154,6 +165,7 @@ class CameraCaptured(Event):
 
     capture_id: str
     note: str
+    source: str = "rgb"
 
 
 @dataclass(frozen=True)
