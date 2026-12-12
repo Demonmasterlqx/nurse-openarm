@@ -8,7 +8,9 @@ from launch_ros.parameter_descriptions import ParameterValue
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument("use_fake_hardware", default_value="false"),
-        DeclareLaunchArgument("serial_port", default_value="/dev/ttyACM0"),
+        DeclareLaunchArgument(
+            "serial_port", default_value="/dev/ttyOpnenArmFacePort"
+        ),
         DeclareLaunchArgument("startup_delay", default_value="2.0"),
         Node(
             package="openarm_face",

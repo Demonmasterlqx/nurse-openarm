@@ -97,7 +97,7 @@ flowchart TB
 
 用户说“请让脸部屏幕显示微笑”，Agent 通过 `set_face_expression` 工具向 `/openarm/face/set_expression` 服务请求 `smile`，`openarm_face` 向 Uno 写入字符 `2`。真机的 `submitted` 表示本地串口写入完成，Uno 无回执。fake 在内存中记录表情后返回 `submitted`。
 
-两个 MIT 入口默认启动 VR IK 和表情服务。表情驱动沿用 `use_fake_hardware`，串口 `face_serial_port` 默认 `/dev/ttyACM0`。独立运行表情驱动时传 `face:=false`。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md) · [表情服务](src/openarm_face/README.md)
+两个 MIT 入口默认启动 VR IK 和表情服务。表情驱动沿用 `use_fake_hardware`，串口 `face_serial_port` 默认 `/dev/ttyOpnenArmFacePort`。独立运行表情驱动时传 `face:=false`。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md) · [表情服务](src/openarm_face/README.md)
 
 ## 文档
 

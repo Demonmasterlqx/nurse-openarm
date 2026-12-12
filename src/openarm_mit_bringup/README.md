@@ -25,7 +25,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | --- | --- | --- |
 | `use_fake_hardware` | `true` | 两臂使用 `mock_components/GenericSystem`，表情服务使用模拟后端 |
 | `face` | `true` | 启动 `/openarm/face/set_expression`。独立启动表情驱动时传 `face:=false` |
-| `face_serial_port` | `/dev/ttyACM0` | 真机首次收到有效表情请求时打开的 Uno 串口 |
+| `face_serial_port` | `/dev/ttyOpnenArmFacePort` | 真机首次收到有效表情请求时打开的 Uno 串口 |
 | `left_can_interface`、`right_can_interface` | `can1`、`can0` | 左右臂 CAN 接口名 |
 | `can_fd` | `true` | 传给描述包的 CAN FD 开关 |
 | `feedback_timeout_ms` | `20` | 硬件逐轴反馈超时时间（正整数，ms） |

@@ -70,7 +70,9 @@ def launch_description(nodes, rviz_default, calibration=False):
             DeclareLaunchArgument("vr_ik", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument("input_source", default_value="webxr", choices=["webxr", "scripted"]),
             DeclareLaunchArgument("face", default_value="true", choices=["true", "false"]),
-            DeclareLaunchArgument("face_serial_port", default_value="/dev/ttyACM0"),
+            DeclareLaunchArgument(
+                "face_serial_port", default_value="/dev/ttyOpnenArmFacePort"
+            ),
         ]
     return LaunchDescription(
         [

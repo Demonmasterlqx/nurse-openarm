@@ -14,7 +14,9 @@ SERVICE_NAME = "/openarm/face/set_expression"
 class FaceNode(Node):
     def __init__(self) -> None:
         super().__init__("openarm_face")
-        serial_port = self.declare_parameter("serial_port", "/dev/ttyACM0").value
+        serial_port = self.declare_parameter(
+            "serial_port", "/dev/ttyOpnenArmFacePort"
+        ).value
         use_fake_hardware = self.declare_parameter("use_fake_hardware", False).value
         startup_delay = self.declare_parameter("startup_delay", 2.0).value
         self.driver = FaceDriver(
