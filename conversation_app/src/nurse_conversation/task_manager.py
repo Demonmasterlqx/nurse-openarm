@@ -16,6 +16,7 @@ from .ports import (
     MotionRequestNotSent,
     MotionResult,
     MotionUnconfirmed,
+    RobotStatePort,
 )
 
 
@@ -47,14 +48,23 @@ class ActiveGoal:
 
 class TaskManager:
     def __init__(
-        self, ports: Mapping[str, MotionPort], bus: EventBus, speed_scale: float, inject: Inject
+        self, ports: Mapping[str, MotionPort], bus: EventBus, speed_scale: float, inject: Inject,
+        state: RobotStatePort | None = None,
     ):
         self.ports, self.bus, self.speed_scale, self.inject = ports, bus, speed_scale, inject
+        self.state = state
+        self.gestures = None
         self.history: dict[str, MotionTask] = {}
         self.active: dict[str, ActiveGoal] = {}
         self.watchers: set[asyncio.Task] = set()
 
     async def start_motion(self, motion: str, side: str) -> dict:
+        if self.gestures:
+            refused = await self.gestures.stop()
+            if refused:
+                return refused
+        if self.active or (self.state and self.state.latest().state in {"executing", "stopping"}):
+            return {"status": "rejected", "reason": "busy", "message": "双臂还在执行其他动作"}
         port = self.ports[motion]
         loop = asyncio.get_running_loop()
         task_id = uuid4().hex
@@ -124,11 +134,11 @@ class TaskManager:
         if result.success:
             task.status, task.progress = "succeeded", 1.0
             event = events.MotionCompleted(task_id)
-            text, respond = f"{task.motion} 已完成", False
+            text, respond = "我已经做完这个动作了。", False
         elif result.error == "canceled":
             task.status = "canceled"
             event = events.MotionCanceled(task_id)
-            text, respond = f"{task.motion} 已取消", active.announce_cancel
+            text, respond = "我已经停下来了。", active.announce_cancel
         elif task.status == "starting" and result.error != "unconfirmed":
             task.status = "rejected"
             event = events.MotionRejected(
@@ -140,11 +150,12 @@ class TaskManager:
                 task.message,
                 t=task.finished_at,
             )
-            text, respond = f"{task.motion} 无法开始：{task.message}", True
+            text, respond = "为了安全，我现在没法做这个动作。", True
         else:
             task.status = "unconfirmed" if result.error == "unconfirmed" else "failed"
             event = events.MotionFailed(task_id, task.reason, task.message)
-            text, respond = f"{task.motion} {task.message}", True
+            text = "我还无法确认手臂是否停稳，请先保持距离。" if task.status == "unconfirmed" else "我没能做完这个动作。"
+            respond = True
         self.bus.publish(event)
         if task.reason == "safety_check_failed":
             self.bus.publish(events.SafetyTriggered(task_id, task.message))
@@ -177,10 +188,14 @@ class TaskManager:
             if not isinstance(exc, TimeoutError):
                 message += f"：{exc}"
             if announce:
-                self._watch(self.inject(f"{self.history[task_id].motion} {message}", True))
+                self._watch(self.inject("我还无法确认手臂是否停稳，请先保持距离。", True))
             return {"status": "unconfirmed", "task_id": task_id, "message": message}
 
     async def cancel_current(self, announce: bool, task_id: str = "") -> dict:
+        if self.gestures and (not task_id or task_id == self.gestures.request_id):
+            stopped = await self.gestures.stop(cancel=True)
+            if stopped and (task_id or not self.active or stopped["status"] != "canceled"):
+                return stopped
         targets = [task_id] if task_id else list(self.active)
         requests = []
         for key in targets:
@@ -204,6 +219,8 @@ class TaskManager:
         return [self.status(key) for key in reversed(self.history)]
 
     async def close(self):
+        if self.gestures:
+            await self.gestures.close()
         workers = [
             *self.watchers,
             *(a.cancel_request for a in self.active.values() if a.cancel_request),

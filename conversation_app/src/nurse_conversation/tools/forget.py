@@ -4,10 +4,7 @@ from .core import Tool, ToolContext
 
 class Forget(Tool):
     name = "forget"
-    description = (
-        "Delete a remembered fact when the user asks you to forget it. The ids are "
-        "listed with the facts in your instructions."
-    )
+    description = "按用户要求删除记忆，编号见已有记忆列表。"
     parameters_schema = {
         "type": "object",
         "properties": {"fact_id": {"type": "string"}},

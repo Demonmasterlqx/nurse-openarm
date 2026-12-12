@@ -3,7 +3,7 @@ from .core import Tool, ToolContext
 
 class GetTaskStatus(Tool):
     name = "get_task_status"
-    description = "Get the phase and progress of a motion task. Omit task_id for the latest one."
+    description = "查询动作阶段、进度和结果，省略 task_id 时查询最近一次。"
     parameters_schema = {
         "type": "object",
         "properties": {"task_id": {"type": "string"}},

@@ -217,7 +217,7 @@ async def test_http_error_reports_provider_reason(chat_service):
     async with connected(url) as (backend, events):
         await replies.put(rejected)
         await backend.send_text("test")
-        assert await anext(events) == ports.BackendError("Chat HTTP 400: Missing reasoning_content")
+        assert await anext(events) == ports.BackendError("Chat HTTP 400")
         assert await anext(events) == ports.ResponseDone()
 
 

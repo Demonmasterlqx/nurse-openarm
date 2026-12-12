@@ -3,12 +3,7 @@ from .core import Tool, ToolContext
 
 class CallCaregiver(Tool):
     name = "call_caregiver"
-    description = (
-        "Ask a nurse or caregiver to come. Use when the user asks for a person, "
-        "reports pain, a fall, breathing trouble or anything you cannot help with. "
-        "Use urgency 'urgent' for falls, breathing trouble, chest pain or bleeding. "
-        "Tell the user whether the call was delivered."
-    )
+    description = "按需请护理人员到场，跌倒、呼吸困难、胸痛或出血等情况选 urgent。如实告知是否送达。"
     parameters_schema = {
         "type": "object",
         "properties": {

@@ -1,14 +1,43 @@
 import asyncio
+from io import BytesIO
 from threading import Lock
 import time
 
 import numpy as np
+from PIL import Image as PillowImage, ImageDraw, ImageFont
 from rclpy.qos import QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CompressedImage, Image
 
 from ..ports import CameraUnavailable, SensorFrame
 from .ros import RosBridge
+
+
+# Same color stops as the local dashboard, from the frame minimum to maximum.
+COLORS = np.array([[23, 12, 64], [83, 27, 146], [170, 45, 131], [239, 80, 69], [255, 171, 50], [255, 245, 177]])
+PALETTE = np.stack([
+    np.interp(np.linspace(0, 5, 256), np.arange(6), channel) for channel in COLORS.T
+], axis=1).astype(np.uint8)
+
+
+def thermal_jpeg(frame: SensorFrame) -> bytes:
+    raw = np.frombuffer(frame.data, "<i2").reshape(frame.height, frame.width).astype(np.int32)
+    low, high = int(raw.min()), int(raw.max())
+    indices = (raw - low) * 255 // max(1, high - low)
+    image = PillowImage.fromarray(PALETTE[indices])
+    width = max(384, frame.width)
+    height = round(frame.height * width / frame.width)
+    result = PillowImage.new("RGB", (width, height + 44))
+    result.paste(image.resize((width, height), PillowImage.Resampling.NEAREST))
+    ramp = PALETTE if high > low else PALETTE[:1]
+    result.paste(PillowImage.fromarray(ramp[None]).resize((width, 12)), (0, height))
+    draw = ImageDraw.Draw(result)
+    font = ImageFont.load_default(size=19)
+    draw.text((5, height + 16), f"{low / 10:.1f} °C", font=font)
+    draw.text((width - 5, height + 16), f"{high / 10:.1f} °C", font=font, anchor="ra")
+    output = BytesIO()
+    result.save(output, format="JPEG", quality=92)
+    return output.getvalue()
 
 
 class CameraClient:
@@ -91,8 +120,10 @@ class CameraClient:
             age = max(age, self.clock.now().nanoseconds - frame.stamp_ns)
         return frame, age
 
-    async def capture_jpeg(self) -> bytes:
-        latest = self.frame("rgb")
+    async def capture_jpeg(self, source: str = "rgb") -> bytes:
+        latest = self.frame(source)
         if latest is None or not latest[0].stamp_ns or latest[1] > 1_000_000_000:
-            raise CameraUnavailable("No head camera frame within the last second")
+            raise CameraUnavailable(f"{source} 没有一秒内的有效画面")
+        if source == "thermal":
+            return await asyncio.to_thread(thermal_jpeg, latest[0])
         return latest[0].data

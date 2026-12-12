@@ -4,11 +4,7 @@ from .core import Tool, ToolContext
 
 class Remember(Tool):
     name = "remember"
-    description = (
-        "Save one short fact the user wants you to keep across conversations, such "
-        "as their name or a preference. Only when the user asks you to remember it. "
-        "Never store diagnoses, medication or other health details."
-    )
+    description = "仅按用户要求保存一条简短的普通偏好或称呼，不记录诊断、用药或其他健康隐私。"
     parameters_schema = {
         "type": "object",
         "properties": {"fact": {"type": "string", "minLength": 1, "maxLength": 200}},

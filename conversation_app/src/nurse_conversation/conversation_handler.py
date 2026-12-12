@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import replace
 from uuid import uuid4
 
-from . import events, ports
+from . import dialogue_log, events, ports
 from .event_bus import EventBus
 from .ports import ConversationBackend, SessionConfig
 from .tools.core import ToolContext
@@ -19,10 +19,11 @@ class ConversationHandler:
         ctx: ToolContext,
         bus: EventBus,
         session: SessionConfig,
+        audio: ports.AudioIO | None = None,
     ) -> None:
         self.backend = backend
         self.registry, self.ctx, self.bus = registry, ctx, bus
-        self.session = session
+        self.session, self.audio = session, audio
         self.connected = asyncio.Event()
         self.pending = set()
         self.disconnect_detail = ""
@@ -33,9 +34,14 @@ class ConversationHandler:
         task.add_done_callback(self.pending.discard)
 
     async def run(self) -> None:
+        queue = self.bus.subscribe() if self.audio else None
         try:
             await self.backend.connect(self.session)
             async with asyncio.TaskGroup() as self.group:
+                if self.audio:
+                    self.audio.start()
+                    self._schedule(self._local_speech(queue))
+                    self._schedule(self._uplink())
                 self.connected.set()
                 self.bus.publish(events.BackendStatus(True, ""))
                 if self.session.greeting:
@@ -51,11 +57,39 @@ class ConversationHandler:
             raise
         finally:
             self.connected.clear()
+            if queue is not None:
+                self.bus.unsubscribe(queue)
             self.bus.publish(events.BackendStatus(False, self.disconnect_detail))
+
+    async def _uplink(self):
+        try:
+            async for pcm in self.audio.frames():
+                async with asyncio.timeout(ports.INPUT_BUFFER_SECONDS):
+                    if pcm is None:
+                        await self.backend.clear_input()
+                    else:
+                        await self.backend.send_audio(pcm)
+            raise ConnectionError("麦克风已断开")
+        except TimeoutError as exc:
+            self.disconnect_detail = "麦克风上行超时，语段已丢弃"
+            raise ConnectionError(self.disconnect_detail) from exc
+        except ConnectionError as exc:
+            self.disconnect_detail = str(exc)
+            raise
+
+    async def _local_speech(self, queue):
+        while True:
+            event = await queue.get()
+            if isinstance(event, events.UserSpeechStarted):
+                await self.backend.user_speech(True)
+            elif isinstance(event, events.UserSpeechEnded):
+                await self.backend.user_speech(False)
 
     async def _tool(self, call):
         ctx = self.ctx
         if call.current is not None and not call.current():
+            dialogue_log.skipped(call)
+            await self.backend.send_tool_result(call.call_id, {"status": "interrupted"})
             return
         if call.current is not None and call.name == "camera":
 
@@ -68,10 +102,11 @@ class ConversationHandler:
                 return observation
 
             ctx = replace(ctx, attach_image=attach_image)
-        self.bus.publish(events.ToolCallRequested(call.call_id, call.name, call.arguments))
-        result = await self.registry.call(ctx, call.name, call.arguments)
-        self.bus.publish(events.ToolCallFinished(call.call_id, call.name, result))
-        await self.backend.send_tool_result(call.call_id, result)
+        with dialogue_log.execution(call):
+            self.bus.publish(events.ToolCallRequested(call.call_id, call.name, call.arguments))
+            result = await self.registry.call(ctx, call.name, call.arguments)
+            self.bus.publish(events.ToolCallFinished(call.call_id, call.name, result))
+            await self.backend.send_tool_result(call.call_id, result)
 
     async def _downlink(self):
         async for event in self.backend.events():

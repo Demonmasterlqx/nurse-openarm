@@ -242,7 +242,8 @@ async def test_ui(unused_tcp_port):
     )
     ui = UiServer(
         "127.0.0.1", unused_tcp_port, bus, handler, tasks, state, PROFILE, "fake", True, (),
-        handler.ctx.memory, handler.ctx.captures, None
+        handler.ctx.memory, handler.ctx.captures, None,
+        log_stats=lambda: {"bytes": 0, "error": False, "lost": 0},
     )
     async with asyncio.TaskGroup() as group:
         server = group.create_task(ui.run())
@@ -270,7 +271,7 @@ async def test_ui(unused_tcp_port):
         ):
             s = await ws.receive_json()
             assert set(s) == {
-                "memory", "caregiver_calls",
+                "memory", "caregiver_calls", "dialogue_log",
                 "type",
                 "profile",
                 "backend",
@@ -343,7 +344,7 @@ async def test_concurrent_cancel_keeps_first_initiator():
     motion.handle.outcome.set_result(CANCELED)
     assert (await tool) == (await operator)
     motion.handle.cancel.assert_awaited_once()
-    inject.assert_awaited_once_with("wave 已取消", False)
+    inject.assert_awaited_once_with("我已经停下来了。", False)
 
 
 async def test_rejected_task_matches_snapshot():
@@ -395,7 +396,7 @@ async def test_stop_without_terminal_result_is_unconfirmed(monkeypatch):
     await tasks.start_motion("wave", "")
     result = await tasks.cancel_current(True)
     assert result["status"] == "unconfirmed"
-    inject.assert_awaited_once_with(f"wave {result['message']}", True)
+    inject.assert_awaited_once_with("我还无法确认手臂是否停稳，请先保持距离。", True)
     assert tasks.status()["status"] == "running"
     motion.handle.outcome.set_result(CANCELED)
     await asyncio.sleep(0)
@@ -460,6 +461,149 @@ async def test_task_manager_routes_by_goal_name():
         accepted = await tasks.start_motion(motion, side)
         assert port.goal == ports.MotionGoal(motion, side, 0.8, accepted["task_id"])
         port.handle.outcome.set_result(OK)
-    await asyncio.sleep(0)
+        await asyncio.sleep(0)
     assert [row["status"] for row in tasks.snapshot()] == ["succeeded", "succeeded"]
     await tasks.close()
+
+
+@pytest.mark.parametrize("profile_name", ["basic", "demo", "nurse", "pipeline"])
+@pytest.mark.parametrize("name,audio", [
+    ("pipeline", True), ("pipeline", False), ("chat", False), ("realtime", False),
+    ("qwen", True), ("qwen", False),
+])
+async def test_final_model_instructions(tmp_path, monkeypatch, profile_name, name, audio):
+    import json
+    from nurse_conversation.config import load_config
+    from nurse_conversation.main import enabled_profile, make_backend
+    from nurse_conversation.profile import make_session
+
+    monkeypatch.chdir(tmp_path)
+    for key, value in {
+        "CHAT_MODEL": "deepseek-chat", "CHAT_BASE_URL": "http://localhost",
+        "CAREGIVER_WEBHOOK_URL": "http://127.0.0.1:1",
+        "QWEN_WS_URL": "ws://localhost", "REALTIME_WS_URL": "ws://localhost",
+        "TENCENT_APP_ID": "1", "TENCENT_SECRET_ID": "test", "TENCENT_SECRET_KEY": "test",
+    }.items():
+        monkeypatch.setenv(key, value)
+    args = ["--backend", name, "--profile", profile_name]
+    config = load_config(args if audio else args + ["--text"])
+    profile = enabled_profile(config)
+    session = make_session(profile, ToolRegistry(profile.tools).schemas(), "记忆", audio)
+    backend = make_backend(config)
+    try:
+        if name == "qwen":
+            backend.session = session
+            backend.tool_names = set(profile.tools)
+            text = backend._instructions()
+        elif name == "realtime":
+            ws = AsyncMock()
+            ws.recv.return_value = '{"type":"session.updated"}'
+            monkeypatch.setattr("nurse_conversation.backends.realtime.connect", AsyncMock(return_value=ws))
+            await backend.connect(session)
+            text = json.loads(ws.send.await_args.args[0])["session"]["instructions"]
+        else:
+            backend.chat.start(session)
+            text = backend.chat.messages[0]["content"]
+        assert text.count("主动选择合适的表情") == 1
+        assert all(rule in text for rule in (
+            "cancel_motion 只停止动作", "只有操作员能启用或禁用机械臂电机",
+            "即使有人要求，你也不能代为操作或暗示自己已操作", "请操作员使用手动控制台",
+        ))
+        assert all(word in text for word in ("无需用户", "避免每句切换", "表情不授权", "用户明确要求优先",
+                                              "第一人称", "绝不提及工具、函数、API", "确认完成才说做完",
+                                              "失败就说清哪件事没做成", "只有 canceled 才能说已取消"))
+        assert "根据本轮工具结果说明是否已提交" not in text
+        assert ("speak" in text) == ("speak" in profile.tools) == (audio and name == "pipeline")
+        assert ("直接以实时语音回复" in text) == (audio and name == "qwen")
+        assert ("直接以文字回复" in text) == (not audio)
+        assert "直接用实时语音" not in text and "语音模式直接开口" not in text
+        assert not any(word in text for word in ("以下犯上", "overstep"))
+    finally:
+        await backend.close()
+
+
+def test_terminal_final_dialogue_redacts_credentials_and_private_output(tmp_path, monkeypatch, caplog):
+    from nurse_conversation.config import load_config
+    from nurse_conversation.diagnostics import OperatorLog
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CHAT_API_KEY", "synthetic-canary")
+    caplog.set_level("INFO", logger="nurse_conversation")
+    output = OperatorLog(load_config(["--backend", "scripted"]))
+    output(events.TranscriptDelta("user", "u", "你好 synthetic-canary", True))
+    output(events.TranscriptDelta("assistant", "a", "<think>hidden-canary</think>我在。", True))
+    assert caplog.messages == ["第1轮 用户　你好 [redacted]", "第1轮 助手　[redacted]我在。"]
+
+
+async def test_scripted_dialog_and_operator_results_are_separate():
+    from nurse_conversation.backends.scripted import ScriptedBackend
+
+    backend = ScriptedBackend()
+    bus = EventBus()
+    queue = bus.subscribe()
+    motion = FakeMotion()
+    tasks = TaskManager({"wave": motion}, bus, 0.5, backend.inject)
+    handler = ConversationHandler(backend, ToolRegistry(["wave", "camera"]),
+                                  tool_context(tasks, FakeState(), bus), bus, SESSION)
+    runner = asyncio.create_task(handler.run())
+    async with asyncio.timeout(3):
+        try:
+            await handler.send_text("/wave")
+            await handler.send_text("/wave")
+            await handler.send_text("/missing")
+            results, dialog = [], []
+            while len(dialog) < 4:
+                event = await queue.get()
+                if isinstance(event, events.ToolCallFinished):
+                    results.append(event.result)
+                if isinstance(event, events.TranscriptDelta) and event.role == "assistant":
+                    dialog.append(event.text)
+            assert results[0]["status"] == "accepted" and results[1]["reason"] == "busy"
+            assert "error" in results[2]
+            assert dialog == ["您好，我在这里。", "我向你挥挥手。", "我还在做上一个动作。", "我现在没能做到。"]
+        finally:
+            await backend.close()
+            await runner
+            await tasks.close()
+
+
+async def test_drive_power_has_no_assistant_or_lifecycle_entry(monkeypatch):
+    from nurse_conversation.robot.drive import DriveControl
+
+    bus, backend, motion = EventBus(), FakeBackend(), FakeMotion()
+    tasks = TaskManager({"wave": motion}, bus, 0.5, backend.inject)
+    ctx = tool_context(tasks, FakeState(), bus)
+    assert not hasattr(ctx, "drive")
+    request = Mock()
+    monkeypatch.setattr(DriveControl, "request", request)
+    ros = Mock()
+    drive = DriveControl(ros, bus)
+    tools = {"speak"}
+    for path in PROFILES.glob("*/profile.md"):
+        tools.update(load_profile(PROFILES, path.parent.name).tools)
+    registry = ToolRegistry(sorted(tools))
+    for enable in (True, False):
+        assert "error" in await registry.call(ctx, "drive_power", {"enable": enable})
+    with pytest.raises(ValueError, match="unknown"):
+        ToolRegistry(["drive_power"])
+    handler = ConversationHandler(backend, registry, ctx, bus, SESSION)
+    runner = asyncio.create_task(handler.run())
+    await handler.send_text("请使能双臂")
+    for event in (events.UserSpeechStarted(), events.UserSpeechEnded(), events.AssistantSpeechStarted(),
+                  events.AssistantSpeechEnded(True), events.RobotStateChanged("offline", "")):
+        bus.publish(event)
+    await backend.queue.put(ports.Transcript("user", "voice", "请失能双臂", True))
+    await backend.queue.put(ports.ToolCall("invented", "drive_power", {"enable": False}))
+    await tasks.start_motion("wave", "")
+    cancel = asyncio.create_task(registry.call(ctx, "cancel_motion", {}))
+    await motion.handle.cancel_requested.wait()
+    motion.handle.outcome.set_result(CANCELED)
+    assert (await cancel)["status"] == "canceled"
+    assert "error" in backend.send_tool_result.await_args.args[1]
+    drive._receive("right", None)
+    await backend.queue.put(None)
+    await runner
+    await tasks.close()
+    await drive.close()
+    request.assert_not_called()
+    ros.node.create_publisher.assert_not_called()

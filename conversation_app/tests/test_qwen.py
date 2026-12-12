@@ -17,7 +17,7 @@ from nurse_conversation.config import QwenSettings, load_config
 from nurse_conversation.conversation_handler import ConversationHandler
 from nurse_conversation.event_bus import EventBus
 from nurse_conversation.main import make_backend
-from nurse_conversation.profile import load_profile
+from nurse_conversation.profile import load_profile, make_session
 from nurse_conversation.tools.core import ToolContext
 from nurse_conversation.tools.registry import ToolRegistry
 from websockets.asyncio.server import serve
@@ -100,6 +100,7 @@ def local_config(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("QWEN_WS_URL", "ws://127.0.0.1:1")
+    monkeypatch.setenv("CAREGIVER_WEBHOOK_URL", "http://127.0.0.1:1")
 
 
 @pytest.fixture
@@ -139,7 +140,7 @@ async def qwen(monkeypatch, local_config):
             backend = make_backend(config)
             try:
                 await backend.connect(
-                    ports.SessionConfig(profile.instructions, registry.schemas(), "", "", audio)
+                    make_session(profile, registry.schemas(), "", audio)
                 )
                 yield backend, await peers.get(), media, peers
             finally:
@@ -250,7 +251,8 @@ async def test_pcm_late_asr_and_actual_playback_completion(qwen):
         assert "直接以实时语音回复" in session["instructions"]
         assert all(lang in session["instructions"] for lang in ("粤语", "普通话", "英语"))
         names = {tool["function"]["name"] for tool in session["tools"]}
-        assert {"wave", "salute", "camera", "remember", "call_caregiver"} <= names
+        assert {"wave", "salute", "camera", "remember"} <= names
+        assert names == {tool["name"] for tool in backend.session.tools}
         assert names.isdisjoint({"speak", "hug", "gripper", "handover"})
         media.microphone.put_nowait(bytes(640))
         assert base64.b64decode((await peer.expect("input_audio_buffer.append"))["audio"]) == bytes(
@@ -660,7 +662,8 @@ async def test_demo_explicit_motion_requires_matching_tool_when_fallback_is_off(
             await peer.response("follow-" + name)
             await peer.send("response.text.done", response_id="follow-" + name, text="已开始")
             await peer.done("follow-" + name)
-            await next_event(backend.events(), ports.Transcript)
+            assert (await next_event(backend.events(), ports.Transcript)).text == "已开始"
+            assert await anext(backend.events()) == ports.ResponseDone()
 
 
 async def test_portaudio_stereo_resampling_and_speaker_recovery(monkeypatch):
@@ -723,3 +726,43 @@ async def test_pulse_devices_and_interrupt_keep_capture_open(monkeypatch, local_
         await audio.close()
     for args, proc in processes:
         proc.terminate.assert_called_once()
+
+
+@pytest.mark.parametrize("audio", [True, False])
+async def test_context_face_and_duplicate_without_explicit_command(qwen, audio):
+    async with qwen(audio=audio, profile_name="basic") as (backend, peer, _, _):
+        await backend.send_text("今天我得了一等奖！")
+        await peer.expect("conversation.item.create")
+        await peer.expect("response.create")
+        await peer.response("congrats")
+        await peer.tool("congrats", "face", "set_face_expression", expression="smile")
+        await peer.tool("congrats", "again", "set_face_expression", expression="smile")
+        await peer.tool("congrats", "arm", "wave")
+        assert "error" in await peer.output("arm")
+        call = await anext(backend.events())
+        assert call.name == "set_face_expression" and call.arguments == {"expression": "smile"}
+        await backend.send_tool_result(call.call_id, {"status": "submitted", "success": True})
+        assert await peer.output("face") == await peer.output("again")
+        await peer.done("congrats")
+        assert await anext(backend.events()) == ports.ResponseDone()
+        await peer.expect("response.create")
+
+
+@pytest.mark.parametrize("omni", [True, False])
+async def test_greeting_can_change_face_only(qwen, monkeypatch, omni):
+    if omni:
+        monkeypatch.setenv("QWEN_MODEL", "qwen3.8-omni-flash-realtime")
+    async with qwen() as (backend, peer, _, _):
+        await backend.inject("你好！", True)
+        if omni:
+            note = (await peer.expect("response.create"))["response"]["instructions"]
+            assert "主动选择合适的表情" in note
+        else:
+            note = (await peer.expect("conversation.item.create"))["item"]["content"][0]["text"]
+            await peer.expect("response.create")
+        assert "不调用工具" not in note and "可调整表情" in note
+        await peer.response("hello")
+        await peer.tool("hello", "arm", "wave")
+        assert "error" in await peer.output("arm")
+        await peer.tool("hello", "face", "set_face_expression", expression="smile")
+        assert (await anext(backend.events())).name == "set_face_expression"

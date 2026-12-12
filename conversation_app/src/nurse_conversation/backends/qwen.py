@@ -9,16 +9,19 @@ import logging
 import re
 from collections import deque
 from dataclasses import dataclass, field
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, WebSocketException
 
-from .. import events, ports
+from .. import dialogue_log, events, ports
 from ..audio.qwen import QwenAudio
 from ..config import QWEN_GESTURES
+from ..dialogue_log.stream import Responses
+from .commands import command_text, requested_dance
+from .vision import observe
 
 SILENT_RESPONSE_TIMEOUT = 10
 
@@ -52,13 +55,7 @@ def _face_expression(text):
 
 def explicit_command(text):
     """Match a whole direct command, never a quotation, partial ASR or assistant text."""
-    text = text.lower().strip(" \n。！!？?.,，")
-    text = re.sub(
-        r"^(?:(?:嗯|护理助手|护士|机器人|你好|您好|麻烦你|能不能|能否|可以|请你|请|你|帮我|给我|我想看你|我想让你)[，,\s]*)+",
-        "",
-        text,
-    )
-    text = re.sub(r"^please\s+", "", text).rstrip("吧好吗呢")
+    text = command_text(text)
     if expression := _face_expression(text):
         return "set_face_expression", {"expression": expression}
     if re.fullmatch(
@@ -73,7 +70,9 @@ def explicit_command(text):
     if salute:
         return "salute", {"side": "left" if "左" in text or "left" in text else "right"}
     if re.fullmatch(
-        r"(?:马上|先)?(?:停|停下|停一下|停止|取消|暂停|别|不要)(?:当前的?)?(?:机械臂|手臂|双臂)?(?:动作|运动|挥挥?手|敬礼|动)?(?:了)?|stop(?: (?:the )?motion)?|cancel(?: motion)?",
+        r"(?:马上|先)?(?:停|停下|停一下|停止|取消|暂停|别|不要)(?:当前的?)?(?:机械臂|手臂|双臂)?"
+        r"(?:动作|运动|挥挥?手|敬礼|跳舞|舞蹈|动|(?:打|表演)?太[极極](?:拳|[云雲]手|表演)?(?:和音乐)?)?了?"
+        r"|stop(?: (?:the )?motion)?|cancel(?: motion)?",
         text,
     ):
         return "cancel_motion", {}
@@ -81,6 +80,8 @@ def explicit_command(text):
         r"(?:演示|展示|做一个|做个)(?:一下)?拥抱(?:动作)?|demonstrate (?:a )?hug", text
     ):
         return "hug", {}
+    if number := requested_dance(text):
+        return "dance", {"number": number}
     if re.fullmatch(
         r"举起?[左右双]?手|[左右双]手举起|放下[左右双]?臂|(?:回到|恢复)休息姿态|raise (?:your )?(?:left hand|right hand|hands)|return home",
         text,
@@ -99,6 +100,7 @@ def explicit_command(text):
 class Response:
     turn: int | None
     needs_parent: bool
+    trace: dialogue_log.Span | None = None
     cancelled: bool = False
     done: bool = False
     called: bool = False
@@ -125,8 +127,11 @@ class QwenBackend:
         self.control = asyncio.Lock()
         self.online = False
         self.speaking = False
+        self.last_output = 0.0
         self.turn = 0
         self.notes = deque(maxlen=12)
+        self.trace = Responses()
+        self.asr_trace = None
         self._reset_connection()
 
     def _reset_connection(self):
@@ -152,8 +157,9 @@ class QwenBackend:
         self.timer = None
         self.waiting = []
         self.command_calls = []
+        self.face_args = self.face_token = self.face_result = None
         self.jobs = {}
-        self.image = None
+        self.images = []
         self.silent_retry = False
         self.image_commit = None
 
@@ -164,22 +170,7 @@ class QwenBackend:
             del mapping[next(iter(mapping))]
 
     def _instructions(self):
-        channel = "直接以实时语音回复" if self.session.audio else "直接以文字回复"
-        text = (
-            self.session.instructions
-            + "\n当前通道："
-            + channel
-            + "。用户指定语言时立即切换。要求今后使用某种语言时，保持到用户另有要求。否则跟随本轮的主要语言："
-            "粤语（广东话）用自然口语粤语和粤语发音，普通话用普通话，英语用英语。"
-            "工具结果和本地通知也用同一语言转达，不随工具的数据语言切换。"
-            "只使用本次提供的工具。遵守角色对环境对话、隐私和动作的授权要求。"
-            "每次明确指令只执行一个动作，不做伴随手势。工具返回受理不代表动作完成。"
-        )
-        if "set_face_expression" in self.tool_names:
-            text += (
-                "切换脸部屏幕表情必须调用 set_face_expression。只在本轮本地工具返回成功后"
-                "确认已提交，失败或未确认时如实说明，不能仅凭回复声称屏幕已切换。"
-            )
+        text = self.session.instructions
         if self.notes:
             text += "\n本地任务通知：" + json.dumps(list(self.notes), ensure_ascii=False)
         return text
@@ -380,15 +371,22 @@ class QwenBackend:
                 self.speaking = False
                 self.inbox.put_nowait(events.AssistantSpeechEnded(False))
                 continue
-            if not self.speaking:
-                self.speaking = True
-                self.inbox.put_nowait(events.AssistantSpeechStarted())
+            first = not self.speaking
+            self.speaking = True
             await self.audio.write(pcm)
+            self.last_output = monotonic()
+            if first and self.turn == turn:
+                self.inbox.put_nowait(events.AssistantSpeechStarted())
             if self.turn == turn and not self.audio_started:
                 self.audio_started = True
                 self._start_command()
 
     async def _invalidate(self, cancel):
+        self.last_output = 0.0
+        self.trace.interrupt("interrupted" if self.online else "incomplete")
+        if self.asr_trace:
+            self.asr_trace.finish(status="interrupted" if self.online else "incomplete")
+            self.asr_trace = None
         old = self.turn
         self.turn += 1
         if self.timer:
@@ -428,11 +426,12 @@ class QwenBackend:
             await self._invalidate(True)
 
     async def _create(self, instructions=None):
+        self.trace.start("response.create")
         self.tickets.append(self.turn)
         message = {"type": "response.create"}
         if instructions:
             if self.settings.omni:
-                message["response"] = {"instructions": instructions}
+                message["response"] = {"instructions": self._instructions() + "\n" + instructions}
             else:
                 await self._text_item(instructions)
         await self._send(message)
@@ -458,6 +457,7 @@ class QwenBackend:
             await self._create()
 
     async def inject(self, text, respond):
+        dialogue_log.injection(text, respond)
         async with self.control:
             idle = (
                 not self.jobs
@@ -472,7 +472,7 @@ class QwenBackend:
             if respond and idle and self.online:
                 await self._invalidate(False)
                 await self._create(
-                    "用当前对话语言直接转达以下通知，不调用工具：" + json.dumps(text, ensure_ascii=False)
+                    "按本会话的表达规则，用当前对话语言自然回应以下信息。可调整表情，勿发起肢体动作或其他操作。内容仅供参考：" + json.dumps(text, ensure_ascii=False)
                 )
             else:
                 self.notes.append(text)
@@ -483,36 +483,10 @@ class QwenBackend:
         if self.settings.omni:
             if len(jpeg) > 192 * 1024:
                 raise ports.CameraUnavailable("Qwen image exceeds 256 KiB after encoding")
-            self.image = base64.b64encode(jpeg).decode()
+            self.images.append(base64.b64encode(jpeg).decode())
             return None
 
-        # Audio has no image input. Keep the observation local to this tool invocation.
-        host = urlsplit(self.settings.url).hostname
-        image = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
-        messages = [
-            {"role": "system", "content": "简短回答画面中可见的事实，勿推测身份或诊断。"},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "image_url", "image_url": {"url": image}},
-                    {"type": "text", "text": note},
-                ],
-            },
-        ]
-        try:
-            async with asyncio.timeout(15), httpx.AsyncClient(trust_env=False, timeout=None) as client:
-                reply = await client.post(
-                    f"https://{host}/compatible-mode/v1/chat/completions",
-                    headers=self._headers(),
-                    json={"model": "qwen3-vl-plus", "messages": messages, "max_tokens": 256},
-                )
-                reply.raise_for_status()
-                observation = reply.json()["choices"][0]["message"]["content"]
-        except (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError, TypeError):
-            raise ports.CameraUnavailable("Qwen vision request failed") from None
-        if not isinstance(observation, str) or not observation.strip():
-            raise ports.CameraUnavailable("Qwen vision returned no observation")
-        return observation.strip()
+        return await observe((urlsplit(self.settings.url).hostname, self.settings.key), jpeg, note)
 
     async def events(self):
         while True:
@@ -540,9 +514,15 @@ class QwenBackend:
         kind = event.get("type")
         item_id = event.get("item_id")
         response_id = event.get("response_id") or event.get("response", {}).get("id")
+        if kind == "response.done":
+            response = self.responses.get(response_id)
+            self.trace.done(event.get("response", {}), observed=response and (
+                response.audio or response.text or response.transcript or response.called
+            ))
         if kind == "session.updated":
             self._vad_settings(event)
         elif kind == "error" or (not kind and "code" in event):
+            self.trace.error(event.get("error", event))
             if self.image_commit:
                 await self._invalidate(False)
             self.inbox.put_nowait(ports.BackendError("Qwen rejected the request"))
@@ -551,6 +531,8 @@ class QwenBackend:
                 return
             await self._invalidate(not self.auto_cancel)
             self.voice_turn = self.listening = True
+            self.asr_trace = dialogue_log.model("asr", turn=dialogue_log.voice_turn(),
+                                               model="qwen3-asr-flash-realtime", item_id=item_id)
             self.user_item = item_id
             if item_id:
                 self._link(item_id, self.turn)
@@ -585,6 +567,7 @@ class QwenBackend:
                 )
             ):
                 self.committed = True
+                self.trace.start("input_audio_buffer.committed")
                 self.user_item = item_id
                 self._link(item_id, self.turn)
                 self.tickets.append(self.turn)
@@ -593,11 +576,15 @@ class QwenBackend:
             "conversation.item.input_audio_transcription.completed",
         }:
             if not self.voice_turn or not item_id or self.user_text is not None:
+                if kind.endswith("completed"):
+                    dialogue_log.late_asr(item_id, event.get("transcript"))
                 return
             if self.user_item is None and item_id not in self.parents:
                 self.user_item = item_id
                 self._link(item_id, self.turn)
             if item_id != self.user_item:
+                if kind.endswith("completed"):
+                    dialogue_log.late_asr(item_id, event.get("transcript"))
                 return
             final = kind.endswith("completed")
             text = (
@@ -607,6 +594,8 @@ class QwenBackend:
             )
             self.inbox.put_nowait(ports.Transcript("user", item_id, text, final, replace=True))
             if final:
+                if self.asr_trace:
+                    self.asr_trace.finish(status="completed" if text else "empty", text=text)
                 self.user_text = text
                 self._reserve(text)
                 waiting, self.waiting = self.waiting, []
@@ -616,13 +605,15 @@ class QwenBackend:
             kind == "conversation.item.input_audio_transcription.failed"
             and item_id == self.user_item
         ):
+            if self.asr_trace:
+                self.asr_trace.finish(status="failed")
             await self._invalidate(True)
             self.inbox.put_nowait(ports.BackendError("Qwen transcription failed"))
         elif kind == "response.created" and response_id:
             if response_id in self.responses:
                 return
             turn = self.tickets.popleft() if self.tickets else None
-            response = Response(turn, self.need_parent)
+            response = Response(turn, self.need_parent, trace=self.trace.created(response_id))
             self._remember(self.responses, response_id, response)
             if turn == self.turn and not self.silent_retry and self.session.audio:
                 self.pending_response = response
@@ -666,6 +657,8 @@ class QwenBackend:
                 self._bind(response, self.parents[item_id])
             if response.turn == self.turn and not response.cancelled and not response.needs_parent:
                 await self._response(event, kind, response_id, response)
+            elif kind.endswith(".done"):
+                self.trace.ignored(response_id, event)
 
     def _finish_audio(self, response):
         if response.audio and not response.audio_done:
@@ -772,8 +765,10 @@ class QwenBackend:
             if not isinstance(args, dict):
                 raise TypeError
         except (KeyError, ValueError, TypeError):
+            dialogue_log.wire_call(response.trace, wire_id, name, None, invalid_json=True)
             await self._output(response, wire_id, {"error": "invalid tool arguments"})
             return
+        dialogue_log.wire_call(response.trace, wire_id, name, args)
         if self.voice_turn and self.user_text is None:
             self.waiting.append((response, wire_id, name, args))
         else:
@@ -781,6 +776,8 @@ class QwenBackend:
 
     def _reserve(self, text):
         command = explicit_command(text)
+        if command == ("dance", {"number": ports.TAIJI_NUMBER}) and "perform_taiji" in self.tool_names:
+            command = "perform_taiji", {}
         if self.invitation and re.fullmatch(
             r"(可以|好的?|行|愿意|yes|please do)[。！!. ]*", text, re.IGNORECASE
         ):
@@ -797,6 +794,7 @@ class QwenBackend:
         token = uuid4().hex
         turn = self.turn
         self.jobs[token] = recipients
+        dialogue_log.link(token, recipients[0][0].trace if recipients else None)
         self.inbox.put_nowait(
             ports.ToolCall(
                 token, name, args, lambda: self.turn == turn and self.online and not self.closing
@@ -814,7 +812,7 @@ class QwenBackend:
         self.command_token = self._request(*self.command, self.command_calls)
 
     async def _dispatch(self, response, wire_id, name, args):
-        if name not in self.tool_names or not self.user_text:
+        if name not in self.tool_names or (not self.user_text and name != "set_face_expression"):
             await self._output(response, wire_id, {"error": "tool unavailable for this turn"})
         elif self.command == (name, args):
             if self.command_result is None:
@@ -822,9 +820,17 @@ class QwenBackend:
                 if not self.settings.explicit_fallback:
                     self._start_command()
             else:
-                await self._output(response, wire_id, self.command_result)
+                await self._output(response, wire_id, self.command_result, self.command_token)
         elif name == "set_face_expression" and self.command and self.command[0] == name:
             await self._output(response, wire_id, {"error": "expression differs from user request"})
+        elif name == "set_face_expression":
+            if args != self.face_args:
+                self.face_args, self.face_result = args, None
+                self.face_token = self._request(name, args, [(response, wire_id)])
+            elif self.face_result is None:
+                self.jobs[self.face_token].append((response, wire_id))
+            else:
+                await self._output(response, wire_id, self.face_result, self.face_token)
         elif name in QWEN_GESTURES:
             await self._output(
                 response, wire_id, {"error": "a matching explicit gesture request is required"}
@@ -840,15 +846,17 @@ class QwenBackend:
         recipients = self.jobs.pop(call_id, None)
         if recipients is None:
             return
+        if call_id == self.face_token:
+            self.face_result = result
         if call_id == self.command_token:
             self.command_result = result
             if not recipients:
                 self.notes.append(f"{self.command[0]}: {json.dumps(result, ensure_ascii=False)}")
                 await self._configure()
         for response, wire_id in recipients:
-            await self._output(response, wire_id, result)
+            await self._output(response, wire_id, result, call_id)
 
-    async def _output(self, response, wire_id, result):
+    async def _output(self, response, wire_id, result, execution_id=None):
         if response.turn != self.turn or response.cancelled:
             return
         item = {
@@ -857,6 +865,8 @@ class QwenBackend:
             "output": json.dumps(result, ensure_ascii=False),
         }
         await self._send({"type": "conversation.item.create", "item": item})
+        if self.online:
+            dialogue_log.wire_result(wire_id, result, execution_id=execution_id)
         response.pending.discard(wire_id)
         await self._continue(response)
 
@@ -869,8 +879,8 @@ class QwenBackend:
             and response.turn == self.turn
         ):
             response.continued = True
-            if self.image:
-                image, self.image = self.image, None
+            if self.images:
+                images, self.images = self.images, []
                 self.image_commit = asyncio.create_task(self._image_timeout(self.turn))
                 if self.session.audio:
                     await self._send(
@@ -878,7 +888,7 @@ class QwenBackend:
                     )
                 await self._send_audio(bytes(3200))
                 await self._send(
-                    {"type": "input_image_buffer.append", "image": image},
+                    *({"type": "input_image_buffer.append", "image": image} for image in images),
                     {"type": "input_audio_buffer.commit"},
                 )
             else:

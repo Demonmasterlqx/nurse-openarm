@@ -3,10 +3,7 @@ from .core import NO_ARGS, Tool, ToolContext
 
 class Hug(Tool):
     name = "hug"
-    description = (
-        "Perform the embrace gesture in free space. Only for demonstrations with "
-        "nobody inside the arms' reach. Returns as soon as the motion starts."
-    )
+    description = "只在双臂范围内无人时隔空演示拥抱，禁止接触真人。"
     parameters_schema = NO_ARGS
 
     async def __call__(self, ctx: ToolContext, **kwargs) -> dict:

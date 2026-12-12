@@ -11,6 +11,7 @@ from ..ports import AttachImage, CameraPort, FacePort, MemoryPort, RobotStatePor
 if TYPE_CHECKING:
     from ..assistance import AssistanceDesk
     from ..task_manager import TaskManager
+    from ..speech import SpeechPlayback
 
 
 @dataclass
@@ -26,6 +27,7 @@ class ToolContext:
     memory: MemoryPort
     assistance: "AssistanceDesk | None"  # None when CAREGIVER_WEBHOOK_URL is unset
     face: FacePort | None = None
+    speech: "SpeechPlayback | None" = None
 
 
 class Tool(ABC):

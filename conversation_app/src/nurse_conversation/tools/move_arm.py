@@ -3,12 +3,7 @@ from .core import Tool, ToolContext
 
 class MoveArm(Tool):
     name = "move_arm"
-    description = (
-        "Move one or both arms to a named posture planned by MoveIt: 'home' (arms "
-        "down at rest) or 'hands_up' (both hands raised). Returns as soon as "
-        "planning starts; you will be told when it finishes. Only when nobody is "
-        "within reach of the arms."
-    )
+    description = "在双臂范围无人时移动左臂、右臂或双臂到指定姿态。home 放下休息，hands_up 举手。开始规划时返回。"
     parameters_schema = {
         "type": "object",
         "properties": {

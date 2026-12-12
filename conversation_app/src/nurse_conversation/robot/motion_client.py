@@ -33,12 +33,13 @@ SERVER_POLL = 0.25
 
 class MotionClient:
     def __init__(
-        self, ros: RosBridge, action_type, name: str, goal_field: str, errors: Mapping[int, str]
+        self, ros: RosBridge, action_type, name: str, goal_field: str, errors: Mapping[int, str],
+        *, required: bool = True,
     ) -> None:
         self.ros, self.goal_type = ros, action_type.Goal
         self.goal_field, self.errors = goal_field, errors
         self.action = ActionClient(ros.node, action_type, name)
-        if not self.action.wait_for_server(timeout_sec=REQUEST_TIMEOUT):
+        if required and not self.action.wait_for_server(timeout_sec=REQUEST_TIMEOUT):
             raise RuntimeError(f"action server unavailable: {name}")
 
     def request(self, send, *args, **kwargs):
@@ -69,6 +70,8 @@ class MotionClient:
         return await self.wait(future, lambda: deadline)
 
     async def submit(self, goal: MotionGoal, on_feedback: Callable[[MotionFeedback], None]):
+        if not self.action.server_is_ready():
+            raise MotionRefused("姿态服务暂不可用")
         loop = asyncio.get_running_loop()
         first = loop.create_future()
         feedback_deadline = None

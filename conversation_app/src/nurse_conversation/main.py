@@ -8,15 +8,18 @@ import sys
 from contextlib import AsyncExitStack
 from dataclasses import replace
 
+from . import speech_gestures
 from .assistance import AssistanceDesk
 from .captures import CaptureLog
 from .config import QWEN_GESTURES, Config, load_config
 from .conversation_handler import ConversationHandler
+from .diagnostics import OperatorLog
+from .dialogue_log import DialogueLog
 from .event_bus import EventBus
-from .events import ResponseError, RobotStateChanged, ToolCallFinished, TranscriptDelta
+from .events import RobotStateChanged
 from .memory.json_store import JsonMemory, facts_section
-from .ports import CARE_MOTIONS, SKILLS, ConversationBackend, SessionConfig
-from .profile import load_profile
+from .ports import CARE_MOTIONS, DANCES, SKILLS, TAIJI_NUMBER, ConversationBackend
+from .profile import load_profile, make_session
 from .task_manager import TaskManager
 from .tools.core import ToolContext
 from .tools.registry import ToolRegistry
@@ -33,33 +36,52 @@ def make_backend(config: Config) -> ConversationBackend:
         return RealtimeBackend(
             config.realtime_ws_url, config.realtime_api_key, config.realtime_model
         )
-    if config.backend == "chat":
-        from .backends.chat import ChatBackend
+    if config.backend in {"chat", "pipeline"}:
+        from .backends.chat import ChatBackend, ChatSession
 
-        return ChatBackend(
-            config.chat_base_url,
-            config.chat_api_key,
-            config.chat_model,
-            config.chat_temperature,
-        )
+        chat = (config.chat_base_url, config.chat_api_key, config.chat_model, config.chat_temperature)
+        if config.backend == "pipeline":
+            from .backends.pipeline import PipelineBackend
+
+            asr = None
+            if not config.text_mode:
+                from .backends.tencent_asr import TencentAsrStream
+
+                asr = TencentAsrStream(
+                    config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key,
+                    config.tencent_asr_engine,
+                )
+            backend = PipelineBackend(asr, ChatSession(*chat))
+        else:
+            backend = ChatBackend(*chat)
+        backend.vision_workspace = config.vision_workspace
+        return backend
     from .backends.scripted import ScriptedBackend
 
     return ScriptedBackend()
 
 
-async def run(config: Config) -> None:
+def enabled_profile(config: Config):
     profile = load_profile(config.profiles_dir, config.profile)
+    tools = [name for name in profile.tools if name != "speak"]
+    if config.backend == "pipeline" and not config.text_mode:
+        tools.append("speak")
     if config.qwen:
         unavailable = QWEN_GESTURES - config.qwen.gestures
         if not config.qwen.vision:
             unavailable.add("camera")
-        profile = replace(profile, tools=[name for name in profile.tools if name not in unavailable])
+        tools = [name for name in tools if name not in unavailable]
     for tool, value, key in (
         ("camera", config.camera_topic, "CAMERA_TOPIC"),
         ("call_caregiver", config.caregiver_webhook_url, "CAREGIVER_WEBHOOK_URL"),
     ):
-        if tool in profile.tools and not value:
+        if tool in tools and not value:
             raise ValueError(f"profile {profile.name}: {tool} requires {key}")
+    return replace(profile, tools=tools)
+
+
+async def run(config: Config) -> None:
+    profile = enabled_profile(config)
     memory = JsonMemory(config.memory_path)
     from .caregiver.webhook import WebhookCaregiver
     from .robot.camera_client import CameraClient
@@ -71,6 +93,7 @@ async def run(config: Config) -> None:
     from .ui.server import UiServer
 
     async with AsyncExitStack() as resources:
+        dialogue = await resources.enter_async_context(DialogueLog(config, profile))
         ros = RosBridge(asyncio.get_running_loop())
         resources.callback(ros.shutdown)
         enable_skills = "move_arm" in profile.tools
@@ -78,28 +101,29 @@ async def run(config: Config) -> None:
         care = CarePlayer(state)
         resources.push_async_callback(care.close)
         motion_ports = dict.fromkeys(CARE_MOTIONS, care)
+        if "dance" in profile.tools:
+            motion_ports.update({f"dance_{number}": care for number in DANCES})
+        elif "perform_taiji" in profile.tools:
+            motion_ports[f"dance_{TAIJI_NUMBER}"] = care
         if enable_skills:
-            motion_ports.update(dict.fromkeys(SKILLS, MotionClient(ros, *SKILL_ACTION)))
+            skills = MotionClient(ros, *SKILL_ACTION, required=profile.name != "pipeline")
+            motion_ports.update(dict.fromkeys(SKILLS, skills))
         registry = ToolRegistry(profile.tools)
-        session = SessionConfig(
-            "\n\n".join(filter(None, (profile.instructions, facts_section(memory.facts())))),
-            registry.schemas(),
-            profile.voice,
-            profile.greeting,
-            audio=not config.text_mode,
-        )
+        session = make_session(profile, registry.schemas(), facts_section(memory.facts()), not config.text_mode)
         bus = EventBus()
+        bus.add_listener(OperatorLog(config))
+        bus.add_listener(dialogue)
         state.on_change(
             lambda s: bus.publish(RobotStateChanged(s.state, s.motion))
         )
         backend = make_backend(config)
         resources.push_async_callback(backend.close)
-        tasks = TaskManager(motion_ports, bus, profile.speed_scale, backend.inject)
+        tasks = TaskManager(motion_ports, bus, profile.speed_scale, backend.inject, state)
         captures = CaptureLog()
         enable_camera = "camera" in profile.tools
         camera = None
         if config.ui or enable_camera:
-            camera = CameraClient(ros, config.camera_topic, overview=config.ui)
+            camera = CameraClient(ros, config.camera_topic, overview=True)
         face = FaceClient(ros) if "set_face_expression" in profile.tools else None
         assistance = None
         if config.caregiver_webhook_url:
@@ -108,16 +132,34 @@ async def run(config: Config) -> None:
             )
             resources.push_async_callback(caregiver.close)
             assistance = AssistanceDesk(caregiver, bus, backend.inject)
+        audio = speech = None
+        if "speak" in profile.tools:
+            from .audio.stream import AudioStream
+            from .backends.tencent_tts import TencentTts
+            from .speech import SpeechPlayback
+
+            audio = AudioStream(config.audio_input_device, config.audio_output_device, bus, local_vad=True)
+            resources.push_async_callback(audio.close)
+            tts = TencentTts(config.tencent_app_id, config.tencent_secret_id, config.tencent_secret_key)
+            speech = SpeechPlayback(tts.speak, audio, bus)
+            backend.bind_playback(speech, ["护士", "护理助手", "助手", "机器人", "nurse", "assistant"], config.interrupt_mode)
         ctx = ToolContext(
             tasks, state, bus, camera if enable_camera else None,
             captures, backend.attach_image, memory, assistance,
-            face=face,
+            face=face, speech=speech,
         )
+        if speech_gestures.enabled(config):
+            tasks.gestures = speech_gestures.SpeechGestures(tasks, care, audio or backend)
+            care.watch_speech(ros, tasks.gestures.interrupt, profile.speed_scale)
         resources.push_async_callback(tasks.close)
-        handler = ConversationHandler(backend, registry, ctx, bus, session)
+        handler = ConversationHandler(backend, registry, ctx, bus, session, audio)
         async with asyncio.TaskGroup() as group:
             workers = []
             if config.ui:
+                from .robot.drive import DriveControl
+
+                drive = DriveControl(ros, bus)
+                resources.push_async_callback(drive.close)
                 ui = UiServer(
                     config.ui_host,
                     config.ui_port,
@@ -132,6 +174,8 @@ async def run(config: Config) -> None:
                     memory,
                     captures,
                     assistance,
+                    drive=drive,
+                    log_stats=dialogue.writer.snapshot,
                     sensor_frame=camera.frame,
                     sensor_wait=camera.wait_for_frame,
                     sensor_source_label=config.ui_sensor_source_label,
@@ -139,7 +183,6 @@ async def run(config: Config) -> None:
                 workers.append(group.create_task(ui.run()))
             if config.text_mode:
                 workers.append(group.create_task(read_stdin(handler)))
-                workers.append(group.create_task(print_events(bus)))
             try:
                 await handler.run()
             finally:
@@ -166,23 +209,10 @@ async def read_stdin(handler):
         transport.close()
 
 
-async def print_events(bus):
-    queue = bus.subscribe()
-    try:
-        while True:
-            event = await queue.get()
-            if isinstance(event, TranscriptDelta) and event.final and event.role != "user":
-                print(event.text, flush=True)
-            elif isinstance(event, ResponseError):
-                print(event.message, file=sys.stderr, flush=True)
-            elif isinstance(event, ToolCallFinished):
-                print(f"{event.name}: {event.result}", flush=True)
-    finally:
-        bus.unsubscribe(queue)
-
-
 def main() -> None:
-    logging.basicConfig()
+    logging.basicConfig(format="%(message)s")
+    logging.getLogger("nurse_conversation").setLevel(logging.INFO)
+    logging.getLogger("nurse_conversation.backends.tencent_sdk").setLevel(logging.WARNING)
     try:
         asyncio.run(run(load_config()))
     except KeyboardInterrupt:

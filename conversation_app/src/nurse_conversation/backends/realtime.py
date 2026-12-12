@@ -9,6 +9,8 @@ from uuid import uuid4
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, ConnectionClosedError
 
+from .. import dialogue_log
+from ..dialogue_log.stream import Responses
 from ..ports import (
     BackendError,
     ResponseDone,
@@ -33,6 +35,8 @@ class RealtimeBackend:
         self.want_reply = False
         self.open_calls = set()
         self.images = []
+        self.trace = Responses()
+        self.text_responses = set()
 
     async def connect(self, session: SessionConfig) -> None:
         if session.audio:
@@ -66,6 +70,7 @@ class RealtimeBackend:
         if self.want_reply and not (self.creating or self.active or self.open_calls):
             self.want_reply = False
             self.creating = uuid4().hex
+            self.trace.start("response.create")
             await self._send({"type": "response.create", "event_id": self.creating})
 
     async def _message(self, role, text, respond):
@@ -86,12 +91,18 @@ class RealtimeBackend:
                     case "response.created":
                         self.creating = None
                         self.active = event["response"]["id"]
+                        self.trace.created(self.active)
                     case "response.text.delta":
                         yield Transcript("assistant", event["item_id"], event["delta"], False)
                     case "response.text.done":
+                        response_id = event.get("response_id") or self.active
+                        self.text_responses.add(response_id)
+                        dialogue_log.link(event["item_id"], self.trace.responses.get(response_id))
                         yield Transcript("assistant", event["item_id"], event["text"], True)
                     case "response.done":
                         response = event["response"]
+                        request = self.trace.done(response, observed=response["id"] in self.text_responses)
+                        self.text_responses.discard(response["id"])
                         self.creating = None
                         if self.active == response["id"]:
                             self.active = None
@@ -112,14 +123,17 @@ class RealtimeBackend:
                             try:
                                 arguments = json.loads(item["arguments"])
                             except json.JSONDecodeError as exc:
+                                dialogue_log.wire_call(request, item["call_id"], item["name"], None, invalid_json=True)
                                 await self.send_tool_result(
                                     item["call_id"], {"error": f"invalid tool arguments: {exc.msg}"}
                                 )
                             else:
+                                dialogue_log.wire_call(request, item["call_id"], item["name"], arguments)
                                 yield ToolCall(item["call_id"], item["name"], arguments)
                         await self._flush_reply()
                     case "error":
                         error = event["error"]
+                        self.trace.error(error)
                         if error.get("code") == "conversation_already_has_active_response":
                             self.want_reply = True
                             self.creating = error["event_id"]
@@ -137,6 +151,7 @@ class RealtimeBackend:
             "output": json.dumps(result, ensure_ascii=False),
         }
         await self._send({"type": "conversation.item.create", "item": item})
+        dialogue_log.wire_result(call_id, result)
         if len(self.open_calls) == 1 and self.images:
             images, self.images = self.images, []
             await self._send(*images)
@@ -161,6 +176,7 @@ class RealtimeBackend:
             await self._send(event)
 
     async def inject(self, text: str, respond: bool) -> None:
+        dialogue_log.injection(text, respond)
         await self._message("system", text, respond)
 
     async def interrupt(self) -> None:

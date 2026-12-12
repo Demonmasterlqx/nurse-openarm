@@ -1,5 +1,6 @@
 import asyncio
 import os
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 
 from aiohttp import web
@@ -10,7 +11,7 @@ from nurse_conversation.caregiver.webhook import WebhookCaregiver
 from nurse_conversation.config import load_config
 from nurse_conversation.event_bus import EventBus
 from nurse_conversation.events import CaregiverCalled, CaregiverAcknowledged
-from nurse_conversation.main import run
+from nurse_conversation.main import enabled_profile, run
 from nurse_conversation.memory.json_store import JsonMemory, facts_section
 from nurse_conversation.ports import CameraUnavailable
 
@@ -174,12 +175,147 @@ def test_chat_configuration(monkeypatch, tmp_path):
     assert load_config(["--backend", "chat", "--text"]).chat_temperature == 0.2
 
 
-@pytest.mark.parametrize(
-    "camera,missing", [("", "CAMERA_TOPIC"), ("/test/jpeg", "CAREGIVER_WEBHOOK_URL")]
-)
-async def test_profile_dependency_checked_before_ros(monkeypatch, tmp_path, camera, missing):
+@pytest.fixture
+def nurse_template(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CAMERA_TOPIC", camera)
-    monkeypatch.setenv("CAREGIVER_WEBHOOK_URL", "")
+    config = load_config(["--profile", "nurse", "--backend", "scripted", "--no-ui"])
+    directory = tmp_path / "nurse"
+    directory.mkdir()
+    path = directory / "profile.md"
+    path.write_text('+++\nschema_version = 1\ntools = ["camera", "perform_taiji", "call_caregiver"]'
+                    '\nspeed_scale = 0.8\n+++\n护理助手')
+    return replace(config, profiles_dir=tmp_path, memory_path=tmp_path / "memory.json",
+                   dialogue_log_dir=tmp_path / "logs", caregiver_webhook_url=""), path
+
+
+@pytest.mark.parametrize("camera,missing", [("", "CAMERA_TOPIC"), ("/test/jpeg", "CAREGIVER_WEBHOOK_URL")])
+async def test_profile_dependency_checked_before_ros(nurse_template, camera, missing):
+    config, _ = nurse_template
     with pytest.raises(ValueError, match=missing):
-        await run(load_config(["--profile", "nurse", "--backend", "scripted", "--text"]))
+        await run(replace(config, camera_topic=camera))
+
+
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_nurse_starts_with_declared_permissions(nurse_template, monkeypatch, authorized):
+    config, path = nurse_template
+    if authorized:
+        config = replace(config, caregiver_webhook_url="http://127.0.0.1:1")
+    else:
+        path.write_text(path.read_text().replace(', "call_caregiver"', ""))
+    monkeypatch.setattr("nurse_conversation.robot.ros.RosBridge", Mock())
+    connected = asyncio.Event()
+
+    async def stdin(handler):
+        await handler.connected.wait()
+        assert ("call_caregiver" in handler.registry.names()) == authorized
+        assert (handler.ctx.assistance is not None) == authorized
+        assert "perform_taiji" in handler.registry.names()
+        connected.set()
+
+    monkeypatch.setattr("nurse_conversation.main.read_stdin", stdin)
+    runner = asyncio.create_task(run(config))
+    try:
+        async with asyncio.timeout(4):
+            await connected.wait()
+    finally:
+        runner.cancel()
+        try:
+            await runner
+        except asyncio.CancelledError:
+            pass
+
+
+async def test_pipeline_reads_three_independent_views_without_ui(monkeypatch, tmp_path, chat_service, stream):
+    import base64
+    from io import BytesIO
+    import json
+    import struct
+    import httpx
+    from PIL import Image as Photo
+    from rclpy.time import Time
+    from sensor_msgs.msg import Image, CompressedImage
+    from nurse_conversation import ports
+    from nurse_conversation.captures import CaptureLog
+    from nurse_conversation.conversation_handler import ConversationHandler
+    from nurse_conversation.main import make_backend
+    from nurse_conversation.profile import make_session
+    from nurse_conversation.robot.camera_client import CameraClient
+    from nurse_conversation.tools.core import ToolContext
+    from nurse_conversation.tools.registry import ToolRegistry
+
+    monkeypatch.chdir(tmp_path)
+    url, requests, replies = chat_service
+    monkeypatch.setenv("CHAT_BASE_URL", url)
+    monkeypatch.setenv("CHAT_MODEL", "deepseek-chat")
+    monkeypatch.setenv("QWEN_WORKSPACE_ID", "example")
+    monkeypatch.setenv("QWEN_API_KEY", "local-test")
+    config = load_config(["--backend", "pipeline", "--text", "--no-ui"])
+    profile = enabled_profile(config)
+    backend = make_backend(config)
+    registry = ToolRegistry(profile.tools)
+    session = make_session(profile, registry.schemas(), "", False)
+    ros = Mock()
+    camera = CameraClient(ros, config.camera_topic, overview=True)
+    clock = ros.node.get_clock.return_value
+    clock.now.return_value = Time(seconds=10)
+    topics = {c.args[1]: c.args[2] for c in ros.node.create_subscription.call_args_list}
+    for topic, content in [(config.camera_topic, b"original"), ("/thermal_fusion/rgb_faces/compressed", b"annotated")]:
+        message = CompressedImage(data=content)
+        message.header.stamp.sec = 10
+        topics[topic](message)
+    raw = Image(width=2, height=2, step=6, encoding="16SC1", is_bigendian=1,
+                data=struct.pack(">hhhhhh", -30, 370, 999, -30, 370, 999))
+    raw.header.stamp.sec = 10
+    topics["/thermal/temperature"](raw)
+    assert camera.frame("thermal")[0].data == struct.pack("<hhhh", -30, 370, -30, 370)
+    captured = []
+
+    async def vision(self, url, *, headers, json):
+        image, question = json["messages"][-1]["content"]
+        jpeg = base64.b64decode(image["image_url"]["url"].split(",")[1])
+        captured.append(jpeg)
+        if jpeg.startswith(b"\xff\xd8"):
+            view = Photo.open(BytesIO(jpeg))
+            assert view.height > view.width  # a separate legend below this square fixture
+            assert view.getpixel((20, 20))[0] < 40 and view.getpixel((350, 20))[0] > 230
+            assert "摄氏" in question["text"]
+        return Mock(json=lambda: {"choices": [{"message": {"content": f"观察{len(captured)}"}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", vision)
+    bus = EventBus()
+    ctx = ToolContext(None, None, bus, camera, CaptureLog(), backend.attach_image, None, None)
+    handler = ConversationHandler(backend, registry, ctx, bus, session)
+    async with asyncio.timeout(5):
+        await backend.connect(session)
+        try:
+            await backend.send_text("对比三张图，再看一眼原图。")
+            await requests.get()
+            calls = []
+            for i, source in enumerate([None, "thermal", "faces", "rgb"]):
+                args = {"question": "看到了什么？"}
+                if source:
+                    args["source"] = source
+                calls.append(dict(index=i, id=str(i), function=dict(name="camera", arguments=json.dumps(args))))
+            await replies.put(stream({"tool_calls": calls}, "tool_calls"))
+            incoming = backend.events()
+            for _ in calls:
+                await handler._tool(await anext(incoming))
+            assert await anext(incoming) == ports.ResponseDone()
+            messages = (await requests.get())["messages"]
+            assert "image_url" not in str(messages) and "data:image" not in str(messages)
+            results = [json.loads(item["content"]) for item in messages if item["role"] == "tool"]
+            assert [r["source"] for r in results] == ["rgb", "thermal", "faces", "rgb"]
+            assert [r["observation"] for r in results] == [f"观察{i}" for i in range(1, 5)]
+            assert captured[0] == captured[-1] == b"original" and captured[2] == b"annotated"
+            await replies.put(stream({"content": "我看到了三张图。"}, "stop"))
+            clock.now.return_value = Time(seconds=12)
+            raw.header.stamp.sec = 12
+            topics["/thermal/temperature"](raw)
+            for view in ("rgb", "faces"):
+                result = await registry.call(ctx, "camera", {"source": view, "question": "再看看"})
+                assert result["status"] == "unavailable" and result["source"] == view
+            assert len(captured) == 4
+            assert await camera.capture_jpeg("thermal") == captured[1]
+            assert "error" in await registry.call(ctx, "camera", {"source": "other", "question": "看看"})
+        finally:
+            await backend.close()

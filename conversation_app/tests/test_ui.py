@@ -380,3 +380,183 @@ def test_browser_replaces_asr_hypothesis(browser):
         update = events.TranscriptDelta("user", "turn", text, False, replace=True)
         browser(f"applyEvent({json.dumps(events.to_json(update))})")
         assert browser('state.items.get("turn").body.textContent') == text
+
+
+def test_dialog_keeps_operator_diagnostics_in_events(browser):
+    browser('''
+        applyEvent({kind:"ToolCallRequested", t:1, name:"camera", arguments:{question:"内部问题"}});
+        applyEvent({kind:"ToolCallFinished", t:2, name:"camera", result:{status:"unavailable"}});
+        applyEvent({kind:"ResponseError", t:3, message:"provider diagnostic"});
+        applyEvent({kind:"CameraCaptured", t:4, capture_id:"id", source:"thermal", note:"内部问题"});
+    ''')
+    log = browser('JSON.stringify($("events").children)')
+    assert "camera" in log and "unavailable" in log and "provider diagnostic" in log
+    dialog = browser('JSON.stringify($("transcript").children)')
+    assert "热成像" in dialog and "我暂时没能回答" in dialog
+    assert all(word not in dialog for word in ("内部问题", "unavailable", "provider diagnostic", "工具调用"))
+
+
+async def test_bound_address_is_openable_at_default_level(caplog):
+    import logging
+    from aiohttp import ClientSession
+    from nurse_conversation.ui.server import browser_urls
+
+    caplog.set_level(logging.INFO, logger="nurse_conversation")
+    server = ui()
+    task = asyncio.create_task(server.run())
+    try:
+        async with asyncio.timeout(3):
+            while not any(m.startswith("Web UI") for m in caplog.messages):
+                await asyncio.sleep(.01)
+        url, = [m.split()[-1] for m in caplog.messages if m.startswith("Web UI")]
+        assert url.startswith("http://127.0.0.1:") and not url.endswith(":0/")
+        async with ClientSession() as client, client.get(url) as response:
+            assert response.status == 200
+        assert browser_urls(("::1", 9988, 0, 0)) == "http://[::1]:9988/"
+        assert browser_urls(("::", 9999, 0, 0)).startswith("http://[::1]:9999/")
+        urls = browser_urls(("0.0.0.0", 7777))
+        assert "127.0.0.1:7777" in urls and "0.0.0.0" not in urls
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+async def test_drive_feedback_through_websocket_on_private_ros_topics(monkeypatch):
+    from uuid import uuid4
+    from openarm_control_msgs.msg import DriveState
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from std_msgs.msg import Bool
+    from nurse_conversation.robot import drive
+    from nurse_conversation.robot.ros import RosBridge
+
+    root = f"/test_conversation_{uuid4().hex}"
+    monkeypatch.setattr(drive, "ROOT", root)
+    ros = RosBridge(asyncio.get_running_loop())
+    server = ui()
+    control = server.drive = drive.DriveControl(ros, server.bus)
+    received = asyncio.Queue()
+    qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    sides = {side: ros.node.create_publisher(DriveState, f"{root}/{side}/drive_state", qos)
+             for side in ("left", "right")}
+    for _ in sides:
+        ros.node.create_subscription(Bool, f"{root}/enable", lambda msg: ros.to_loop(received.put_nowait, msg.data), 10)
+
+    async def status(ws, expected):
+        while True:
+            message = await ws.receive_json(timeout=9)
+            assert message["type"] == "event"
+            if message["event"]["status"] == expected:
+                return message["event"]
+
+    async def command(ws, enable, previous):
+        await ws.send_json({"type": "drive_power", "enable": enable, "previous": previous})
+        request = await status(ws, "pending")
+        assert request["enable"] == enable
+        assert [await asyncio.wait_for(received.get(), 3) for _ in sides] == [enable, enable]
+        writer, = [bytes(info.endpoint_gid) for info in ros.node.get_publishers_info_by_topic(f"{root}/enable")
+                   if info.node_name.endswith(request["request_id"])]
+        return request["request_id"], writer
+
+    def report(side, writer, enable, state):
+        sides[side].publish(DriveState(request_writer=list(writer), requested_enable=enable, state=state))
+
+    try:
+        async with TestClient(TestServer(server.app)) as client:
+            origin = str(client.make_url("/").origin())
+            async with client.ws_connect("/ws", origin=origin) as ws:
+                initial = (await ws.receive_json())["drive"]
+                assert initial["status"] == "idle" and received.empty()
+                first, writer = await command(ws, True, initial["request_id"])
+                for side in sides:
+                    report(side, writer, True, DriveState.ENABLED)
+                assert (await status(ws, "confirmed"))["matched"] == ["left", "right"]
+                pending, old = await command(ws, True, first)
+                report("left", writer, True, DriveState.ENABLED)
+                report("right", old, False, DriveState.ENABLED)
+                async with client.ws_connect("/ws", origin=origin) as other:
+                    snapshot = (await other.receive_json())["drive"]
+                    assert snapshot["request_id"] == pending and snapshot["status"] == "pending"
+                    current, writer = await command(other, False, first)
+                    report("left", old, True, DriveState.ENABLED)
+                    for side in sides:
+                        report(side, writer, False, DriveState.DISABLED)
+                    assert (await status(other, "confirmed"))["request_id"] == current
+                    await other.send_json({"type": "drive_power", "enable": True, "previous": pending})
+                    assert (await other.receive_json())["type"] == "error"
+                    assert received.empty()
+            async with client.ws_connect("/ws", origin=origin) as ws:
+                assert (await ws.receive_json())["drive"]["left"] == "disabled" and received.empty()
+                current, writer = await command(ws, True, current)
+                report("left", writer, True, DriveState.REJECTED)
+                report("right", writer, True, DriveState.ENABLED)
+                assert (await status(ws, "rejected"))["left"] == "rejected"
+                current, writer = await command(ws, False, current)
+                report("left", writer, False, DriveState.DISABLED)
+                partial = await status(ws, "unconfirmed")
+                assert partial["matched"] == ["left"] and partial["right"] == "unknown"
+                current, _ = await command(ws, False, current)
+                silent = await status(ws, "unconfirmed")
+                assert silent["matched"] == [] and silent["left"] == silent["right"] == "unknown"
+                assert received.empty()
+                monkeypatch.setattr(drive.rclpy, "create_node", Mock(side_effect=RuntimeError()))
+                await ws.send_json({"type": "drive_power", "enable": False, "previous": current})
+                assert (await status(ws, "failed"))["enable"] is False
+    finally:
+        await control.close()
+        ros.shutdown()
+
+
+def test_drive_controls_never_replay_and_disable_can_supersede(browser):
+    snapshot = ui().snapshot()
+    snapshot["drive"] = events.to_json(events.DriveStatus("first"))
+    browser(f"applySnapshot({json.dumps(snapshot)})")
+    assert browser('ws.messages.length === 0 && !$("enable-arms").disabled')
+    browser('$("enable-arms").handlers.click()')
+    assert json.loads(browser("ws.messages[0]")) == {"type": "drive_power", "enable": True, "previous": "first"}
+    pending = events.DriveStatus("second", "enabled", "unknown", True, "pending", ("left",))
+    browser(f"applyEvent({json.dumps(events.to_json(pending))})")
+    assert browser('$("enable-arms").disabled && !$("disable-arms").disabled')
+    assert "仅左臂反馈" in browser('$("drive-result").textContent')
+    browser('$("disable-arms").handlers.click(); ws.onclose()')
+    assert json.loads(browser("ws.messages[1]")) == {"type": "drive_power", "enable": False, "previous": "second"}
+    assert browser('$("disable-arms").disabled && ws.messages.length === 2')
+
+
+async def test_drive_live_feedback_is_separate_from_previous_click(browser, monkeypatch, tmp_path, caplog):
+    from openarm_control_msgs.msg import DriveState
+    from nurse_conversation.config import load_config
+    from nurse_conversation.diagnostics import OperatorLog
+    from nurse_conversation.dialogue_log import DialogueLog
+    from nurse_conversation.robot.drive import DriveControl
+
+    monkeypatch.chdir(tmp_path)
+    config = load_config(["--backend", "scripted"])
+    server = ui()
+    drive = DriveControl(Mock(), server.bus)
+    analysis = DialogueLog(config, server.profile)
+    analysis.writer = Mock()
+    server.bus.add_listener(analysis)
+    server.bus.add_listener(OperatorLog(config))
+    server.bus.add_listener(lambda e: browser(f"applyEvent({json.dumps(events.to_json(e))})"))
+    caplog.set_level("INFO", logger="nurse_conversation")
+    drive._update(request_id="old-click", enable=True, status="pending")
+    drive._update(status="confirmed", left="enabled", right="enabled", matched=("left", "right"))
+    assert browser('$("drive-result").className === "ok"')
+    drive._receive("left", DriveState(state=DriveState.DISABLED))
+    assert browser('$("drive-left").textContent.includes("已失能") && $("drive-result").className === "warn"')
+    assert "当前反馈已变化" in browser('$("drive-result").textContent')
+    drive._receive("left", None)
+    assert "未知" in browser('$("drive-left").textContent')
+    assert "当前反馈不全" in browser('$("drive-result").textContent')
+    assert "old-click" not in browser('JSON.stringify($("events").lastElementChild.children)')
+    assert [c.args[0] for c in analysis.writer.put.call_args_list] == [
+        "DriveStatus", "DriveStatus", "DriveFeedback", "DriveFeedback"]
+    assert all("request_id" not in c.args[1] for c in analysis.writer.put.call_args_list[-2:])
+    assert caplog.messages[-2:] == ["双臂当前反馈 左=disabled 右=enabled", "双臂当前反馈 左=unknown 右=enabled"]
+    drive._receive("left", DriveState(state=DriveState.ENABLED))
+    assert browser('$("drive-result").className === "ok" && ws.messages.length === 0')
+    browser('$("text").value = "失能双臂"; $("composer").handlers.submit({preventDefault(){}}); ws.onclose()')
+    assert json.loads(browser("JSON.stringify(ws.messages.map(JSON.parse))")) == [{"type": "text", "text": "失能双臂"}]
+    assert browser('$("drive-result").className === "warn"')
+    await drive.close()

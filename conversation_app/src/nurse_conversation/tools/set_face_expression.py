@@ -3,12 +3,7 @@ from .core import Tool, ToolContext
 
 class SetFaceExpression(Tool):
     name = "set_face_expression"
-    description = (
-        "Set the persistent face animation. Use one canonical value: "
-        "eyes（待机张望）, serious（认真）, smile（微笑）, wink（眨眼）, "
-        "or think（沉思）. Repeat a value deliberately to restart that animation. "
-        "The expression stays active until another value is requested."
-    )
+    description = "设置持续显示的表情。eyes 待机张望，serious 认真，smile 微笑，wink 眨眼，think 沉思。"
     parameters_schema = {
         "type": "object",
         "properties": {

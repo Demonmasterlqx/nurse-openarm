@@ -3,10 +3,7 @@ from .core import NO_ARGS, Tool, ToolContext
 
 class Wave(Tool):
     name = "wave"
-    description = (
-        "Wave both arms to greet or say goodbye. Returns as soon as the motion "
-        "starts; you will be told when it finishes. Keep talking meanwhile."
-    )
+    description = "双臂挥手，开始时返回，完成后另行通知。"
     parameters_schema = NO_ARGS
 
     async def __call__(self, ctx: ToolContext, **kwargs) -> dict:
