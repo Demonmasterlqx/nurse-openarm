@@ -1,4 +1,4 @@
-"""Calibration bringup without VR publishers, with optional unloaded gripper friction."""
+"""Calibration bringup without VR publishers."""
 
 from pathlib import Path
 import sys
@@ -9,9 +9,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 from openarm_mit_common import control_nodes, launch_description
 
 
-def launch_nodes(xacro, mappings, control_mode, grippers):
+def launch_nodes(xacro, mappings, control_mode):
     return control_nodes(
-        {"robot_description": load_xacro(xacro, mappings)}, control_mode, grippers
+        {"robot_description": load_xacro(xacro, mappings)}, control_mode
     )
 
 

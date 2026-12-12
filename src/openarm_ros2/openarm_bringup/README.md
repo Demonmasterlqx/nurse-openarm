@@ -1,6 +1,6 @@
 # OpenArm Bringup
 
-This workspace keeps the upstream controllers in this package for hardware diagnostics. Production launches use `openarm_mit_bringup`, where each arm’s Joint Trajectory Controller feeds the chained MIT controller and each gripper has a dedicated controller. [Production bringup](../../openarm_mit_bringup/README.md)
+This workspace keeps the upstream controllers in this package for hardware diagnostics. Production launches use `openarm_mit_bringup`, where each arm’s Joint Trajectory Controller feeds the chained MIT controller for that side. [Production bringup](../../openarm_mit_bringup/README.md)
 
 ## Diagnostic bringup
 
@@ -35,6 +35,5 @@ ros2 launch openarm_bringup openarm.bimanual.launch.py use_fake_hardware:=false
 - Robot state publisher
 - Controller manager with ros2_control
 - Joint state broadcaster
-- Robot controller (joint trajectory or forward position)
-- Gripper controller
+- One controller per arm (joint trajectory or forward position)
 - RViz2 visualization

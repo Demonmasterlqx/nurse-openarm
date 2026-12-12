@@ -24,19 +24,15 @@ LIMITS = ((-0.32, 0.70), (-0.83, 0.83), (-0.025, 1.35))
 
 
 def skeleton(model, q):
-    arms, jaws = [], []
+    arms = []
     for side in SIDES:
         names = [
             f"openarm_{side}_{suffix}"
             for suffix in ["link0", "link1", "link2", "link4", "link6", "hand", "hand_tcp"]
         ]
-        fingers = [f"openarm_{side}_{jaw}_finger" for jaw in SIDES]
-        poses = model.fk(q, names + fingers)
+        poses = model.fk(q, names)
         arms.append(np.stack([poses[name][:, :3, 3] for name in names], axis=1))
-        tcp = poses[names[-1]]
-        half_width = (poses[fingers[0]][:, :3, 3] - poses[fingers[1]][:, :3, 3]) / 2
-        jaws.append(np.stack([tcp[:, :3, 3] - half_width, tcp[:, :3, 3] + half_width], axis=1))
-    return arms, jaws
+    return arms
 
 
 def vehicle_views(model):
@@ -48,7 +44,7 @@ def vehicle_views(model):
             continue
         for c in link.findall("collision"):
             geometry = collision_geometry(c)
-            pose = model.fk(np.zeros(16), [name])[name][0] @ origin(c.find("origin"))
+            pose = model.fk(np.zeros(14), [name])[name][0] @ origin(c.find("origin"))
             if isinstance(geometry, tuple):
                 radius, length = geometry
                 angle = np.linspace(0, 2 * np.pi, 64, endpoint=False)
@@ -89,11 +85,10 @@ def background(ax, view, body, arms):
     ax.set_axisbelow(True)
 
 
-def lines(ax, arms, jaws, k, view):
+def lines(ax, arms, k, view):
     _, x, y = view
-    for arm, jaw, color in zip(arms, jaws, COLORS):
+    for arm, color in zip(arms, COLORS):
         ax.plot(arm[k, :, x], arm[k, :, y], "o-", color=color, markersize=2.5, linewidth=1.8)
-        ax.plot(jaw[k, :, x], jaw[k, :, y], "|-", color=color, linewidth=1.3)
         ax.plot(arm[k, -1, x], arm[k, -1, y], "o", color=color, markersize=4.0)
 
 
@@ -108,10 +103,10 @@ def render(model, name, directory, body):
     path = generate(frames)
     animation_times = np.linspace(0, path.times[-1], round(path.times[-1] * 10) + 1)
     t = np.union1d(path.times, animation_times)
-    arms, jaws = skeleton(model, path.spline(t))
+    arms = skeleton(model, path.spline(t))
     columns = {}
     for i, f in enumerate(frames):
-        point = tuple(f["left"] + f["right"] + f["grippers"])
+        point = tuple(f["left"] + f["right"])
         columns.setdefault(point, []).append(i)
     fig, axes = plt.subplots(3, len(columns), figsize=(3 * len(columns), 8.8), squeeze=False)
     fig.suptitle(f"Nursing OpenArm  /  {name}     |     keyframes in base_footprint")
@@ -126,7 +121,7 @@ def render(model, name, directory, body):
         for row, view in enumerate(VIEWS):
             ax = axes[row, col]
             background(ax, view, body, arms)
-            lines(ax, arms, jaws, np.searchsorted(t, f["time"]), view)
+            lines(ax, arms, np.searchsorted(t, f["time"]), view)
             if col == 0:
                 ax.annotate(view[0], (0.02, 0.97), xycoords="axes fraction", va="top", fontsize=8)
     legend(fig)
@@ -150,7 +145,7 @@ def render(model, name, directory, body):
         title.remove()
         for ax, view in zip(axes, VIEWS):
             start = len(ax.lines)
-            lines(ax, arms, jaws, k, view)
+            lines(ax, arms, k, view)
             for line in list(ax.lines)[start:]:
                 ax.draw_artist(line)
                 line.remove()

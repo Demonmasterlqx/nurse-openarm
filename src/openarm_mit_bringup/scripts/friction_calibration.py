@@ -10,7 +10,6 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 import select
-from statistics import median
 import sys
 import time
 from xml.etree import ElementTree as ET
@@ -19,6 +18,7 @@ from control_msgs.msg import DynamicJointState
 from controller_manager.controller_manager_services import service_caller
 from controller_manager_msgs.srv import ListControllers, ListHardwareComponents
 from openarm_mit_bringup.friction_analysis import fit_velocity, plot_results, summarize_static
+from openarm_mit_bringup.robot_model import JOINTS
 import rclpy
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -26,15 +26,11 @@ from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64, String
+from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectoryPoint
 import yaml
 
-FINGER_RATIO = -1.0472 / 0.044  # Motor radians per metre of finger travel
-HALF_RATED = (10., 10., 4.5, 4.5, 1.5, 1.5, 1.5, 1.5) * 2
-RATIOS = ((1.,) * 7 + (FINGER_RATIO,)) * 2
-JOINTS = [f'openarm_{side}_{joint}' for side in ('left', 'right')
-          for joint in [*(f'joint{i}' for i in range(1, 8)), 'finger_joint1']]
+HALF_RATED = (10., 10., 4.5, 4.5, 1.5, 1.5, 1.5) * 2
 FRICTION_PARAMS = ['friction_scale', 'friction_static_scale']
 PERIOD = 0.02
 TIMEOUT = 0.12
@@ -55,17 +51,13 @@ class Calibration(Node):
     def __init__(self, args):
         super().__init__('friction_calibration')
         self.args = args
-        self.finger = args.joint == 'gripper'
         self.arm = f'/{args.side}_mit_controller'
-        self.offset = 0 if args.side == 'left' else 8
-        self.index = self.offset + (7 if self.finger else int(args.joint[-1]) - 1)
+        self.offset = 0 if args.side == 'left' else 7
+        self.index = self.offset + int(args.joint[-1]) - 1
         self.name = JOINTS[self.index]
-        ctl = f'/{args.side}_gripper_controller' if self.finger else self.arm
-        self.topic = ctl + '/reference'
-        self.pub = self.create_publisher(Float64 if self.finger else JointTrajectoryPoint, self.topic, 1)
+        self.topic = self.arm + '/reference'
+        self.pub = self.create_publisher(JointTrajectoryPoint, self.topic, 1)
         self.arm_params = AsyncParameterClient(self, self.arm)
-        if self.finger:
-            self.gripper_params = AsyncParameterClient(self, ctl)
         self.js = self.mit = self.model = None
         self.last_stamp = 0.
         self.other_mode = None
@@ -93,35 +85,28 @@ class Calibration(Node):
         controllers = {c.name: c for c in self.service(ListControllers, 'list_controllers').controller}
         for side in ('left', 'right'):
             mit = controllers[f'{side}_mit_controller']
-            if mit.state != 'active' or mit.is_chained or controllers[f'{side}_gripper_controller'].state != 'active':
-                raise RuntimeError('Select the direct debug route with both MIT and gripper controllers active')
+            if mit.state != 'active' or mit.is_chained:
+                raise RuntimeError('Select the direct debug route with both MIT controllers active')
         deadline = time.monotonic() + 5.
         while None in (self.model, self.js, self.mit, self.other_mode) or not self.pub.get_subscription_count():
             if time.monotonic() >= deadline:
                 raise TimeoutError('Waiting for robot description, feedback and reference subscriber')
             rclpy.spin_once(self, timeout_sec=0.05)
         for side in ('left', 'right'):
-            for kind in ('mit', 'gripper'):
-                topic = f'/{side}_{kind}_controller/reference'
-                self.check_publishers(topic, wait_until=deadline)
+            self.check_publishers(f'/{side}_mit_controller/reference', wait_until=deadline)
         model = ET.fromstring(self.model)
-        for side in ('left', 'right'):
-            finger = model.find(f"joint[@name='openarm_{side}_finger_joint1']")
-            if finger is None or finger.get('type') != 'prismatic':
-                raise ValueError('Expected parallel-link grippers')
         if not self.mock:
             for d in devices:
                 hw = model.find(f"ros2_control[@name='{d.name}']/hardware")
                 if hw.findtext("param[@name='feedback_timeout_action']") != 'stop':
                     raise RuntimeError('Calibration requires feedback_timeout_action:=stop on both CAN links')
         limit = model.find(f"joint[@name='{self.name}']/limit")
-        ratio = RATIOS[self.index]
-        lower, upper = sorted(float(limit.get(key)) * ratio for key in ('lower', 'upper'))
+        lower, upper = (float(limit.get(key)) for key in ('lower', 'upper'))
         self.safe_lo, self.safe_hi = lower + 0.1, upper - 0.1
-        self.speed = min(self.args.max_speed, float(limit.get('velocity')) * abs(ratio))
+        self.speed = min(self.args.max_speed, float(limit.get('velocity')))
         self.indices = [self.js.name.index(n) for n in JOINTS]
         self.js_names = self.js.name
-        self.mit_index = self.mit.joint_names.index(JOINTS[self.offset] if self.finger else self.name)
+        self.mit_index = self.mit.joint_names.index(self.name)
         self.snapshot()
         self.start = self.q.copy()
         self.origin = self.command = self.q[self.index]
@@ -146,12 +131,12 @@ class Calibration(Node):
         if self.js.name != self.js_names:
             self.indices = [self.js.name.index(n) for n in JOINTS]
             self.js_names = self.js.name
-        self.q = [self.js.position[i] * r for i, r in zip(self.indices, RATIOS)]
-        self.v = self.js.velocity[self.indices[self.index]] * RATIOS[self.index]
-        self.tau = [self.js.effort[i] / r for i, r in zip(self.indices, RATIOS)]
+        self.q = [self.js.position[i] for i in self.indices]
+        self.v = self.js.velocity[self.indices[self.index]]
+        self.tau = [self.js.effort[i] for i in self.indices]
         joint = self.mit.interface_values[self.mit_index]
         fields = dict(zip(joint.interface_names, joint.values))
-        self.gravity = 0. if self.finger else fields['gravity']
+        self.gravity = fields['gravity']
         self.arm_reference = fields['reference/position']
         if (fields['mode'] != 0. or self.other_mode != 'impedance' or
                 not all(map(math.isfinite, [*self.q, *self.tau, self.v, self.gravity]))):
@@ -172,7 +157,7 @@ class Calibration(Node):
     def guard(self):
         for i, (q, tau) in enumerate(zip(self.q, self.tau)):
             target = self.command if i == self.index else self.start[i]
-            if abs(tau) >= HALF_RATED[i] or abs(q - target) > (0.08 if i % 8 == 7 else 0.15):
+            if abs(tau) >= HALF_RATED[i] or abs(q - target) > 0.15:
                 raise RuntimeError(f'{JOINTS[i]}: torque {tau:.3f} Nm, tracking error {target-q:.4f} rad')
         if not self.safe_lo <= self.q[self.index] <= self.safe_hi:
             raise RuntimeError(f'{self.name} entered the 0.1 rad limit margin')
@@ -180,13 +165,10 @@ class Calibration(Node):
 
     def publish(self, q, speed=0.):
         self.command = q
-        if self.finger:
-            self.pub.publish(Float64(data=q / FINGER_RATIO))
-        else:
-            pos = self.start[self.offset:self.offset + 7]
-            vel = [0.] * 7
-            pos[self.index % 8], vel[self.index % 8] = q, speed
-            self.pub.publish(JointTrajectoryPoint(positions=pos, velocities=vel))
+        pos = self.start[self.offset:self.offset + 7]
+        vel = [0.] * 7
+        pos[self.index % 7], vel[self.index % 7] = q, speed
+        self.pub.publish(JointTrajectoryPoint(positions=pos, velocities=vel))
 
     def tick(self):
         last = self.last_stamp
@@ -331,58 +313,12 @@ class Measurements:
                 n.move(n.origin, n.speed, lambda _: self.record('static', 'return', trial))
         return summarize_static(events)
 
-    def gripper(self):
-        n = self.node
-        arrivals = []
-        for label, end in (('open', n.lo), ('close', n.hi)):
-            approach, hold = [], []
-            def approach_sample(_):
-                self.record('arrival', label)
-                if abs(n.command - end) < 0.03:
-                    approach.append(abs(n.tau[n.index]))
-            n.move(end, min(0.1, n.speed), approach_sample)
-            def hold_sample():
-                self.record('arrival', label + '_hold')
-                if abs(n.q[n.index] - end) <= 0.01 and abs(n.v) < 0.025:
-                    hold.append(n.tau[n.index])
-            n.dwell(0.4, hold_sample)
-            arrivals.append(dict(direction=label, target_rad=end, reached=len(hold) >= 5,
-                                 approach_peak_Nm=max(approach) if approach and len(hold) >= 5 else None,
-                                 hold_median_Nm=median(hold) if len(hold) >= 5 else None))
-        n.move(n.lo, n.speed, lambda _: self.record('stall', 'open'))
-        n.confirm('Place a soft object within the displayed stroke, withdraw hands, then press Enter to close.')
-        contact = []
-        stall = dict(detected=False, torque_Nm=None)
-        def stall_sample(_=False):
-            self.record('stall', 'close')
-            if n.command - n.q[n.index] < 0.015 or abs(n.v) > 0.025:
-                contact.clear()
-            else:
-                contact.append((n.last_stamp, n.tau[n.index], n.q[n.index]))
-                if contact[-1][0] - contact[0][0] >= 0.2:
-                    if max(s[2] for s in contact) - min(s[2] for s in contact) <= 0.003:
-                        stall.update(detected=True, torque_Nm=median(s[1] for s in contact),
-                                     peak_abs_Nm=max(abs(s[1]) for s in contact))
-                        return True
-                    contact.pop(0)
-        n.move(n.hi, min(0.05, n.speed), stall_sample)
-        until = time.monotonic() + 0.3
-        while not stall['detected'] and time.monotonic() < until:
-            n.tick()
-            stall_sample()
-        n.move(n.lo, n.speed, lambda _: self.record('stall', 'release'))
-        n.confirm('Remove the object, withdraw hands, then press Enter to return to the start.')
-        n.move(n.origin, n.speed, lambda _: self.record('stall', 'return'))
-        return dict(arrival=arrivals, stall=stall)
-
 
 def run(node, args):
     node.connect()
     print(f'{node.name} ({"GenericSystem" if node.mock else "OpenArmHW"}): start {node.origin:.4f}, '
           f'range [{node.lo:.4f}, {node.hi:.4f}] motor rad; speeds '
           f'{", ".join(f"{v:g}" for v in node.speeds)} rad/s', flush=True)
-    if node.finger:
-        print(f'Finger positions {node.hi/FINGER_RATIO:.4f} to {node.lo/FINGER_RATIO:.4f} m', flush=True)
     if not args.yes:
         node.confirm('Press Enter to calibrate this joint.')
     node.tick()
@@ -390,32 +326,25 @@ def run(node, args):
         raise RuntimeError('Start pose changed during confirmation')
     args.output.mkdir(parents=True, exist_ok=True)
     prefix = args.side + '_' + args.joint
-    tests = ('velocity', 'arrival', 'stall') if node.finger else ('velocity', 'static')
+    tests = ('velocity', 'static')
     paths = {t: args.output / f'{prefix}_{t}.csv' for t in tests}
     result_path, plot_path = [args.output / (prefix + ext) for ext in ('.yaml', '.png')]
     if any(path.exists() for path in (*paths.values(), result_path, plot_path)):
         raise FileExistsError(f'{prefix} already has data here; use a fresh --output directory')
     result = dict(hardware='GenericSystem' if node.mock else 'OpenArmHW', joint=node.name,
                   bounds_rad=[node.lo, node.hi], start_rad=node.origin)
-    names = ['gravity_scale'] if node.finger else ['gravity_scale', *FRICTION_PARAMS]
+    names = ['gravity_scale', *FRICTION_PARAMS]
     values = node.param_result(node.arm_params.get_parameters(names)).values
     gravity = values[0].double_value
     if not (math.isfinite(gravity) and gravity > 0):
         raise ValueError('Positive gravity feedforward required')
     result['gravity_scale'] = gravity
-    if node.finger:
-        value = node.param_result(node.gripper_params.get_parameters(['friction_breakaway'])).values[0]
-        if value.double_value != 0.:
-            raise ValueError(f'Start openarm_friction.launch.py with grippers:={args.side}')
-        result['friction_breakaway'] = value.double_value
-    else:
-        previous = [v.double_value for v in values[1:]]
+    previous = [v.double_value for v in values[1:]]
     with ExitStack() as stack:
         files = {t: stack.enter_context(path.open('x', buffering=1)) for t, path in paths.items()}
         measurements = Measurements(node, files)
-        if not node.finger:
-            stack.callback(node.restore_scales, previous)
-            node.set_scales([0., 0.])
+        stack.callback(node.restore_scales, previous)
+        node.set_scales([0., 0.])
         completed = False
         try:
             node.snapshot()
@@ -423,10 +352,7 @@ def run(node, args):
             node.publish(node.origin)
             node.dwell(0.25)
             groups = measurements.velocity()
-            if node.finger:
-                result.update(measurements.gripper())
-            else:
-                result['static'] = measurements.static()
+            result['static'] = measurements.static()
             node.publish(node.origin)
             node.dwell(0.3)
             completed = True
@@ -442,7 +368,7 @@ def run(node, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('side', choices=['left', 'right'])
-    parser.add_argument('joint', choices=[*(f'joint{i}' for i in range(1, 8)), 'gripper'])
+    parser.add_argument('joint', choices=[f'joint{i}' for i in range(1, 8)])
     parser.add_argument('--amplitude', type=float, default=0.3, help='maximum excursion from start [motor rad]')
     parser.add_argument('--max-speed', type=float, default=0.2, help='fastest scan speed [motor rad/s]')
     parser.add_argument('--output', type=Path, default=Path('processing/friction_calib/data'))

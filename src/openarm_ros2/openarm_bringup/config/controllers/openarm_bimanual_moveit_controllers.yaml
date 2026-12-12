@@ -29,9 +29,6 @@ controller_manager:
     left_joint_trajectory_controller:
       type: joint_trajectory_controller/JointTrajectoryController
 
-    left_gripper_controller:
-      type: joint_trajectory_controller/JointTrajectoryController
-
     right_forward_position_controller:
       type: forward_command_controller/ForwardCommandController
 
@@ -39,9 +36,6 @@ controller_manager:
       type: forward_command_controller/ForwardCommandController
 
     right_joint_trajectory_controller:
-      type: joint_trajectory_controller/JointTrajectoryController
-
-    right_gripper_controller:
       type: joint_trajectory_controller/JointTrajectoryController
 
 left_forward_position_controller:
@@ -110,20 +104,6 @@ left_joint_trajectory_controller:
       openarm_left_joint6: { trajectory: 0.0, goal: 0.0 }
       openarm_left_joint7: { trajectory: 0.0, goal: 0.0 }
 
-left_gripper_controller:
-  ros__parameters:
-    joints:
-      - openarm_left_finger_joint1
-    command_interfaces:
-      - position
-    state_interfaces:
-      - position
-
-    interpolation_method: "splines"
-    constraints:
-      stopped_velocity_tolerance: 0.01
-      goal_time: 0.0
-
 right_forward_position_controller:
   ros__parameters:
     joints:
@@ -189,17 +169,3 @@ right_joint_trajectory_controller:
       openarm_right_joint5: { trajectory: 0.0, goal: 0.0 }
       openarm_right_joint6: { trajectory: 0.0, goal: 0.0 }
       openarm_right_joint7: { trajectory: 0.0, goal: 0.0 }
-
-right_gripper_controller:
-  ros__parameters:
-    joints:
-      - openarm_right_finger_joint1
-    command_interfaces:
-      - position
-    state_interfaces:
-      - position
-
-    interpolation_method: "splines"
-    constraints:
-      stopped_velocity_tolerance: 0.01
-      goal_time: 0.0

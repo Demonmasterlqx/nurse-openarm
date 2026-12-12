@@ -5,53 +5,45 @@ frames:
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
-    grippers: [0.044, 0.044]
   # Through-point with the elbow outside the shoulder line.
   - label: elbow_out
     time: 1.25
     stop: false
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [-0.335616, 0.474877, -0.01507, 0.959253, 0.240753, 0.37148, 0.315261]
-    grippers: [0.044, 0.044]
+    right: [0.006848, 0.437742, -0.11506, 0.693771, 0.255801, 0.297268, -0.084657]
   # Fold the forearm upward toward the forehead.
   - label: fold
-    time: 2.47
+    time: 3.3
     stop: false
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [-0.329005, 0.654386, 0.336671, 1.684606, 0.581732, 0.62336, 0.847807]
-    grippers: [0.044, 0.044]
+    right: [0.618792, 1.646862, -0.462074, 1.789736, 0.626148, 0.797665, -0.026349]
   # Bent elbow out, fingers toward the forehead.
   - label: forehead
-    time: 3.8
+    time: 4.8
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [0.335627, 1.434555, 0.359361, 2.158846, 0.826647, 0.5481, 0.539492]
-    grippers: [0.044, 0.044]
+    right: [1.243301, 0.875632, -0.236392, 2.086599, 0.907729, 0.679644, -0.133495]
   # Maintain this pose.
   - label: hold
-    time: 5.8
+    time: 6.8
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [0.335627, 1.434555, 0.359361, 2.158846, 0.826647, 0.5481, 0.539492]
-    grippers: [0.044, 0.044]
+    right: [1.243301, 0.875632, -0.236392, 2.086599, 0.907729, 0.679644, -0.133495]
   # Fold the forearm upward toward the forehead.
   - label: fold
-    time: 7.13
+    time: 8.3
     stop: false
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [-0.329005, 0.654386, 0.336671, 1.684606, 0.581732, 0.62336, 0.847807]
-    grippers: [0.044, 0.044]
+    right: [0.618792, 1.646862, -0.462074, 1.789736, 0.626148, 0.797665, -0.026349]
   # Through-point with the elbow outside the shoulder line.
   - label: elbow_out
-    time: 8.35
+    time: 10.35
     stop: false
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
-    right: [-0.335616, 0.474877, -0.01507, 0.959253, 0.240753, 0.37148, 0.315261]
-    grippers: [0.044, 0.044]
+    right: [0.006848, 0.437742, -0.11506, 0.693771, 0.255801, 0.297268, -0.084657]
   # Relax both arms, slightly forward.
   - label: rest
-    time: 9.6
+    time: 11.6
     stop: true
     left: [-0.08, -0.14, -0.0, 0.22, -0.0, -0.0, -0.0]
     right: [0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0]
-    grippers: [0.044, 0.044]

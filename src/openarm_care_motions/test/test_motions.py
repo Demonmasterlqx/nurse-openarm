@@ -4,9 +4,8 @@ import pytest
 from openarm_care_motions.design import REST, design, frame
 from openarm_care_motions.model import Model
 from openarm_care_motions.motions import NAMES, load
-from openarm_care_motions.motion_io import finger_events
 from openarm_care_motions.safety import SafetyCheck
-from openarm_care_motions.trajectory import ACTION_PROFILES, LIMITS, MIRROR, OPEN, SIDES, generate
+from openarm_care_motions.trajectory import ACTION_PROFILES, LIMITS, MIRROR, SIDES, generate
 
 
 @pytest.fixture(scope="module")
@@ -43,7 +42,7 @@ def test_complete_motion(name, model, check):
         elbow = "openarm_right_link4"
         x, y, _ = model.fk(q[labels == "hold"], [elbow])[elbow][0, :3, 3]
         shoulder = "openarm_right_link2"
-        _, shoulder_y, _ = model.fk(np.zeros(16), [shoulder])[shoulder][0, :3, 3]
+        _, shoulder_y, _ = model.fk(np.zeros(14), [shoulder])[shoulder][0, :3, 3]
         assert x > 0 and y < shoulder_y
     if name == "wave":
         assert np.all(abs(v[labels == "center", 10]) > 0.1)
@@ -68,7 +67,6 @@ def test_reproduce_checked_in_data(model):
 @pytest.mark.parametrize(
     "name,options",
     [
-        ("handover", dict(side="left", reach=0.47, height=0.68)),
         ("salute", dict(side="left")),
         ("overstep", dict(side="left")),
         ("wave", dict(amplitude=0.35, cycles=8)),
@@ -79,20 +77,8 @@ def test_motion_parameters(name, options, model, check):
     path = generate(frames)
     check.validate(path, name)
     q = path.spline(path.times)
-    if name in ("handover", "salute"):
+    if name == "salute":
         assert np.allclose(q[:, 7:14], REST)
-    if name == "handover":
-        tip = "openarm_left_hand_tcp"
-        ps = model.fk(q, [tip])[tip]
-        np.testing.assert_allclose(
-            ps[3:5, :3, 3], [[0.37, 0.18, 0.68], [0.47, 0.18, 0.68]], atol=0.001
-        )
-        np.testing.assert_allclose(ps[4, :3, 2], [1, 0, 0], atol=0.001)
-        wait = next(f["time"] for f in frames if f["label"] == "wait")
-        release = next(f["time"] for f in frames if f["label"] == "release")
-        events = [(t, v) for t, v in finger_events(path) if wait < t <= release]
-        assert len(events) == 15 and events[-1][1] == [(0, OPEN)]
-        assert np.all(np.diff([v[0][1] for _, v in events]) > 0)
     if name == "wave":
         swing = q[[f["label"] in ("in", "out") for f in frames], 10]
         assert len(swing) == 2 * options["cycles"]
@@ -104,7 +90,7 @@ def test_overstep_shape(side, model):
     frames = load("overstep", model, side=side)
     path = generate(frames)
     times = {f["label"]: f["time"] for f in frames}
-    assert path.times[-1] == pytest.approx(21.4)
+    assert path.times[-1] == pytest.approx(21.6)
     assert times["hold_under"] - times["under"] == pytest.approx(0.6)
     assert times["hold_over"] - times["over"] == pytest.approx(2)
 
@@ -127,18 +113,13 @@ def test_overstep_shape(side, model):
         end = np.searchsorted(grid, times[label])
         assert np.allclose(q[start : end + 1], q[start])
 
-    grippers = [OPEN, 0] if side == "left" else [0, OPEN]
-    for f in frames:
-        assert f["grippers"] == ([OPEN, OPEN] if f["label"] == "rest" else grippers)
-
-
 def test_entry_and_speed_scale(model, check):
     frames = load("hug", model)
-    start = np.r_[frames[2]["left"], frames[2]["right"], OPEN, OPEN]
+    start = np.r_[frames[2]["left"], frames[2]["right"]]
     fast = generate(frames, current=start)
     assert fast.times[1] > 2
     check.validate(fast, "hug", entry=True)
-    assert generate(frames, current=np.zeros(16)).times[1] == 2
+    assert generate(frames, current=np.zeros(14)).times[1] == 2
     slow = generate(frames, 0.5, start)
     t = fast.grid()
     for order, (u, v) in enumerate(zip(fast.sample(t), slow.sample(2 * t))):
@@ -165,7 +146,7 @@ def test_vehicle_collision(check):
 
 def test_passive_wheel_fk(model):
     wheel = "front_left_wheel_link"
-    q = np.zeros((2, 16))
+    q = np.zeros((2, 14))
     frames = model.fk(q, [model.root_link, wheel], passive={"front_left_wheel_joint": [0, np.pi / 2]})
     assert model.root_link == "base_footprint"
     np.testing.assert_array_equal(frames[model.root_link][0], np.eye(4))
@@ -174,18 +155,21 @@ def test_passive_wheel_fk(model):
     np.testing.assert_allclose(turned[:3, 0], parked[:3, 1], atol=1e-12)
 
 
-def test_unreachable_offer(model):
-    with pytest.raises(ValueError, match="unreachable"):
-        load("handover", model, reach=1.0)
+def test_retired_handover_and_legacy_keyframes(model):
+    with pytest.raises(ValueError, match="Unknown care motion"):
+        load("handover", model)
+    frames = load("wave", model)
+    old = [dict(f, grippers=[0.044, 0]) for f in frames]
+    np.testing.assert_array_equal(generate(old).spline(1), generate(frames).spline(1))
 
 
 def test_mirror_fk(model):
     q = np.array([0.4, 0.7, -0.3, 1.4, 0.5, -0.25, 0.6])
     names = [f"openarm_{s}_hand_tcp" for s in SIDES]
-    left, right = model.fk(np.r_[q * MIRROR, q, OPEN, OPEN], names).values()
+    left, right = model.fk(np.r_[q * MIRROR, q], names).values()
     reflect = np.diag([1.0, -1.0, 1.0, 1.0])
     # The CAD assembly is centred a few micrometres off base_footprint's Y origin.
-    mounts = model.fk(np.zeros(16), [f"openarm_{s}_link0" for s in SIDES])
+    mounts = model.fk(np.zeros(14), [f"openarm_{s}_link0" for s in SIDES])
     assembly_reflection = reflect.copy()
     assembly_reflection[1, 3] = sum(p[0, 1, 3] for p in mounts.values())
     np.testing.assert_allclose(left[0], assembly_reflection @ right[0] @ reflect, atol=1e-9)
@@ -207,7 +191,7 @@ def test_controlled_stop(name, model):
         np.testing.assert_allclose([v, a], 0, atol=1e-10)
         q, _, acc = stop.sample(np.linspace(0, duration, 501))
         assert abs(acc[:, :14]).max() <= LIMITS[profile].acceleration
-        assert np.allclose(q[:, 14:], path.spline(t)[14:])
+        assert q.shape[1] == 14
 
 
 def test_smoke_refuses_real_hardware_before_play(monkeypatch):

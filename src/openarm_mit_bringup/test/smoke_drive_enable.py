@@ -30,8 +30,8 @@ class SimulatedArm:
     def __init__(self, interface):
         # Each bus has its own process to handle the 1 kHz manager independently.
         self.online = mp.RawValue(ctypes.c_uint8, 0)
-        self.enabled = mp.RawArray(ctypes.c_uint8, 8)
-        self.position = mp.RawArray(ctypes.c_uint16, [33010] * 3 + [34200] + [33010] * 3 + [32500])
+        self.enabled = mp.RawArray(ctypes.c_uint8, 7)
+        self.position = mp.RawArray(ctypes.c_uint16, [33010] * 3 + [34200] + [33010] * 3)
         self.enable_frames = mp.RawValue(ctypes.c_uint64, 0)
         self.commands = mp.RawValue(ctypes.c_uint64, 0)
         self.max_j4_error = mp.RawValue(ctypes.c_uint16, 0)
@@ -65,7 +65,7 @@ class SimulatedArm:
                         continue
                     raise
                 axis = (data[0] if address == 0x7ff else address) - 1
-                if not 0 <= axis < 8:
+                if not 0 <= axis < 7:
                     continue
                 if address != 0x7ff:
                     if data[:8] == b'\xff' * 7 + b'\xfc':
@@ -115,7 +115,7 @@ def check(node, arms, states, output):
         return {n for n, c in controllers(node, listing).items() if c.state == 'active'}
 
     broadcaster = {'joint_state_broadcaster'}
-    until(node, 'offline startup', lambda: len(controllers(node, listing)) == 7 and len(states) == 2
+    until(node, 'offline startup', lambda: len(controllers(node, listing)) == 5 and len(states) == 2
           and 'move_group' in node.get_node_names(), timeout=60)
     def check_hardware():
         components = result(node, hardware.call_async(ListHardwareComponents.Request())).component
@@ -133,7 +133,7 @@ def check(node, arms, states, output):
     check_hardware()
     check_port_errors(0)
     assert active() == broadcaster and all(a.commands.value == a.enable_frames.value == 0 for a in arms)
-    assert all(not s.requested_enable and len(s.unconfirmed_joints) == 8 for s in states.values())
+    assert all(not s.requested_enable and len(s.unconfirmed_joints) == 7 for s in states.values())
 
     measured_names = set()
 
@@ -143,23 +143,23 @@ def check(node, arms, states, output):
 
     node.create_subscription(JointState, '/joint_states', measured, qos_profile_sensor_data)
     right.enabled[2] = 1  # A motor was powered before bringup discovered it.
-    right.online.value = 8
+    right.online.value = 7
     until(node, 'healthy side reports with left CAN absent', lambda: states['right'].state == DriveState.DISABLED)
-    left.online.value = 7
+    left.online.value = 6
     attach(left)
     until(node, 'initial disabled feedback', lambda: not right.enabled[2] and
           states['right'].state == DriveState.DISABLED and len(states['left'].unconfirmed_joints) == 1)
-    until(node, 'feedback from the 15 connected motors', lambda: len(measured_names) >= 15)
-    assert 'openarm_left_finger_joint1' not in measured_names
+    until(node, 'feedback from the 13 connected motors', lambda: len(measured_names) >= 13)
+    assert 'openarm_left_joint7' not in measured_names
     assert all(a.enable_frames.value == 0 for a in arms)
     text = command('enable', 1)
-    assert 'right: enabled' in text and 'left: rejected (openarm_left_finger_joint1)' in text
+    assert 'right: enabled' in text and 'left: rejected (openarm_left_joint7)' in text
     until(node, 'right JTC active', lambda: 'right_joint_trajectory_controller' in active())
-    left.online.value = 8
-    until(node, 'left gripper connected', lambda: not states['left'].unconfirmed_joints)
+    left.online.value = 7
+    until(node, 'left wrist connected', lambda: not states['left'].unconfirmed_joints)
     assert left.enable_frames.value == 0
     command('enable', 0)
-    until(node, 'both controller chains active', lambda: len(active()) == 7)
+    until(node, 'both controller chains active', lambda: len(active()) == 5)
 
     action = ActionClient(node, FollowJointTrajectory, '/right_joint_trajectory_controller/follow_joint_trajectory')
     assert action.wait_for_server(timeout_sec=5)
@@ -178,25 +178,25 @@ def check(node, arms, states, output):
     time.sleep(0.25)
     assert [a.commands.value for a in arms] == counts
     command('enable', 0)
-    until(node, 'rearmed controllers', lambda: len(active()) == 7)
+    until(node, 'rearmed controllers', lambda: len(active()) == 5)
     time.sleep(0.25)
     assert right.commands.value > counts[1] and right.max_j4_error.value < 5, right.max_j4_error.value
 
-    left.online.value = 7
-    until(node, 'only left side stops on dropout', lambda: len(active()) == 4 and not left.enabled[0])
+    left.online.value = 6
+    until(node, 'only left side stops on dropout', lambda: len(active()) == 3 and not left.enabled[0])
     text = command('disable', 1)
-    assert 'right: disabled' in text and 'left: unconfirmed (openarm_left_finger_joint1)' in text
+    assert 'right: disabled' in text and 'left: unconfirmed (openarm_left_joint7)' in text
     attempts = left.enable_frames.value
-    left.online.value = 8
+    left.online.value = 7
     until(node, 'reconnected side disabled', lambda: states['left'].state == DriveState.DISABLED)
     assert left.enable_frames.value == attempts
     command('enable', 0)
-    until(node, 'both sides recovered', lambda: len(active()) == 7)
+    until(node, 'both sides recovered', lambda: len(active()) == 5)
 
     def lost_left(offset):
         until(node, 'only left controllers stopped', lambda: states['left'].state == DriveState.UNCONFIRMED
-              and len(states['left'].unconfirmed_joints) == 8 and len(active()) == 4)
-        until(node, 'only right measurements published', lambda: len(measured_names) == 8 and
+              and len(states['left'].unconfirmed_joints) == 7 and len(active()) == 3)
+        until(node, 'only right measurements published', lambda: len(measured_names) == 7 and
               all(name.startswith('openarm_right_') for name in measured_names))
         sent = right.commands.value
         until(node, 'healthy arm still sending MIT', lambda: right.commands.value > sent)
@@ -226,10 +226,10 @@ def check(node, arms, states, output):
         # DriveState preserves a rejected enable result until the next request.
         expected = DriveState.REJECTED if remove else DriveState.DISABLED
         until(node, 'reconnected side confirms disabled', lambda: states['left'].state == expected
-              and not states['left'].unconfirmed_joints and not any(left.enabled) and len(measured_names) == 16)
+              and not states['left'].unconfirmed_joints and not any(left.enabled) and len(measured_names) == 14)
         assert left_counts == (left.enable_frames.value, left.commands.value)
         command('enable', 0)
-        until(node, 'explicit rearm holds new pose', lambda: len(active()) == 7 and left.commands.value > left_counts[1])
+        until(node, 'explicit rearm holds new pose', lambda: len(active()) == 5 and left.commands.value > left_counts[1])
         assert left.max_j4_error.value < 5, left.max_j4_error.value
     command('disable', 0)
     print('PASS missing port at startup, DOWN/UP, recreated ifindex, isolated dropout, CLI and measured-pose handoff', flush=True)

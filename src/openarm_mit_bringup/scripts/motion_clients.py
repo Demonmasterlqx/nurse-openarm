@@ -1,4 +1,4 @@
-"""ROS clients for coordinated arm and gripper actions."""
+"""ROS clients for coordinated arm actions."""
 
 import math
 import time
@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from action_msgs.msg import GoalInfo, GoalStatus
 from action_msgs.srv import CancelGoal
-from control_msgs.action import FollowJointTrajectory, GripperCommand
+from control_msgs.action import FollowJointTrajectory
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.time import Time
@@ -128,16 +128,10 @@ class ActionClients:
         self.goals = []
         self.clock = node.get_clock()
         self.arms, self.arm_cancels = [], []
-        self.fingers, self.finger_cancels = [], []
         for side in SIDES:
             arm = f"/{side}_joint_trajectory_controller/follow_joint_trajectory"
-            finger = f"/{side}_gripper_controller/gripper_cmd"
             self.arms.append(client(node, FollowJointTrajectory, arm))
             self.arm_cancels.append(node.create_client(CancelGoal, arm + "/_action/cancel_goal"))
-            self.fingers.append(client(node, GripperCommand, finger))
-            self.finger_cancels.append(
-                node.create_client(CancelGoal, finger + "/_action/cancel_goal")
-            )
 
     def send_arm_goals(self, goals, start):
         # Leave 250 ms for cancellation before the common start. Stop splines start immediately.
@@ -162,11 +156,6 @@ class ActionClients:
         ticket = GoalTicket(action, cancel, goal)
         self.goals.append(ticket)
         return ticket
-
-    def finger(self, index, target):
-        goal = GripperCommand.Goal()
-        goal.command.position = target
-        return self.submit(self.fingers[index], self.finger_cancels[index], goal)
 
     def finish(self):
         deadline = time.monotonic() + 5.0

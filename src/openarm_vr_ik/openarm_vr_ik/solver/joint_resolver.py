@@ -1,7 +1,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
-"""MuJoCo indices for the two seven-axis arms and their parallel fingers."""
+"""MuJoCo indices for the two seven-axis arms."""
 
 import numpy as np
 
@@ -13,24 +13,15 @@ class JointResolver:
         self.qpos = {}
         self.dofs = {}
         for side in SIDES:
-            joints = [
-                model.joint(name)
-                for name in (*JOINTS[side], f"openarm_{side}_finger_joint2")
-            ]
+            joints = [model.joint(name) for name in JOINTS[side]]
             self.qpos[side] = np.array([joint.qposadr[0] for joint in joints])
-            self.dofs[side] = np.array([joint.dofadr[0] for joint in joints[:7]])
+            self.dofs[side] = np.array([joint.dofadr[0] for joint in joints])
 
     def arm_qpos_indices(self, side):
-        return self.qpos[side][:7]
+        return self.qpos[side]
 
     def arm_dof_indices(self, side):
         return self.dofs[side]
 
     def set_qpos(self, qpos, values, side):
-        indices = self.qpos[side]
-        qpos[indices[:8]] = values
-        qpos[indices[8]] = values[7]
-
-    def get_driver(self, qpos, side):
-        indices = self.qpos[side]
-        return qpos[indices[:7]], qpos[indices[7]]
+        qpos[self.qpos[side]] = values

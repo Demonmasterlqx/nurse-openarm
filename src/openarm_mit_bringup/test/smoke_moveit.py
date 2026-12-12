@@ -1,7 +1,7 @@
 # Copyright 2026 linge
 # SPDX-License-Identifier: Apache-2.0
 
-"""Plan and execute arm and gripper goals through move_group on fake hardware."""
+"""Plan and execute arm joint and pose goals through move_group on fake hardware."""
 
 from math import acos, dist
 
@@ -21,7 +21,7 @@ from shape_msgs.msg import SolidPrimitive
 from trajectory_msgs.msg import JointTrajectoryPoint
 
 from openarm_mit_bringup.openarm_mode import switch_mode
-from smoke_common import result, run_smoke, service, until, wait_for_chain
+from smoke_common import check_fake_face, result, run_smoke, service, until, wait_for_chain
 
 
 LEFT = [f'openarm_left_joint{i}' for i in range(1, 8)]
@@ -47,6 +47,7 @@ def pose_goal(link, stamped):
 
 def check(node):
     wait_for_chain(node)
+    check_fake_face(node)
     move = ActionClient(node, MoveGroup, '/move_action')
     assert move.wait_for_server(timeout_sec=30), '/move_action'
     descriptions = []
@@ -62,7 +63,7 @@ def check(node):
     node.create_subscription(JointState, '/joint_states',
                              lambda msg: measured.update(zip(msg.name, msg.position)), qos_profile_sensor_data)
     wheels = {f'{end}_{side}_wheel_joint' for end in ('front', 'rear') for side in ('left', 'right')}
-    until(node, 'arm and passive wheel states', lambda: set(LEFT + RIGHT) | wheels <= measured.keys())
+    until(node, 'arm and passive wheel states', lambda: set(LEFT + RIGHT) | wheels == measured.keys())
     assert all(measured[j] == 0.0 for j in wheels)
 
     validity = service(node, GetStateValidity, '/check_state_validity')
@@ -72,8 +73,8 @@ def check(node):
     request.robot_state.joint_state = JointState(name=['openarm_right_joint2'], position=[-0.2])
     reply = result(node, validity.call_async(request))
     contacts = [{c.contact_body_1, c.contact_body_2} for c in reply.contacts]
-    assert not reply.valid and {'rack_link', 'openarm_right_link7'} in contacts, contacts
-    print('Four parked wheels present. MoveIt detects right wrist contact with the rack.')
+    assert not reply.valid and {'rack_link', 'openarm_right_hand'} in contacts, contacts
+    print('Four parked wheels present. MoveIt detects fixed hand contact with the rack.')
 
     # /move_action can accept requests before MoveIt's controller client discovers the JTC.
     # Probe that connection at the measured pose before sending the first moving goal.
@@ -191,17 +192,6 @@ def check(node):
     angle = 2 * acos(min(1.0, abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)))
     assert distance < 0.002 and angle < 0.015, (distance, angle)
     print(f'Right arm measured FK error: {distance:.6f} m, {angle:.6f} rad.')
-
-    finger = 'openarm_left_finger_joint1'
-    opening = 0.025
-    statuses = set()
-    node.create_subscription(GoalStatusArray, '/left_gripper_controller/gripper_cmd/_action/status',
-                             lambda msg: statuses.update(s.status for s in msg.status_list),
-                             qos_profile_action_status_default)
-    execute('left_gripper', joint_goal([finger], [opening]))
-    until(node, 'left gripper joint feedback', lambda: abs(measured[finger] - opening) < 0.001)
-    until(node, 'MoveIt GripperCommand success', lambda: GoalStatus.STATUS_SUCCEEDED in statuses)
-    print(f'Left gripper feedback: {measured[finger]:.6f}. PASS')
 
 
 if __name__ == '__main__':

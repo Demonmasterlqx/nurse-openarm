@@ -1,5 +1,6 @@
 """Check topic playback, arrival timeout and Ctrl+C on two GenericSystems."""
 
+import json
 import signal
 import subprocess
 from pathlib import Path
@@ -73,6 +74,7 @@ def check(node):
             routes[-1] = routes[-1].split(":=")[0] + ":=/disconnected_arm"
         with subprocess.Popen(
             [player, *args, "--ros-args", *routes],
+            stdin=subprocess.PIPE if "--json" in args else None,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -89,7 +91,10 @@ def check(node):
                         ).nanoseconds > 500_000_000
 
                     until(node, "waiting for playback", running)
-                    process.send_signal(signal.SIGINT)
+                    if process.stdin:
+                        process.stdin.close()
+                    else:
+                        process.send_signal(signal.SIGINT)
                 until(
                     node,
                     "waiting for player result",
@@ -117,7 +122,7 @@ def check(node):
         and not commands["right"]
     )
 
-    code, output = run("handover", "--side", "left")
+    code, output = run("salute", "--side", "left")
     assert code == 0, output
     arms = [commands[s] for s in SIDES]
     assert all(len(c) == 2 for c in arms), [[len(m.points) for m, _ in c] for c in arms]
@@ -141,8 +146,11 @@ def check(node):
     for side in SIDES:
         (body, _), (stop, _) = commands[side]
         assert len(body.points) > 2 and len(stop.points) == 2
+    code, output = run("wave", "--json", interrupt=True)
+    assert code and json.loads(output.splitlines()[-1])["result"] == "canceled"
+    assert all(len(commands[side]) == 2 for side in SIDES)
     print(
-        "PASS: one-sided timeout, measured handover entry, Ctrl+C during entry and body",
+        "PASS: one-sided timeout, measured salute entry, Ctrl+C and JSON stdin stop",
         flush=True,
     )
 

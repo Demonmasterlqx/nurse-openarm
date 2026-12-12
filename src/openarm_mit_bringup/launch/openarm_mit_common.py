@@ -38,15 +38,22 @@ def launch_description(nodes, rviz_default, calibration=False):
         if mappings["left_can_interface"] == mappings["right_can_interface"]:
             raise ValueError("left_can_interface and right_can_interface must differ")
         options = {}
-        if calibration:
-            selected = LaunchConfiguration("grippers").perform(context)
-            options["grippers"] = [s for s in ("left", "right") if selected in (s, "both")]
-        else:
-            options["after_controllers"] = [IncludeLaunchDescription(
-                str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
-                launch_arguments={"input_source": LaunchConfiguration("input_source")}.items(),
-                condition=IfCondition(LaunchConfiguration("vr_ik")),
-            )]
+        if not calibration:
+            options["after_controllers"] = [
+                IncludeLaunchDescription(
+                    str(get_package_share_path("openarm_vr_ik") / "launch/vr_ik.launch.py"),
+                    launch_arguments={"input_source": LaunchConfiguration("input_source")}.items(),
+                    condition=IfCondition(LaunchConfiguration("vr_ik")),
+                ),
+                IncludeLaunchDescription(
+                    str(get_package_share_path("openarm_face") / "launch/openarm_face.launch.py"),
+                    launch_arguments={
+                        "use_fake_hardware": mappings["use_fake_hardware"],
+                        "serial_port": LaunchConfiguration("face_serial_port"),
+                    }.items(),
+                    condition=IfCondition(LaunchConfiguration("face")),
+                ),
+            ]
         return nodes(
             DESCRIPTION / "urdf/nursing_openarm.ros2_control.xacro",
             mappings,
@@ -56,12 +63,14 @@ def launch_description(nodes, rviz_default, calibration=False):
 
     if calibration:
         input_arguments = [DeclareLaunchArgument(
-            "grippers", default_value="none", choices=["none", "left", "right", "both"]
+            "grippers", default_value="none", choices=["none"]
         )]
     else:
         input_arguments = [
             DeclareLaunchArgument("vr_ik", default_value="true", choices=["true", "false"]),
             DeclareLaunchArgument("input_source", default_value="webxr", choices=["webxr", "scripted"]),
+            DeclareLaunchArgument("face", default_value="true", choices=["true", "false"]),
+            DeclareLaunchArgument("face_serial_port", default_value="/dev/ttyACM0"),
         ]
     return LaunchDescription(
         [
@@ -91,21 +100,15 @@ def launch_description(nodes, rviz_default, calibration=False):
     )
 
 
-def control_nodes(robot_description, control_mode, grippers=(), after_controllers=()):
+def control_nodes(robot_description, control_mode, after_controllers=()):
     names = [
         "left_mit_controller",
         "right_mit_controller",
         "left_joint_trajectory_controller",
         "right_joint_trajectory_controller",
-        "left_gripper_controller",
-        "right_gripper_controller",
     ]
     overrides = {f"{side}_mit_controller.node_options_args":
                  ["--ros-args", "-p", f"initial_control_mode:={control_mode}"] for side in ("left", "right")}
-    for side in grippers:
-        overrides[f"{side}_gripper_controller.node_options_args"] = [
-            "--ros-args", "--params-file", str(BRINGUP_CONFIG / "openarm_gripper_calibration.yaml")
-        ]
     real = any(hw.findtext("hardware/plugin") == "openarm_hardware/OpenArmHW"
                for hw in ET.fromstring(robot_description["robot_description"]).findall("ros2_control"))
     followers = list(after_controllers)

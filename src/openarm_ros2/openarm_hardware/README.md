@@ -1,6 +1,6 @@
 # OpenArmHW 单侧硬件接口
 
-护理车每侧配置七个臂关节和一个 `parallel_link` 夹爪。主动指 `finger_joint1` 从闭合的 0 m 平移到全开的 0.044 m。
+护理车每侧配置七个臂关节，`hand=false`。固定手随腕部运动。
 
 `openarm_hardware/OpenArmHW` 控制七个臂关节和可选夹爪。`hand=true` 时，`ee_type` 支持 `parallel_link`（关节位置用 m）和 `pinch_gripper`（rad）。省略 `ee_type` 时使用 `parallel_link`。`hand=false` 的无夹爪描述可传空字符串。
 

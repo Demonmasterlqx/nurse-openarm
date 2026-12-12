@@ -8,7 +8,7 @@ from functools import partial
 
 import numpy as np
 import rclpy
-from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
+from control_msgs.msg import JointTrajectoryControllerState
 from controller_manager_msgs.msg import ControllerManagerActivity
 from controller_manager_msgs.srv import ListControllers
 from openarm_vr_ik.solver import ik_params_from_args
@@ -16,7 +16,7 @@ from openarm_vr_ik.solver.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
 from openarm_control_msgs.msg import EndEffectorTarget
 from rclpy.duration import Duration
 from rclpy.signals import SignalHandlerOptions
-from std_msgs.msg import Bool, Empty, Float64, String
+from std_msgs.msg import Bool, Empty, String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from openarm_vr_ik.feedback import ArmNode, stamp_ns
@@ -49,7 +49,6 @@ class IkNode(ArmNode):
         if source not in ("webxr", "scripted"):
             raise ValueError("input_source must be webxr or scripted")
         self.jtc_states = {}
-        self.finger_states = {}
         self.chain_until = self.next_poll = 0.0
         self.chain_query = None
         self.listing = self.create_client(
@@ -62,11 +61,11 @@ class IkNode(ArmNode):
             LATCHED,
         )
         self.measured = None
-        self.previous = None  # Last reference, right[8] then left[8], in IK units.
+        self.previous = None  # Last reference, right[7] then left[7], in IK units.
         self.held = {}
         self.targets = {}
         self.impedance = set()
-        self.arm, self.finger = {}, {}
+        self.arm = {}
         self.configure_feedback(ik_params_from_args(args))
         for side in SIDES:
             self.create_subscription(
@@ -87,19 +86,10 @@ class IkNode(ArmNode):
                 partial(self.jtc_state, side),
                 LATEST,
             )
-            self.create_subscription(
-                DynamicJointState,
-                f"/{side}_gripper_controller/controller_state",
-                partial(self.finger_state, side),
-                LATEST,
-            )
             self.arm[side] = self.create_publisher(
                 JointTrajectory,
                 f"/{side}_joint_trajectory_controller/joint_trajectory",
                 1,
-            )
-            self.finger[side] = self.create_publisher(
-                Float64, f"/{side}_gripper_controller/reference", 1
             )
         self.enable_pub = self.create_publisher(Bool, "/vr/enable", LATCHED)
         self.enable_pub.publish(Bool(data=self.enabled))
@@ -155,35 +145,8 @@ class IkNode(ArmNode):
     def jtc_state(self, side, msg):
         self.jtc_states[side] = msg
 
-    def finger_state(self, side, msg):
-        stamp = stamp_ns(msg.header.stamp)
-        if (
-            not 0
-            <= self.get_clock().now().nanoseconds - stamp
-            <= self.feedback_timeout * 1e9
-        ):
-            return
-        for name, fields in zip(msg.joint_names, msg.interface_values):
-            if name == JOINTS[side][-1]:
-                position = dict(zip(fields.interface_names, fields.values)).get(
-                    "feedback/position", np.nan
-                )
-                if (
-                    np.isfinite(position)
-                    and stamp >= self.finger_states.get(side, (0, 0))[0]
-                ):
-                    self.finger_states[side] = (stamp, position)
-
     def hold(self, side):
-        i = SIDES.index(side)
-        # The gripper still reports its own measurement when /joint_states stalls.
-        grip = self.finger_states.get(side)
-        opening = (
-            grip[1]
-            if grip and grip[0] > self.measured_stamp
-            else self.grippers[side].to_ros(self.measured[i, 7])
-        )
-        self.publish_reference(side, self.previous[i, :7], opening)
+        self.publish_reference(side, self.previous[SIDES.index(side)])
 
     def takeover_reference(self):
         now = self.get_clock().now().nanoseconds
@@ -198,9 +161,9 @@ class IkNode(ArmNode):
             ):
                 return None
             positions = dict(zip(msg.joint_names, msg.reference.positions))
-            if not all(np.isfinite(positions.get(n, np.nan)) for n in JOINTS[side][:7]):
+            if not all(np.isfinite(positions.get(n, np.nan)) for n in JOINTS[side]):
                 return None
-            reference[i, :7] = [positions[n] for n in JOINTS[side][:7]]
+            reference[i] = [positions[n] for n in JOINTS[side]]
         return reference
 
     def measurement(self, q):
@@ -229,7 +192,6 @@ class IkNode(ArmNode):
         if (
             msg.header.frame_id != "vr_arm_origin"
             or not np.isfinite(pose).all()
-            or not np.isfinite(msg.gripper)
         ):
             return
         norm = np.linalg.norm(pose[3:])
@@ -238,14 +200,13 @@ class IkNode(ArmNode):
         pose[3:] /= norm
         if self.previous is not None:
             self.tracking_sides(now)  # Observe a gap before replacing the last sample.
-        self.targets[side] = (now - age, pose, msg.gripper)
+        self.targets[side] = (now - age, pose)
 
-    def publish_reference(self, side, q, opening):
+    def publish_reference(self, side, q):
         # Position-only points give JTC a linear segment from its current desired state.
         point = JointTrajectoryPoint(positions=q.tolist(), time_from_start=self.horizon)
-        trajectory = JointTrajectory(joint_names=JOINTS[side][:7], points=[point])
+        trajectory = JointTrajectory(joint_names=JOINTS[side], points=[point])
         self.arm[side].publish(trajectory)
-        self.finger[side].publish(Float64(data=opening))
 
     def stop(self, reason):
         if self.previous is not None:
@@ -268,7 +229,7 @@ class IkNode(ArmNode):
             self.enable_pub.publish(msg)
 
     def tracking_sides(self, now):
-        fresh = {s for s, (t, _, _) in self.targets.items() if now - t <= self.timeout}
+        fresh = {s for s, (t, _) in self.targets.items() if now - t <= self.timeout}
         if not self.enabled:
             return set()
         if now >= self.chain_until or len(self.impedance) != len(SIDES):
@@ -290,10 +251,7 @@ class IkNode(ArmNode):
             return fresh
         for i, side in enumerate(SIDES):
             if side not in fresh and side not in self.held:
-                self.held[side] = (
-                    self.kin.fk(side, self.measured[i]),
-                    self.measured[i, 7],
-                )
+                self.held[side] = self.kin.fk(side, self.measured[i])
                 self.hold(side)
         return fresh
 
@@ -323,11 +281,10 @@ class IkNode(ArmNode):
             self.kin.sync(seed.ravel())
         for side in SIDES:
             if side in self.held:
-                pose, finger = self.held[side]
+                pose = self.held[side]
             else:
-                _, pose, finger = self.targets[side]
+                _, pose = self.targets[side]
             self.kin.set_target(side, pose)
-            self.kin.set_gripper(side, finger)
         result = self.kin.solve()
         now = time.monotonic()
         fresh = self.tracking_sides(now)
@@ -339,7 +296,7 @@ class IkNode(ArmNode):
         if result is None:
             return
         self.last_solution = now
-        for i, (side, q) in enumerate(zip(SIDES, result.reshape(2, 8))):
+        for i, (side, q) in enumerate(zip(SIDES, result.reshape(2, 7))):
             if side not in fresh:
                 continue
             elapsed = (
@@ -347,13 +304,10 @@ class IkNode(ArmNode):
                 if side in self.last_output
                 else self.period
             )
-            self.previous[i, :7] = limit_reference(
-                self.previous[i, :7], q[:7], elapsed, self.limits, self.period
+            self.previous[i] = limit_reference(
+                self.previous[i], q, elapsed, self.limits, self.period
             )
-            self.previous[i, 7] = q[7]
-            self.publish_reference(
-                side, self.previous[i, :7], self.grippers[side].to_ros(q[7])
-            )
+            self.publish_reference(side, self.previous[i])
             self.last_output[side] = now
 
     def shutdown(self):

@@ -61,10 +61,8 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode):
         if call.args[0] == "pose_right"
     ] == [2799000000] * 2
     outputs = {call.args[0]: call.args[1] for call in node.send_output.call_args_list}
-    for side, trigger in (("left", 0.5), ("right", 0.2)):
-        limit = load_urdf().find(f"joint[@name='openarm_{side}_finger_joint1']/limit")
-        opening = outputs[f"pose_{side}"].field("pose")[0].as_py()[7]
-        assert opening == pytest.approx(float(limit.attrib["upper"]) * (1 - trigger))
+    for side in ("left", "right"):
+        assert len(outputs[f"pose_{side}"].field("pose")[0].as_py()) == 7
     bridge = Mock()
     pending = {
         name: outputs[name.replace("target_", "pose_")].field("pose")[0].as_py()
@@ -97,14 +95,14 @@ def test_webxr_tf_chain_matches_ik_target(monkeypatch, mode):
         )
 
 
-def test_neutral_parallel_link_aim_matches_bent_elbow_hands():
+def test_neutral_wrist_aim_matches_bent_elbow_hands():
     neutral = [0, 0, 0, 1, 0, 0, 0]
     transform = webxr.arm_from_xr(
         neutral, "neck", webxr._NECK_PIVOT_OFFSET, webxr._FRAME_OFFSET_CELL
     )
     target = webxr._adjust_pose(neutral, *transform)
 
-    joints = np.zeros(8)
+    joints = np.zeros(7)
     joints[3] = np.pi / 2
     hands = kin_for().fk_bimanual(joints, joints)
     for hand in hands:
@@ -199,7 +197,7 @@ def test_targets_publish_on_arrival_and_tf_samples_controller_frames(bridge):
     )
     p, q = msg.pose.position, msg.pose.orientation
     np.testing.assert_allclose(
-        [p.x, p.y, p.z, q.w, q.x, q.y, q.z, msg.gripper], pose.field("pose")[0].as_py()
+        [p.x, p.y, p.z, q.w, q.x, q.y, q.z], pose.field("pose")[0].as_py()[:7]
     )
 
 

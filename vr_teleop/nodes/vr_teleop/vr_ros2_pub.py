@@ -140,7 +140,7 @@ class TfBridge(Node):
 
     def publish_target(self, name, pose, sample_ns, now):
         stamp = Time(nanoseconds=sample_ns).to_msg()
-        self.targets[name].publish(target_message(pose[:7], pose[7], stamp))
+        self.targets[name].publish(target_message(pose[:7], stamp))
         age = (self.get_clock().now().nanoseconds - sample_ns) * 1e-9
         self.target_times[name] = now - age if age >= 0 else -float("inf")
 

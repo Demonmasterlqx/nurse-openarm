@@ -3,10 +3,9 @@
 import numpy as np
 from scipy.optimize import least_squares
 
-from .trajectory import MARGIN, MIRROR, OPEN
+from .trajectory import MARGIN, MIRROR
 
 REST = np.array([0.08, 0.14, 0.0, 0.22, 0.0, 0.0, 0.0])
-REACH, HEIGHT = 0.48, 1.02
 AMPLITUDE, CYCLES = 0.16, 3
 
 
@@ -14,7 +13,7 @@ def solve(model, point, direction=None, normal=None, seed=(0.7, 1.1, 0.0, 1.7, 0
     tip = "openarm_right_hand_tcp"
 
     def errors(q):
-        frame = model.fk(np.r_[np.zeros(7), q, 0.0, 0.0], [tip])[tip][0]
+        frame = model.fk(np.r_[np.zeros(7), q], [tip])[tip][0]
         return np.r_[
             10 * (frame[:3, 3] - point),
             frame[:3, 2] - direction if direction is not None else [],
@@ -30,42 +29,14 @@ def solve(model, point, direction=None, normal=None, seed=(0.7, 1.1, 0.0, 1.7, 0
     return q
 
 
-def frame(label, time, right, *, both=True, grip=OPEN, stop=True):
+def frame(label, time, right, *, both=True, stop=True):
     return dict(
         label=label,
         time=round(time, 4),
         stop=stop,
         left=np.round(MIRROR * (right if both else REST), 6).tolist(),
         right=np.round(right, 6).tolist(),
-        grippers=[OPEN, grip],
     )
-
-
-def handover(model, reach, height):
-    seed = np.array([0.3, 0.2, -0.3, 1.9, -0.1, -0.3, -0.7])
-    pre, give = [
-        solve(model, [x, -0.18, height], [1, 0, 0], [0, 0, 1], seed) for x in (reach - 0.10, reach)
-    ]
-    carry = solve(model, [0.20, -0.32, 0.43], seed=0.7 * REST + 0.3 * pre)
-    lift = solve(model, [reach - 0.16, -0.27, (height + 0.43) / 2], seed=0.35 * REST + 0.65 * pre)
-    return [
-        frame(label, t, pose, both=False, grip=g, stop=label not in ("carry", "lift"))
-        for label, t, pose, g in (
-            ("rest_holding", 0, REST, 0.0),
-            ("carry", 2.30, carry, 0.0),
-            ("lift", 5.15, lift, 0.0),
-            ("present", 7.6, pre, 0.0),
-            ("offer", 10.4, give, 0.0),
-            ("wait", 11.4, give, 0.0),
-            ("release", 12.9, give, OPEN),
-            ("pause", 13.7, give, OPEN),
-            ("back", 15.8, pre, OPEN),
-            ("lift", 18.25, lift, OPEN),
-            ("carry", 21.10, carry, OPEN),
-            ("withdraw", 23.4, REST, OPEN),
-            ("rest_holding", 24.6, REST, 0.0),
-        )
-    ]
 
 
 def wave(model, amplitude, cycles):
@@ -78,7 +49,7 @@ def wave(model, amplitude, cycles):
         [-1, 0, 0],
         seed=[0.57, 0.63, 0.83, 1.85, 0.93, 0.42, 0.22],
     )
-    swing = amplitude * np.array([0, 0, -1, 1, 0, 0.7, 0])
+    swing = amplitude * np.array([0, 0.65, -1, 1, -0.85, 1, 0])
     outside = center - swing
     via = solve(model, [0.25, -0.43, 0.69], seed=(REST + outside) / 2)
     rise = 4.1
@@ -89,9 +60,9 @@ def wave(model, amplitude, cycles):
     ]
     # Four equal phase intervals per half-turn; ease into and out of the oscillation.
     t = rise
-    stretch = max(1.0, amplitude / AMPLITUDE)
+    stretch = max(1.0, amplitude / AMPLITUDE) ** 1.05
     for half in range(2 * cycles):
-        duration = 0.78 if half in (0, 2 * cycles - 1) else 0.70
+        duration = 0.86 if half in (0, 2 * cycles - 1) else 0.71
         for step in range(1, 5):
             phase = (4 * half + step) % 8
             pose = center - swing * np.cos(phase * np.pi / 4)
@@ -124,7 +95,7 @@ def overstep(model):
         model, [0.386, -0.058, 0.915], normal=[np.cos(tilt), 0, np.sin(tilt)],
         seed=[1.8, 0.4, -1.32, 1.14, 1.55, -0.71, -1.59],
     )
-    upper_fist = solve(
+    upper_hand = solve(
         model, [0.375, -0.065, 1.005], [0, 0.23, 0.973],
         seed=[0.925, 0.064, -0.56, 0.646, 0.26, -0.345, 1.55],
     )
@@ -132,7 +103,7 @@ def overstep(model):
         model, [0.319, -0.10, 1.039], [-0.152, 0.048, 0.987], [-0.980, 0.120, -0.157],
         seed=[0.69, 0, -0.133, 1.25, -0.01, -0.23, 1.47],
     )
-    lower_fist = solve(
+    lower_hand = solve(
         model, [0.376, -0.055, 0.930], [0.3, 0.21, -0.93],
         seed=[1.92, 0.37, -1.43, 1.15, -1.46, 0.77, 1.57],
     )
@@ -140,16 +111,15 @@ def overstep(model):
     for label, time, active, other in (
         ("rest", 0, REST, REST),
         ("raise", 3.3, raise_active, raise_other),
-        ("under", 7.6, under, upper_fist),
-        ("hold_under", 8.2, under, upper_fist),
-        ("over", 13, over, lower_fist),
-        ("hold_over", 15, over, lower_fist),
-        ("raise", 18.1, raise_active, raise_other),
-        ("rest", 21.4, REST, REST),
+        ("under", 7.6, under, upper_hand),
+        ("hold_under", 8.2, under, upper_hand),
+        ("over", 13, over, lower_hand),
+        ("hold_over", 15, over, lower_hand),
+        ("raise", 18.3, raise_active, raise_other),
+        ("rest", 21.6, REST, REST),
     ):
         f = frame(label, time, active, stop=label != "raise")
         f["left"] = np.round(MIRROR * other, 6).tolist()
-        f["grippers"][0] = OPEN if label == "rest" else 0.0
         frames.append(f)
     return frames
 
@@ -192,19 +162,18 @@ def design(model):
                 ("rest", 22.8, REST, True),
             )
         ],
-        "handover": handover(model, REACH, HEIGHT),
         "overstep": overstep(model),
         "salute": [
             frame(label, t, q, both=False, stop=stop)
             for label, t, q, stop in (
                 ("rest", 0, REST, True),
                 ("elbow_out", 1.25, elbow_out, False),
-                ("fold", 2.47, fold, False),
-                ("forehead", 3.8, salute, True),
-                ("hold", 5.8, salute, True),
-                ("fold", 7.13, fold, False),
-                ("elbow_out", 8.35, elbow_out, False),
-                ("rest", 9.6, REST, True),
+                ("fold", 3.30, fold, False),
+                ("forehead", 4.8, salute, True),
+                ("hold", 6.8, salute, True),
+                ("fold", 8.30, fold, False),
+                ("elbow_out", 10.35, elbow_out, False),
+                ("rest", 11.60, REST, True),
             )
         ],
         "wave": wave(model, AMPLITUDE, CYCLES),

@@ -23,6 +23,5 @@ def generate_launch_description():
         Node(package='controller_manager', executable='spawner',
              arguments=['joint_state_broadcaster', '-p', str(wheels)]),
         Node(package='controller_manager', executable='spawner', arguments=[
-            'left_joint_trajectory_controller', 'right_joint_trajectory_controller',
-            'left_gripper_controller', 'right_gripper_controller']),
+            'left_joint_trajectory_controller', 'right_joint_trajectory_controller']),
     ])

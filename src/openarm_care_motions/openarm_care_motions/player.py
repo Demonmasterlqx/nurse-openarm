@@ -1,4 +1,4 @@
-"""Play one care motion through the arm and gripper command topics."""
+"""Play one care motion through the arm trajectory topics."""
 
 import argparse
 from dataclasses import asdict
@@ -13,7 +13,7 @@ from rclpy.executors import SingleThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
 
-from .design import AMPLITUDE, CYCLES, HEIGHT, REACH
+from .design import AMPLITUDE, CYCLES
 from .executor import Playback, PlaybackCanceled, PlaybackUnconfirmed
 from .motion_io import Controllers
 from .motions import NAMES, load
@@ -24,7 +24,6 @@ def play(node, name, speed, side, on_progress=lambda _: None, canceled=lambda: F
     options = {}
     defaults = {
         "wave": {"amplitude": AMPLITUDE, "cycles": CYCLES},
-        "handover": {"height": HEIGHT, "reach": REACH},
     }
     for key, default in defaults.get(name, {}).items():
         options[key] = node.declare_parameter(f"{name}.{key}", default).value

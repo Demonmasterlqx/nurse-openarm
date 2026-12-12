@@ -53,10 +53,6 @@ class ScriptedTarget(ArmNode):
         self.measured = q
         if q is not None and self.active and self.measured_at >= self.engaged_at:
             self.starts = self.kin.fk_bimanual(*q)
-            self.endpoints = np.array([self.grippers[s].ik_open for s in SIDES])
-            self.finger_phases = np.arccos(
-                1 - 2 * np.clip(q[:, 7] / self.endpoints, 0, 1)
-            )
             self.start_time = time.monotonic()
             self.destroy_subscription(self.feedback_sub)
             self.feedback_sub = None
@@ -66,18 +62,12 @@ class ScriptedTarget(ArmNode):
             return
         if self.starts is None:
             poses = self.kin.fk_bimanual(*self.measured)
-            fingers = self.measured[:, 7]
         else:
             elapsed = time.monotonic() - self.start_time
             poses = [np.r_[circle(p[:3], elapsed), p[3:]] for p in self.starts]
-            fingers = (
-                self.endpoints
-                * (1 - np.cos(self.finger_phases + elapsed * 2 * np.pi / PERIOD))
-                / 2
-            )
         stamp = self.get_clock().now().to_msg()
-        for side, pose, finger in zip(SIDES, poses, fingers):
-            self.targets[side].publish(target_message(pose, finger, stamp))
+        for side, pose in zip(SIDES, poses):
+            self.targets[side].publish(target_message(pose, stamp))
 
 
 def main():

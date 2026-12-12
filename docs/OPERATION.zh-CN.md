@@ -20,7 +20,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware
 启动前确认：
 
 1. `ip -br link | grep can`：`can1`、`can0` 都是 UP。
-2. 清空运动空间和夹爪，承托双臂，再给驱动器上电。可用 `openarm-can-health can1 3 8` 和对应的 `can0` 命令核对两侧各 8 个电机。缺轴时可以启动控制管理器并读取在线轴的反馈。
+2. 清空双臂运动空间，承托双臂，再给驱动器上电。可用 `openarm-can-health can1 3 7` 和对应的 `can0` 命令核对两侧各 7 个电机。缺轴时可以启动控制管理器并读取在线轴的反馈。
 3. 第一次上电或改过参数后，先用单臂、低增益复测。
 
 ```bash
@@ -28,7 +28,7 @@ source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=false
 ```
 
-启动时只有关节状态广播器 active，双臂和夹爪保持失能。在另一终端显式发起使能，等待左右侧分别回报，再检查两侧 MIT、手臂 JTC、夹爪控制器均为 active。
+启动时只有关节状态广播器 active，双臂保持失能。在另一终端显式发起使能，等待左右侧分别回报，再检查两侧 MIT、手臂 JTC 均为 active。
 
 ```bash
 source setup.bash
@@ -99,8 +99,7 @@ vr_teleop/scripts/run.sh webxr
    | 操作 | 效果 |
    | --- | --- |
    | 移动手柄 | 对应的手臂跟着走。目标位置是相对头显计算的 |
-   | 扳机 | 从释放到按到底，夹爪从全开到全闭 |
-   | 单手失去追踪 | 超过 `target_timeout` 后失联侧保持最后的七轴参考和实测夹爪开度，另一侧继续跟踪。超时前仍可能向上一目标运动 |
+   | 单手失去追踪 | 超过 `target_timeout` 后失联侧保持最后的七轴参考，另一侧继续跟踪。超时前仍可能向上一目标运动 |
    | 右手 **B** 键 | 按当前使能状态切换，长按只触发一次。头显会话和视频继续运行 |
    | 右手 **A** 键 | 经 `/openarm/enable` 切换双臂电机上电。任一侧已使能或正在使能时失能双臂，否则使能双臂。失能后手臂变软，先承托手臂。重新使能后按 **B** 重新接管 |
    | 左摇杆按下 | 在机器人图传和头显自身透视画面之间切换，摇操不受影响。每次进入 VR 默认显示图传 |
@@ -111,7 +110,7 @@ vr_teleop/scripts/run.sh webxr
 
 IK 默认暂停。右手 **B** 通过 `/vr/webxr/toggle` 切换使能。两侧 JTC active、MIT 链式且为 `impedance`，双手目标和反馈新鲜时，IK 用实测位置初始化求解器，从 JTC 当前参考限速输出，并发布 `/vr/active=true`。
 
-暂停或双侧目标超过 `target_timeout`（默认 0.5 s）时，IK 各发一个手臂和夹爪保持点，然后停止发布。若仍使能，双手恢复跟踪后可重新接管。要切到其他来源，先暂停 VR 并确认 `/vr/active=false`。动作客户端应在主动退出前取消仍在执行的目标并确认终态。若客户端异常退出，控制器可能继续执行已提交的轨迹，切换来源前须核对实测运动状态。
+暂停或双侧目标超过 `target_timeout`（默认 0.5 s）时，IK 向两侧 JTC 各发一个七轴保持点，然后停止发布。若仍使能，双手恢复跟踪后可重新接管。要切到其他来源，先暂停 VR 并确认 `/vr/active=false`。动作客户端应在主动退出前取消仍在执行的目标并确认终态。若客户端异常退出，控制器可能继续执行已提交的轨迹，切换来源前须核对实测运动状态。
 
 ### VR 话题
 
@@ -119,10 +118,10 @@ IK 默认暂停。右手 **B** 通过 `/vr/webxr/toggle` 切换使能。两侧 J
 
 | 话题 | 消息类型 | 含义 | QoS |
 | --- | --- | --- | --- |
-| `/vr/{source}/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | 每侧末端位姿和夹爪目标 | BEST_EFFORT |
+| `/vr/{source}/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | 每侧腕部目标位姿 | BEST_EFFORT |
 | `/vr/right/a`、`/vr/right/b`、`/vr/left/x`、`/vr/left/y` | `std_msgs/Bool` | 对应按键是否按下 | BEST_EFFORT |
 | `/vr/{side}/joystick_x`、`/vr/{side}/joystick_y` | `std_msgs/Float32` | 摇杆两轴 | BEST_EFFORT |
-| `/vr/{side}/grip` | `std_msgs/Float32` | 手柄侧握值，夹爪由扳机控制 | BEST_EFFORT |
+| `/vr/{side}/grip` | `std_msgs/Float32` | 手柄侧握值 | BEST_EFFORT |
 | `/vr/enable_request` | `std_msgs/Bool` | 终端向 IK 请求使能或暂停 | RELIABLE、VOLATILE |
 | `/vr/enable` | `std_msgs/Bool` | IK 发布实际使能状态 | RELIABLE、TRANSIENT_LOCAL |
 | `/vr/active` | `std_msgs/Bool` | IK 发布当前跟踪状态 | RELIABLE、TRANSIENT_LOCAL |
@@ -193,12 +192,12 @@ ros2 run tf2_ros tf2_echo base_footprint vr_right_target
 
 ## 5. 护理动作
 
-阻抗模式下运行 `ros2 run openarm_care_motions care_motion_player wave`。语音应用调用同一播放器，向两侧 JTC 和夹爪控制器发布指令。参数、进场与取消见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
+阻抗模式下运行 `ros2 run openarm_care_motions care_motion_player wave`。语音应用调用同一播放器，向两侧 JTC发布指令。参数、进场与取消见[护理动作说明](CARE_MOTIONS.zh-CN.md#假硬件播放与预览)。
 
 ## 6. 运行时检查
 
 ```bash
-ros2 control list_controllers                        # 7 个 active
+ros2 control list_controllers                        # 5 个 active
 ros2 control list_controllers --chained-interfaces   # 查看 JTC 到 MIT 的链式接口
 ros2 topic hz /left_joint_trajectory_controller/joint_trajectory         # 遥操作时的参考频率
 ros2 topic echo /left_mit_controller/controller_state --once

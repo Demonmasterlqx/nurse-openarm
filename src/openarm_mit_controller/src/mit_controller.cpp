@@ -41,11 +41,11 @@ using LifecycleState = rclcpp_lifecycle::State;
 using Handle = hardware_interface::CommandInterface;
 constexpr size_t kJoints = 7;
 
-KDL::RigidBodyInertia ClosedGripperInertia(const KDL::TreeElement& link) {
+KDL::RigidBodyInertia SubtreeInertiaAtZero(const KDL::TreeElement& link) {
   auto inertia = link.segment.getInertia();
   for (const auto& child : link.children) {
-    const auto& finger = child->second;
-    inertia = inertia + finger.segment.pose(0.0) * ClosedGripperInertia(finger);
+    const auto& body = child->second;
+    inertia = inertia + body.segment.pose(0.0) * SubtreeInertiaAtZero(body);
   }
   return inertia;
 }
@@ -171,7 +171,7 @@ bool MitController::ConfigureDynamics() {
     upper_[index++] = limits->upper;
   }
 
-  chain.segments.back().setInertia(ClosedGripperInertia(tree.getSegment(params_.tip_link)->second));
+  chain.segments.back().setInertia(SubtreeInertiaAtZero(tree.getSegment(params_.tip_link)->second));
   dynamics_.emplace(chain);
   return true;
 }

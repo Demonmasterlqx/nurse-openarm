@@ -98,11 +98,11 @@ def main():
             if entry is not None:
                 check.check_path(entry, "gesture", entry=True, tcp_accel_limit=2.0)
             metrics = check.check_path(body, "gesture", tcp_accel_limit=2.0)
-            log("validated", aperture_m=body.spline(0)[14:].tolist(), **metrics)
+            log("validated", **metrics)
 
         with TemporaryDirectory() as tmp, SingleThreadedExecutor(context=node.context) as executor:
             executor.add_node(node)
-            io = Controllers(node, executor, arms_only=True)
+            io = Controllers(node, executor, require_controllers=True)
             directory = args.scores or Path(tmp)
             directory.mkdir(parents=True, exist_ok=True)
             prepared = {}

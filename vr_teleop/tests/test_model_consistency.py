@@ -112,7 +112,9 @@ def test_model_consistency():
     urdf = load_urdf()
     kin = kin_for()
     model = kin.setup.model
-    assert model.nu == 16
+    assert model.nu == 14
+    wheels = {f"{end}_{side}_wheel_joint" for end in ("front", "rear") for side in SIDES}
+    assert {model.joint(i).name for i in range(model.njnt)} == wheels | set(JOINTS["right"] + JOINTS["left"])
     for side in SIDES:
         arm = UrdfArm(urdf, side)
         np.testing.assert_allclose(
@@ -120,13 +122,10 @@ def test_model_consistency():
         )
         for name, bounds in zip(JOINTS[side], arm.limits, strict=True):
             np.testing.assert_array_equal(model.joint(name).range, bounds)
-            ctrl = (
-                name.removeprefix("openarm_").replace("finger_joint1", "finger1")
-                + "_ctrl"
-            )
+            ctrl = name.removeprefix("openarm_") + "_ctrl"
             np.testing.assert_array_equal(model.actuator(ctrl).ctrlrange, bounds)
         errors = []
-        for q in rng.uniform(*arm.limits.T, size=(200, 8)):
+        for q in rng.uniform(*arm.limits.T, size=(200, 7)):
             actual = kin.fk(side, q)
             expected = arm.fk(q)
             rotations = Rotation.from_quat(

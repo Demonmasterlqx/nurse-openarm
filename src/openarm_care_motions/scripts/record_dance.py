@@ -12,10 +12,9 @@ from rclpy.qos import qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64
 from trajectory_msgs.msg import JointTrajectory
 
-from openarm_mit_bringup.robot_model import FINGERS, JOINTS, SIDES
+from openarm_mit_bringup.robot_model import JOINTS, SIDES
 
 
 def main():
@@ -35,9 +34,9 @@ def main():
         stamp = Time.from_msg(msg.header.stamp).nanoseconds
         if stamps and stamp < stamps[-1] + 10_000_000:
             return
-        ix = [msg.name.index(n) for n in JOINTS + FINGERS]
+        ix = [msg.name.index(n) for n in JOINTS]
         q.append([msg.position[i] for i in ix])
-        v.append([msg.velocity[i] for i in ix[:14]])
+        v.append([msg.velocity[i] for i in ix])
         stamps.append(stamp)
         if len(stamps) == 1:
             print("Recording /joint_states", flush=True)
@@ -61,18 +60,7 @@ def main():
 
         return receive
 
-    fingers = []
-
-    def record_finger(side):
-        def receive(msg, info):
-            fingers.append(dict(side=side, source_ns=info["source_timestamp"], position=msg.data))
-
-        return receive
-
     for side in SIDES:
-        node.create_subscription(
-            Float64, f"/{side}_gripper_controller/reference", record_finger(side), 10
-        )
         node.create_subscription(
             JointTrajectory,
             f"/{side}_joint_trajectory_controller/joint_trajectory",
@@ -83,9 +71,8 @@ def main():
         while recording:
             rclpy.spin_once(node, timeout_sec=0.1)
     finally:
-        args.output.with_suffix(".fingers.json").write_text(json.dumps(fingers))
         args.output.with_suffix(".commands.json").write_text(json.dumps(commands, indent=2))
-        np.savez_compressed(args.output, stamp_ns=stamps, q=q, v=v, names=JOINTS + FINGERS)
+        np.savez_compressed(args.output, stamp_ns=stamps, q=q, v=v, names=JOINTS)
         print(f"Saved {len(stamps)} samples to {args.output}")
         node.destroy_node()
         rclpy.shutdown()

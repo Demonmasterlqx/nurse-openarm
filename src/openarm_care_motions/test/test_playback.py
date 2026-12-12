@@ -16,9 +16,9 @@ class Plant:
         self.ns = 1_000_000_000
         self.clock = SimpleNamespace(now=lambda: Time(nanoseconds=self.ns))
         monkeypatch.setattr(executor, "monotonic", lambda: self.ns * 1e-9)
-        self.commands, self.fingers, self.updates = [], [], []
+        self.commands, self.updates = [], []
         self.feedback_problem = "no fresh /joint_states"
-        self.current = np.zeros(16)
+        self.current = np.zeros(14)
         self.velocity = np.zeros(14)
         self.frames = load(name, side="left")
         self.name, self.speed = name, speed
@@ -51,9 +51,6 @@ class Plant:
         assert len(msgs) == 2 and msgs[0].header == msgs[1].header
         assert all(len(m.joint_names) == 7 for m in msgs)
         self.commands.append((self.ns, start.nanoseconds, path))
-
-    def finger(self, side, value):
-        self.fingers.append((self.ns, side, value))
 
     def run(self):
         executor.Playback(self, self.updates.append, self.canceled).run(
@@ -92,7 +89,7 @@ def test_single_arm_blocks_body_until_timeout(monkeypatch, fault):
 
 
 def test_both_arms_confirm_entry_before_half_speed_body(monkeypatch):
-    plant = Plant(monkeypatch, name="handover", speed=0.5)
+    plant = Plant(monkeypatch, name="salute", speed=0.5)
 
     def delayed(sample):
         _, start, path = plant.commands[0]
@@ -105,16 +102,12 @@ def test_both_arms_confirm_entry_before_half_speed_body(monkeypatch):
     (_, start, entry), (published, body_start, body) = plant.commands
     assert published >= start + round(entry.times[-1] * 1e9) + 200_000_000
     assert body_start > published and body.times[-1] == pytest.approx(2 * plant.frames[-1]["time"])
-    assert any(
-        side == 0 and value == 0.044 and stamp > body_start
-        for stamp, side, value in plant.fingers
-    )
 
 
 def test_entry_boundary_and_body_motion_evidence(monkeypatch):
     plant = Plant(monkeypatch)
     first = plant.frames[0]
-    plant.current[:] = first["left"] + first["right"] + first["grippers"]
+    plant.current[:] = first["left"] + first["right"]
     plant.current[2] += 0.1
     plant.velocity[13] = -0.1
     fixed = plant.current.copy()
@@ -145,4 +138,4 @@ def test_cancel_replaces_future_or_running_phase(monkeypatch, phase, delay):
         plant.run()
     assert len(plant.commands) == phase + 2 and plant.commands[-1][1] == 0
     assert plant.updates[-1].phase == "stopping"
-    assert {side for _, side, _ in plant.fingers[-2:]} == {0, 1}
+    assert plant.commands[-1][2].spline(0).shape == (14,)

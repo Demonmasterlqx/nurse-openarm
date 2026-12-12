@@ -22,7 +22,7 @@ def test_score_and_motion_share_beats(number, safety, tmp_path):
     dance = DANCES[number]
     path = generate(frames(number))
     q, v, a = path.sample([0, path.times[-1]])
-    np.testing.assert_array_equal(q, np.tile(np.r_[MIRROR * REST, REST, 0, 0], (2, 1)))
+    np.testing.assert_array_equal(q, np.tile(np.r_[MIRROR * REST, REST], (2, 1)))
     np.testing.assert_allclose([v, a], 0, atol=1e-11)
     assert safety.check_path(path, "gesture", tcp_accel_limit=2.0)["contacts"] == 0
     rate, pcm = wavfile.read(write_score(number, tmp_path))
@@ -83,28 +83,22 @@ def test_music_starts_only_at_measured_entry(arrives, monkeypatch):
         assert not starts and len(plant.commands) == 1
 
 
-def test_validate_with_measured_aperture_before_dispatch(monkeypatch, safety):
+def test_validate_measured_entry_and_body_before_dispatch(monkeypatch, safety):
     plant = Plant(monkeypatch)
     keys = frames("01")
-    plant.current[14:] = [0.044, 0.026]
-
     def validate(body, entry):
         for path in (entry, body):
-            np.testing.assert_allclose(
-                path.spline(path.times)[:, 14:], np.tile([0.044, 0.026], (len(path.times), 1))
-            )
+            assert path.spline(0).shape == (14,)
             safety.check_path(path, "gesture", entry=path is entry, tcp_accel_limit=2.0)
 
     playback = Playback(plant, plant.updates.append, plant.canceled, validate=validate)
     playback.run_profile(keys, "gesture", 0.5)
     assert plant.commands[-1][2].times[-1] == 60
-    # At this forearm crossing the closed fingers clear. Opening them produces real mesh contact.
-    pose = np.array([0.5, 0.0, -0.60289855, 1.8, 0.0, 0.0, 0.0])
+    pose = np.array([0.5, 0.0, -1.0, 1.8, 0.0, 0.0, 0.0])
     for key in keys:
         key.update(right=pose.tolist(), left=(pose * MIRROR).tolist())
-    assert safety.check_path(generate(keys), "gesture")["contacts"] == 0
     plant.commands.clear()
-    with pytest.raises(ValueError, match="collision.*finger / .*finger"):
+    with pytest.raises(ValueError, match="collision"):
         playback.run_profile(keys, "gesture", 1.0)
     assert not plant.commands
 
@@ -148,7 +142,7 @@ def test_recorder_cannot_substitute_for_controller():
     endpoints = {side: [recorder] for side in ("left", "right")}
     matched = 1
     io = SimpleNamespace(
-        fingers=[],
+        require_controllers=True,
         arms=[
             SimpleNamespace(
                 topic_name=side,

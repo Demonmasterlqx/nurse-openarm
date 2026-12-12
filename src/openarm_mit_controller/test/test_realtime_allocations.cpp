@@ -151,7 +151,6 @@ class ControllerAllocations : public ::testing::Test {
         EXPECT_NE(response->message.find(controller->get_lifecycle_id() == State::PRIMARY_STATE_ACTIVE ? "JTC" : "active"), std::string::npos);
     };
 
-    // Inverse dynamics on the full tree keeps the two finger branches separate.
     KDL::Tree tree;
     ASSERT_TRUE(kdl_parser::treeFromFile(TEST_URDF, tree));
     KDL::TreeIdSolver_RNE full_tree(tree, KDL::Vector(0, 0, -9.81));
@@ -252,7 +251,7 @@ class ControllerAllocations : public ::testing::Test {
     EXPECT_EQ(ctl->count_publishers(topic), 0u);
   }
 
-  void CheckClosedGripperGravity() {
+  void CheckFixedHandGravity() {
     const auto node = controller->get_node();
     ASSERT_TRUE(node->set_parameters_atomically({{"gravity_scale", 1.0}, {"friction_scale", 0.0},
         {"friction_static_scale", 0.0}, {"coriolis_scale", 0.0}, {"inertia_scale", 0.0}}).successful);
@@ -301,7 +300,7 @@ class ControllerAllocations : public ::testing::Test {
 
 TEST_F(ControllerAllocations, SubscriberUpdates) { CheckUpdates(false); }
 TEST_F(ControllerAllocations, ChainedUpdates) { CheckUpdates(true); }
-TEST_F(ControllerAllocations, GravityIncludesClosedFingers) { CheckClosedGripperGravity(); }
+TEST_F(ControllerAllocations, GravityIncludesFixedHand) { CheckFixedHandGravity(); }
 
 TEST_F(ControllerAllocations, RejectsNonfiniteParameterBatchAndRetainsCommands) {
   const auto node = controller->get_node();

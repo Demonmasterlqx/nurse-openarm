@@ -58,7 +58,6 @@ def frames(number):
                 stop=stop,
                 right=list(right),
                 left=list(MIRROR * (right if left is None else left)),
-                grippers=[0.0, 0.0],
             )
         )
 

@@ -24,7 +24,7 @@ _POSE_STRUCT_TYPE = pa.struct({"pose": pa.list_(pa.float32())})
 
 
 def build_pose_output(pose):
-    """Wrap a scalar-first pose, optionally followed by a gripper position."""
+    """Wrap a scalar-first pose."""
     return pa.array([{"pose": pose}], type=_POSE_STRUCT_TYPE)
 
 

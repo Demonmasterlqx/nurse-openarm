@@ -14,12 +14,10 @@ from _openarm_collision import CollisionMeshes
 from .motion_clients import SIDES, fresh
 
 JOINTS = [f"openarm_{s}_joint{i}" for s in SIDES for i in range(1, 8)]
-FINGERS = [f"openarm_{s}_finger_joint1" for s in SIDES]
 
 
 POSE_TOLERANCE = 0.01  # rad, care motion arm position tolerance
 STOPPED_SPEED = 0.05  # rad/s, JTC stopped velocity tolerance
-FINGER_TOLERANCE = 0.003  # m, care motion start tolerance
 
 
 def joint_values(names, values, required):
@@ -34,18 +32,16 @@ def joint_values(names, values, required):
 
 
 def positions(msg):
-    return joint_values(msg.name, msg.position, JOINTS + FINGERS)
+    return joint_values(msg.name, msg.position, JOINTS)
 
 
-def resting_positions(msg, now, finger_speed=None):
+def resting_positions(msg, now):
     if not fresh(msg, now):
         raise ValueError("stale /joint_states")
     q = positions(msg)
-    velocity = joint_values(msg.name, msg.velocity, JOINTS + FINGERS)
-    if max(abs(velocity[:14])) > STOPPED_SPEED:
+    velocity = joint_values(msg.name, msg.velocity, JOINTS)
+    if max(abs(velocity)) > STOPPED_SPEED:
         raise ValueError("arm is moving")
-    if finger_speed is not None and max(abs(velocity[14:])) > finger_speed:
-        raise ValueError("finger is moving")
     return q
 
 
@@ -82,7 +78,7 @@ class Model:
             package = get_package_share_path("nursing_openarm_model")
             xml = (package / "urdf/nursing_openarm.urdf").read_text()
         self.root = ET.fromstring(xml)
-        names = JOINTS + FINGERS
+        names = JOINTS
         self.chains = {}
         for j in self.root.findall("joint"):
             name, kind = j.get("name"), j.get("type")

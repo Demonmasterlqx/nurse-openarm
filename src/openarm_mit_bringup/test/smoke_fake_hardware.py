@@ -18,10 +18,10 @@ from rclpy.parameter import Parameter
 from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64, String
+from std_msgs.msg import String
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
-from smoke_common import controllers, result, run_smoke, service, until, wait_for_chain
+from smoke_common import check_fake_face, controllers, result, run_smoke, service, until, wait_for_chain
 
 
 MIT = 'left_mit_controller'
@@ -31,6 +31,7 @@ JOINTS = [f'openarm_left_joint{i}' for i in range(1, 8)]
 
 def check(node):
     listing = wait_for_chain(node)
+    check_fake_face(node)
     for side in ('left', 'right'):
         assert not node.get_publishers_info_by_topic(f'/{side}_mit_controller/reference')
     switching = service(node, SwitchController, '/controller_manager/switch_controller')
@@ -89,9 +90,10 @@ def check(node):
     jtc_error = []
 
     def read_jtc_error(msg):
-        jtc_error[:] = msg.error.positions
+        jtc_error[:] = [ref - actual for ref, actual in zip(msg.reference.positions, msg.feedback.positions)]
 
     node.create_subscription(JointTrajectoryControllerState, f'/{JTC}/controller_state', read_jtc_error, 1)
+    topic = node.create_publisher(JointTrajectory, f'/{JTC}/joint_trajectory', 1)
     client = ActionClient(node, FollowJointTrajectory, f'/{JTC}/follow_joint_trajectory')
     assert client.wait_for_server(timeout_sec=5)
     offset = [0.0, 0.0, 0.0, 0.04, 0.0, 0.0, 0.0]
@@ -101,8 +103,10 @@ def check(node):
     assert handle.accepted
     action = result(node, handle.get_result_async())
     assert action.result.error_code == FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
-    # Re-establish an offset reference after JTC has aborted its action.
-    topic = node.create_publisher(JointTrajectory, f'/{JTC}/joint_trajectory', 1)
+    # Let the abort's measured hold take effect before sending the new offset.
+    jtc_error.clear()
+    until(node, 'JTC holding measured pose after abort', lambda:
+          len(jtc_error) == 7 and abs(jtc_error[3]) < 1e-6)
     until(node, 'JTC topic connected', lambda: topic.get_subscription_count())
     topic.publish(displacement.trajectory)
     until(node, 'JTC reference displaced from gravity feedback', lambda:
@@ -163,18 +167,6 @@ def check(node):
     assert result(node, handle.cancel_goal_async()).goals_canceling
     assert result(node, handle.get_result_async()).status == GoalStatus.STATUS_CANCELED
 
-    gripper = '/right_gripper_controller'
-    state_fields = {}
-    node.create_subscription(DynamicJointState, gripper + '/controller_state',
-                             lambda msg: state_fields.update(zip(msg.interface_values[0].interface_names,
-                                                                 msg.interface_values[0].values)), 1)
-    finger_ref = node.create_publisher(Float64, gripper + '/reference', 1)
-    until(node, 'gripper reference subscription', lambda: finger_ref.get_subscription_count() == 1)
-    endpoint, error, kp = 0.044, 0.0036, 15.0
-    finger_ref.publish(Float64(data=2 * endpoint))
-    until(node, 'gripper reaches its URDF limit', lambda: state_fields.get('goal') == endpoint
-          and state_fields['kp'] == kp and state_fields['allowed_error'] == error
-          and abs(state_fields['feedback/position'] - endpoint) < 1e-6)
     fixtures = []
     for side, elbow in [('left', .25), ('right', .35)]:
         arm = ActionClient(node, FollowJointTrajectory, f'/{side}_joint_trajectory_controller/follow_joint_trajectory')
@@ -187,22 +179,16 @@ def check(node):
     for side, future in fixtures:
         outcome = result(node, future)
         assert outcome.status == GoalStatus.STATUS_SUCCEEDED, (side, outcome.result)
-    left_finger = node.create_publisher(Float64, '/left_gripper_controller/reference', 1)
-    until(node, 'left gripper fixture subscriber', lambda: left_finger.get_subscription_count())
-    left_finger.publish(Float64(data=endpoint))
-    fingers = [f'openarm_{s}_finger_joint1' for s in ('left', 'right')]
-    until(node, 'both arms and grippers at a nonzero pose', lambda:
-          abs(measured[JOINTS[3]] - .25) < 1e-5 and abs(measured['openarm_right_joint4'] - .35) < 1e-5
-          and abs(measured[fingers[0]] - endpoint) < 1e-5
-          and abs(measured[fingers[1]] - endpoint) < 1e-5)
-    initial = {j: measured[j] for j in (JOINTS[3], 'openarm_right_joint4', *fingers)}
+    until(node, 'both arms at a nonzero pose', lambda:
+          abs(measured[JOINTS[3]] - .25) < 1e-5 and abs(measured['openarm_right_joint4'] - .35) < 1e-5)
+    initial = {j: measured[j] for j in (JOINTS[3], 'openarm_right_joint4')}
     subprocess.run(['ros2', 'run', 'openarm_mit_bringup', 'openarm_home'], check=True, timeout=30)
     ok, sample = wait_for_message(JointState, node, '/joint_states', time_to_wait=2., qos_profile=qos_profile_sensor_data)
     assert ok, 'Missing measured pose after homing'
     homed = dict(zip(sample.name, sample.position))
     for joint, position in initial.items():
         assert abs(homed[joint]) < abs(position), (joint, position, homed[joint])
-    print('PASS: both arms and grippers moved toward zero', flush=True)
+    print('PASS: both arms moved toward zero', flush=True)
 
     switch_debug_route(node, 'direct')
     teleop = controllers(node, listing)
@@ -210,7 +196,6 @@ def check(node):
         mit = teleop[side + '_mit_controller']
         assert mit.state == 'active' and not mit.is_chained
         assert teleop[side + '_joint_trajectory_controller'].state == 'inactive'
-        assert teleop[side + '_gripper_controller'].state == 'active'
     direct = node.create_publisher(JointTrajectoryPoint, f'/{MIT}/reference', 1)
     until(node, 'direct reference subscription', lambda: direct.get_subscription_count() == 1)
     switch_mode(node, 'gravity')

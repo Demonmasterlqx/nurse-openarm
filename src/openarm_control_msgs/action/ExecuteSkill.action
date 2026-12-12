@@ -6,8 +6,6 @@
 # Skills (V1, MoveIt-planned):
 #   pose_home      both or one arm to the SRDF group state "home"
 #   pose_hands_up  both or one arm to the SRDF group state "hands_up"
-#   gripper_open   gripper to its SRDF "open" state
-#   gripper_close  gripper to its SRDF "closed" state
 
 string skill_name
 string side          # left | right | both

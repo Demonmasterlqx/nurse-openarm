@@ -57,7 +57,6 @@ class _FakeTransport:
 def node(monkeypatch):
     fake = _FakeNode()
     monkeypatch.setattr(main, "node", fake)
-    monkeypatch.setattr(main, "_finger_travel", lambda side: 0.044)
     monkeypatch.setattr(main, "webrtc_server", _FakeTransport())
     return fake
 
@@ -231,23 +230,27 @@ def _hand_frame(sequence=1):
     }
 
 
-@pytest.mark.parametrize("trigger", [0.0, 0.5, 1.0])
-def test_parallel_link_aim_and_opening(node, trigger):
+@pytest.mark.parametrize("trigger", [None, 0.0, 0.5, 1.0])
+def test_wrist_aim_is_independent_of_trigger(node, trigger):
     state = main._ConnectionState()
-    main._process_frame(
-        dict(_hand_frame(), trigger_right=trigger, trigger_left=trigger), state
-    )
+    frame = _hand_frame()
+    for side in ("right", "left"):
+        if trigger is None:
+            del frame[f"trigger_{side}"]
+        else:
+            frame[f"trigger_{side}"] = trigger
+    main._process_frame(frame, state)
     main._publish_poses(state)
     for side in ("right", "left"):
         pose = node.value(f"pose_{side}")[0].as_py()["pose"]
         rotation = main.Rotation.from_quat(pose[4:7] + [pose[3]])
-        # With a neutral aim, hand +z points forward and the opening axis +y points right.
+        # With a neutral aim, hand +z points forward and hand +y points right.
         np.testing.assert_allclose(rotation.apply([0, 0, 1]), [1, 0, 0], atol=1e-6)
         np.testing.assert_allclose(rotation.apply([0, 1, 0]), [0, -1, 0], atol=1e-6)
-        assert pose[7] == pytest.approx(0.044 * (1 - trigger))
+        assert len(pose) == 7
 
 
-@pytest.mark.parametrize("missing", ["pose_right", "trigger_right", "pose_reference"])
+@pytest.mark.parametrize("missing", ["pose_right", "pose_reference"])
 def test_invalid_target_suspends_and_recovers(node, monkeypatch, missing):
     clock = [1.0]
     monkeypatch.setattr(main.time, "perf_counter", lambda: clock[0])

@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
   options.arguments({"--ros-args", "--params-file", argv[1]});
   controller_manager::ControllerManager manager(executor, urdf, false, "controller_manager", "", options);
   const std::vector<std::string> names{"joint_state_broadcaster", "left_mit_controller", "right_mit_controller",
-      "left_gripper_controller", "right_gripper_controller", "left_joint_trajectory_controller", "right_joint_trajectory_controller"};
+      "left_joint_trajectory_controller", "right_joint_trajectory_controller"};
   using controller_interface::return_type;
   for (const auto& name : names) {
     if (!manager.load_controller(name) || manager.configure_controller(name) != return_type::OK) return 1;

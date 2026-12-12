@@ -21,7 +21,7 @@ def test_ik_process_exits_zero_during_joint_feedback(signum):
     rclpy.init()
     node = rclpy.create_node("vr_shutdown_test")
     pub = node.create_publisher(JointState, "/joint_states", LATEST)
-    msg = JointState(name=sum((JOINTS[s] for s in SIDES), []), position=[0.0] * 16)
+    msg = JointState(name=sum((JOINTS[s] for s in SIDES), []), position=[0.0] * 14)
     active = []
     node.create_subscription(Bool, "/vr/active", active.append, LATCHED)
     executable = Path(get_package_prefix("openarm_vr_ik")) / "lib/openarm_vr_ik/ik_node"

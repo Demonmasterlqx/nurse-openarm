@@ -23,8 +23,6 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 SKILLS = {
     "pose_home": ("arm", "home"),
     "pose_hands_up": ("arm", "hands_up"),
-    "gripper_open": ("gripper", "open"),
-    "gripper_close": ("gripper", "closed"),
 }
 Result = ExecuteSkill.Result
 MOVEIT_CODES = {getattr(MoveItErrorCodes, name): name for name in dir(MoveItErrorCodes)
@@ -49,7 +47,7 @@ def valid_goal(req):
 
 
 def move_goal(group, joints, scale):
-    tolerance = 1e-3 if group.endswith("_arm") else 1e-4
+    tolerance = 1e-3
     goal = MoveGroup.Goal()
     request = goal.request
     request.group_name = group

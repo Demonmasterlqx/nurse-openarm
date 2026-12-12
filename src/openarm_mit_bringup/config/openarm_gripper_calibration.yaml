@@ -1,7 +1,0 @@
-# Override the breakaway compensation only on grippers selected for calibration.
-/**/left_gripper_controller:
-  ros__parameters:
-    friction_breakaway: 0.0
-/**/right_gripper_controller:
-  ros__parameters:
-    friction_breakaway: 0.0

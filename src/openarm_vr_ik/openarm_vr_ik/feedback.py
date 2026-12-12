@@ -12,7 +12,7 @@ from rclpy.node import Node
 from sensor_msgs.msg import JointState
 from std_msgs.msg import String
 
-from .mapping import JOINTS, SIDES, Gripper
+from .mapping import JOINTS, SIDES
 from .qos import LATCHED, LATEST
 
 
@@ -27,7 +27,7 @@ def kinematics_from_description(robot, ik_params=None):
     setup = ArmSetup()
     # The IK solver snapshots the model limits at construction.
     for side in SIDES:
-        for name in JOINTS[side][:7]:
+        for name in JOINTS[side]:
             limit = robot.find(f"joint[@name='{name}']/limit")
             bounds = (float(limit.attrib["lower"]), float(limit.attrib["upper"]))
             setup.model.joint(name).range[:] = bounds
@@ -52,26 +52,17 @@ class ArmNode(Node):
         return args
 
     def configure_feedback(self, ik_params=None):
-        self.grippers = {}
+        self.kin = None
         self.measured_at = -float("inf")
         self.feedback_timeout = self.parameter("feedback_timeout", 0.1)
         if not np.isfinite(self.feedback_timeout) or self.feedback_timeout <= 0:
             raise ValueError("feedback_timeout must be finite and positive")
 
         def description(msg):
-            if self.grippers:
+            if self.kin is not None:
                 return
             robot = ElementTree.fromstring(msg.data)
             self.kin = kinematics_from_description(robot, ik_params)
-            for side in SIDES:
-                limit = robot.find(f"joint[@name='{JOINTS[side][-1]}']/limit")
-                endpoint = max(
-                    (float(limit.attrib[k]) for k in ("lower", "upper")), key=abs
-                )
-                self.grippers[side] = Gripper(
-                    max(self.kin.setup.model.joint(JOINTS[side][-1]).range, key=abs),
-                    endpoint,
-                )
 
         self.create_subscription(
             String,
@@ -90,7 +81,7 @@ class ArmNode(Node):
         received = time.monotonic()
         sample = stamp_ns(msg.header.stamp)
         age = (self.get_clock().now().nanoseconds - sample) * 1e-9
-        if not self.grippers:
+        if self.kin is None:
             return
         values = dict(zip(msg.name, msg.position))
         if not all(name in values for side in SIDES for name in JOINTS[side]):
@@ -100,8 +91,5 @@ class ArmNode(Node):
             self.measured_at = -float("inf")
             self.measurement(None)
             return
-        for row, side in zip(q, SIDES):
-            row[7] = self.grippers[side].to_ik(row[7])
-        self.measured_stamp = sample
         self.measured_at = received - age
         self.measurement(q)

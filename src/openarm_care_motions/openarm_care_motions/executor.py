@@ -11,7 +11,6 @@ from scipy.interpolate import BPoly
 
 from openarm_mit_bringup.motion_clients import common_start
 from openarm_mit_bringup.robot_model import POSE_TOLERANCE, STOPPED_SPEED
-from .motion_io import finger_events
 from .trajectory import ACTION_PROFILES, JOINTS, LIMITS, SIDES, Trajectory, generate
 
 ENTRY_POSITION = 0.1  # rad
@@ -22,14 +21,12 @@ ARRIVAL_GRACE = 1.0  # seconds after the scheduled endpoint
 def stop_segment(path: Trajectory, t: float, profile: str) -> Trajectory:
     """Controlled stop from the sampled state of `path` at time t.
 
-    Match (q, v, a) at t for the 14 arm joints, ending at v = a = 0. Hold
-    both fingers at their sampled positions and stop issuing finger targets.
+    Match (q, v, a) at t for the 14 arm joints, ending at v = a = 0.
     Choose the shortest 0.05 s increment (at least 0.3 s) that bounds peak
     acceleration by the greater of the profile limit and initial acceleration.
     """
     q, v, a = path.sample(t)
-    v[14:] = a[14:] = 0
-    limit = max(LIMITS[profile].acceleration, abs(a[:14]).max())
+    limit = max(LIMITS[profile].acceleration, abs(a).max())
     # Cubic velocity blends v and a to zero. Its quadratic acceleration
     # takes its extrema at the endpoints and at most one interior vertex.
     for steps in count(6):
@@ -44,7 +41,7 @@ def stop_segment(path: Trajectory, t: float, profile: str) -> Trajectory:
             1,
         )
         peak = abs(a + vertex * (linear + vertex * quadratic))
-        if peak[:14].max() <= limit:
+        if peak.max() <= limit:
             end = q + duration * v / 2 + duration**2 * a / 12
             zero = np.zeros_like(v)
             times = np.array([0.0, duration])
@@ -69,7 +66,7 @@ class PlaybackUnconfirmed(TimeoutError):
 
 
 def arrival_error(measured, velocity, target, position_limit, speed_limit):
-    error = abs(measured[:14] - target[:14])
+    error = abs(measured - target)
     joint = np.argmax(error)
     if error[joint] > position_limit:
         return f"{JOINTS[joint]} position error {error[joint]:.4f} rad"
@@ -108,8 +105,6 @@ class Playback:
     def run_profile(self, frames, profile, speed):
         self.profile = profile
         _, current, velocity = self.ready_sample()
-        if self.validate is not None:
-            frames = [dict(frame, grippers=current[14:].tolist()) for frame in frames]
         body = generate(frames, speed)
         self.last_positions = current
         first = body.spline(0)
@@ -133,9 +128,9 @@ class Playback:
             _, measured, velocity = self.ready_sample()
             expected = path.spline(0)
             reason = arrival_error(measured, velocity, expected, ENTRY_POSITION, ENTRY_SPEED)
-            if reason or max(abs(measured[14:] - expected[14:])) > 0.0001:
+            if reason:
                 raise PlaybackUnconfirmed(
-                    f"pose changed before {phase}: {reason or 'gripper aperture'}"
+                    f"pose changed before {phase}: {reason}"
                 )
         start = (
             self.on_body_start()
@@ -155,15 +150,11 @@ class Playback:
             # Submission missed its deadline. Replace either pending arm at its measured pose.
             self.stop(path, 0.0, offset / self.total)
             raise
-        events = iter(finger_events(path))
-        event = next(events, None)
         target = path.spline(duration)
         # Every checked-in gesture returns to rest. Observe an excursion on each
         # moving arm so an ignored body cannot succeed merely by staying at rest.
-        initial = path.spline(0)[:14].reshape(2, 7)
-        excursion = abs(
-            path.spline(path.times)[:, :14].reshape(-1, 2, 7) - initial
-        ).max(axis=(0, 2))
+        initial = path.spline(0).reshape(2, 7)
+        excursion = abs(path.spline(path.times).reshape(-1, 2, 7) - initial).max(axis=(0, 2))
         moved = (
             excursion <= POSE_TOLERANCE
             if phase == "executing"
@@ -187,19 +178,15 @@ class Playback:
             if monotonic() >= next_report:
                 self.report(Progress(phase, progress, monotonic() - self.origin))
                 next_report = monotonic() + 0.1
-            while event is not None and elapsed >= event[0]:
-                for side, value in event[1]:
-                    io.finger(side, value)
-                event = next(events, None)
             sample = io.observation(now)
             if sample is not None:
                 stamp, q, v = sample
                 self.last_positions = q
                 if stamp >= start:
                     moved |= (
-                        abs(q[:14].reshape(2, 7) - initial).max(axis=1) >= excursion / 2
+                        abs(q.reshape(2, 7) - initial).max(axis=1) >= excursion / 2
                     )
-                if stamp >= end and event is None:
+                if stamp >= end:
                     reason = arrival_error(q, v, target, *limits)
                     if not reason and all(moved):
                         return
@@ -225,8 +212,6 @@ class Playback:
         start = io.clock.now()
         # A zero ROS header stamp means start immediately, even for a short stop.
         io.send_arms(stop, Time(clock_type=start.clock_type))
-        for i, value in enumerate(q[14:]):
-            io.finger(i, value)
         self.report(Progress("stopping", progress, monotonic() - self.origin))
         duration = stop.times[-1]
         end = start + Duration(seconds=duration)

@@ -2,10 +2,12 @@ from contextlib import ExitStack
 from pathlib import Path
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock
+from xml.etree import ElementTree
 
 from launch import LaunchContext
 from launch.actions import OpaqueFunction
+from launch_param_builder import load_xacro
 import pytest
 
 from openarm_mit_bringup import openarm_mode, smoke_common
@@ -14,6 +16,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "launch"))
 from openarm_mit_common import launch_description
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+
+@pytest.mark.parametrize("fake,plugin", [
+    ("true", "mock_components/GenericSystem"), ("false", "openarm_hardware/OpenArmHW"),
+])
+def test_bringup_selects_seven_axes_per_side(fake, plugin):
+    context = LaunchContext()
+    context.launch_configurations["use_fake_hardware"] = fake
+    nodes = Mock(return_value=[])
+    for action in launch_description(nodes, "false").entities:
+        action.execute(context)
+    xacro, mappings, _ = nodes.call_args.args
+    model = ElementTree.fromstring(load_xacro(xacro, mappings))
+    assert len(model.findall("ros2_control")) == 2
+    for side in ("left", "right"):
+        control = model.find(f"ros2_control[@name='openarm_{side}_hardware_interface']")
+        assert control.findtext("hardware/plugin") == plugin
+        assert [joint.get("name") for joint in control.findall("joint")] == [
+            f"openarm_{side}_joint{i}" for i in range(1, 8)
+        ]
+        if fake == "false":
+            assert control.findtext("hardware/param[@name='hand']") == "false"
 
 
 def test_duplicate_can_parameter_fails_before_nodes():
@@ -135,7 +159,6 @@ def test_homing_failure_cancels_submitted_goals(monkeypatch):
             for k in (
                 "_mit_controller",
                 "_joint_trajectory_controller",
-                "_gripper_controller",
             )
         ),
     ]
@@ -150,7 +173,7 @@ def test_homing_failure_cancels_submitted_goals(monkeypatch):
     move = Mock(side_effect=TimeoutError("Homing action result timed out"))
     monkeypatch.setattr(openarm_home, "move_home", move)
     controllers[-1].state = "inactive"
-    with pytest.raises(RuntimeError, match="right_gripper_controller"):
+    with pytest.raises(RuntimeError, match="right_joint_trajectory_controller"):
         openarm_home.home(node, "gravity")
     move.assert_not_called()
     controllers[-1].state = "active"
@@ -177,9 +200,9 @@ def test_home_requires_positions_for_both_arms(monkeypatch):
     actions.send_arm_goals.assert_not_called()
 
 
-def test_home_continues_after_arm_tolerance_abort_and_gripper_stall(monkeypatch):
+def test_home_waits_for_both_arms_after_tolerance_abort(monkeypatch):
     from action_msgs.msg import GoalStatus
-    from control_msgs.action import FollowJointTrajectory, GripperCommand
+    from control_msgs.action import FollowJointTrajectory
     from rclpy.time import Time
     from sensor_msgs.msg import JointState
     from openarm_mit_bringup.robot_model import JOINTS
@@ -199,27 +222,11 @@ def test_home_continues_after_arm_tolerance_abort_and_gripper_stall(monkeypatch)
         result=FollowJointTrajectory.Result(error_code=FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED),
     )
     right_arm.poll.side_effect = [None, left_arm.poll.return_value]
-    left_gripper, right_gripper = Mock(), Mock()
-    stalled = SimpleNamespace(
-        status=GoalStatus.STATUS_SUCCEEDED, result=GripperCommand.Result(stalled=True, reached_goal=False)
-    )
-    left_gripper.poll.side_effect = [None, stalled]
-    right_gripper.poll.return_value = stalled
-
-    def finger(index, target):
-        if index == 0:
-            assert right_arm.poll.call_count == 2
-            return left_gripper
-        assert left_gripper.poll.call_count == 2
-        return right_gripper
-
-    actions.finger.side_effect = finger
     openarm_home.move_home(node, actions)
     right = actions.send_arm_goals.call_args.args[0][1].trajectory
     assert right.points[0].positions[1] == -0.136
     left_arm.poll.assert_called_once_with()
-    assert actions.finger.call_args_list == [call(0, 0.0), call(1, 0.0)]
-    right_gripper.poll.assert_called_once_with()
+    assert right_arm.poll.call_count == 2
 
 
 def test_homing_wait_stops_on_timeout(monkeypatch):
@@ -347,13 +354,13 @@ def test_arm_admission_deadline_and_cleanup(monkeypatch, outcome):
         right.cancel_goal_async.assert_called_once()
 
 
-def test_unanswered_fingers_do_not_block_four_way_cancel(monkeypatch):
+def test_unanswered_arm_does_not_block_peer_cancel(monkeypatch):
     from concurrent.futures import Future
     from openarm_mit_bringup import motion_clients
 
     ctl = motion_clients.ActionClients.__new__(motion_clients.ActionClients)
     ctl.goals = []
-    destinations = [Mock() for _ in range(4)]
+    destinations = [Mock() for _ in range(2)]
     for cancel in destinations:
         action = Mock()
         action.send_goal_async.return_value = Future()

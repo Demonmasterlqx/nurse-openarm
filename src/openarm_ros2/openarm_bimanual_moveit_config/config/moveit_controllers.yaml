@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 # MoveIt uses this configuration for controller management
 
 moveit_controller_manager: moveit_simple_controller_manager/MoveItSimpleControllerManager
@@ -21,8 +20,6 @@ moveit_simple_controller_manager:
   controller_names:
     - left_joint_trajectory_controller
     - right_joint_trajectory_controller
-    - left_gripper_controller
-    - right_gripper_controller
 
   left_joint_trajectory_controller:
     type: FollowJointTrajectory
@@ -46,17 +43,5 @@ moveit_simple_controller_manager:
       - openarm_right_joint5
       - openarm_right_joint6
       - openarm_right_joint7
-    action_ns: follow_joint_trajectory
-    default: true
-  left_gripper_controller:
-    type: FollowJointTrajectory
-    joints:
-      - openarm_left_finger_joint1
-    action_ns: follow_joint_trajectory
-    default: true
-  right_gripper_controller:
-    type: FollowJointTrajectory
-    joints:
-      - openarm_right_finger_joint1
     action_ns: follow_joint_trajectory
     default: true

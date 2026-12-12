@@ -9,26 +9,50 @@
 ## 系统架构
 
 ```mermaid
-flowchart LR
-    camera[头部相机] -->|H264| webxr[WebXR]
-    quest[Quest] <--> webxr
-    webxr --> pub[vr-ros2-pub]
-    pub -->|"/vr/webxr/{side}/target"| ik[openarm_vr_ik]
-    states["/joint_states"] --> ik
-    subgraph bringup [MIT bringup 默认启动]
-        ik -->|关节轨迹| jtc[JTC]
-        jtc --> mit[MIT]
-        ik -->|开度| gripper[夹爪控制器]
-    end
-    home[手动回零] -->|FollowJointTrajectory| jtc
-    care[护理动作] -->|JointTrajectory| jtc
-    skills[技能服务] --> moveit
-    moveit[MoveIt] -->|FollowJointTrajectory| jtc
-    mit --> hw[OpenArmHW]
-    gripper --> hw
+---
+config:
+  flowchart:
+    nodeSpacing: 18
+    rankSpacing: 58
+    padding: 8
+    wrappingWidth: 280
+---
+flowchart TB
+    mic[麦克风] -->|16 kHz PCM| qwen["本机 nurse-conversation<br/>Qwen 适配器"]
+    cloud[Qwen 云端] <-->|WSS| qwen
+    qwen -->|24 kHz PCM| speaker[扬声器]
+    web[Web 操作台] <-->|"文本输入、操作员取消<br/>事件与任务进度流"| agent
+    qwen <-->|工具调用与结果| agent["对话 Agent<br/>ToolRegistry · TaskManager"]
+    agent -.->|按配置启用| resources["本地记忆<br/>护理员 webhook"]
+
+    rgb[头部 RGB 相机] --->|"camera 按需取图<br/>单帧 JPEG"| agent
+    rgb -->|可选 H.264 视频| quest[Quest / WebXR]
+    rgb --> fusion[thermal_fusion]
+    ti[TI2 温度图] --> fusion
+    fusion --> thermal["/thermal_fusion/faces<br/>/thermal_fusion/image/compressed"]
+
+    agent -->|set_face_expression| face["/openarm/face/set_expression"]
+    face -->|"真机 USB 串口<br/>9600 波特<br/>单个 ASCII 字符 0～4"| uno[Arduino Uno]
+    uno --> led[LED 表情屏]
+
+    agent <-->|"wave、salute、cancel<br/>返回动作进度"| care[护理动作播放器]
+    agent -.->|可选演示 move_arm| skill["/openarm/execute_skill"]
+    skill --> moveit[MoveIt]
+    quest -->|左右腕部位姿| ik[VR IK]
+    care -->|JointTrajectory| jtc[左右臂 JTC]
+    ik -->|JointTrajectory| jtc
+    moveit -->|FollowJointTrajectory| jtc
+    jtc -->|1 kHz| mit["左右臂 MIT<br/>每臂七轴，双手固定在腕部"]
+    mit --> real[真机 OpenArmHW / CAN]
+    mit --> fake[假硬件 2 × GenericSystem]
+    real --> states["/joint_states"]
+    fake --> states
+    wheels["底盘模型<br/>四个被动车轮关节"] -.->|显示零位| states
+    states --> feedback["动作反馈<br/>护理播放器、VR IK、MoveIt"]
+    states --> status[Agent 机器人状态]
 ```
 
-每侧七轴的上线入口是 JTC。VR IK 与护理播放器直接发布 `JointTrajectory`，回零和 MoveIt 使用 `FollowJointTrajectory`。JTC 在 1 kHz 控制循环中向同侧 MIT 写入位置、速度和加速度参考。夹爪使用独立控制器。各来源可同时向控制器提交命令，操作者负责协调。发起进程异常退出后，已提交的长轨迹可能继续执行。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md)
+护理动作、VR、手动回零和 MoveIt 共用左右臂 JTC。切换来源前请先结束当前轨迹，发起进程异常退出后，已提交的长轨迹可能继续执行。两个 MIT 启动入口默认同时启动 VR IK 和表情服务。表情驱动沿用 `use_fake_hardware`，真机首次收到有效表情命令时打开 `face_serial_port`（默认 `/dev/ttyACM0`）。独立运行表情驱动时给 bringup 加 `face:=false`。[控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) · [VR 遥操作](vr_teleop/README.md) · [表情服务](src/openarm_face/README.md)
 
 ## 文档
 
@@ -39,7 +63,7 @@ flowchart LR
 | [故障排查](docs/TROUBLESHOOTING.zh-CN.md) | 实际遇到过的问题、现象和处理办法 |
 | [控制框架](docs/CONTROL_FRAMEWORK.zh-CN.md) | 上游控制框架梳理，以及 MIT 前馈控制链的设计 |
 | [实时内核](docs/RT_KERNEL.zh-CN.md) | 内核配置、引导、实时权限和延迟实测 |
-| [VR 遥操作](vr_teleop/README.md) | dataflow、坐标与夹爪约定、头部相机、验收测试 |
+| [VR 遥操作](vr_teleop/README.md) | dataflow、坐标与接管约定、头部相机、验收测试 |
 | [RGB / TI2 融合](src/openarm_thermal_fusion/README.md) | 头部相机共享、模型来源、配对回放；[启动与手动标定](docs/OPERATION.zh-CN.md#3-头部相机预览) |
 | [护理动作](docs/CARE_MOTIONS.zh-CN.md) | 预置护理动作的回放 |
 | [养老院双臂舞会](docs/DANCE_SHOW.zh-CN.md) | 十支舞、原创配乐、连演与录像 |
@@ -49,30 +73,32 @@ flowchart LR
 首次安装请按[安装文档](docs/SETUP.zh-CN.md)构建工作区和 VR 环境；已有工作区拉取整车模型后请按[已有工作区迁移](docs/SETUP.zh-CN.md#已有工作区迁移)刷新安装。各终端均从仓库根目录运行。
 
 ```bash
-# 终端 1 启动控制链和常驻 IK
+# 终端 1 启动假硬件控制链、常驻 IK 和模拟表情服务
 source setup.bash
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true input_source:=scripted
 ```
 
 ```bash
-# 终端 2 启动脚本目标，在另一终端请求 VR 接管
+# 终端 2 验证模拟表情服务，再启动脚本目标
 source setup.bash
+ros2 service call /openarm/face/set_expression openarm_control_msgs/srv/SetFaceExpression '{expression: smile}'
 ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true
 ```
 
 ```bash
+# 终端 3 请求 VR 接管
 source setup.bash
 ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 ```
 
 ## 真机启动
 
-1. 清空双臂的运动空间，再给两臂上电。检查 `can1`、`can0` 均为 UP，并确认每侧 8 个电机都有回包。首次上电或更改参数后，先单臂低增益复测。
+1. 清空双臂的运动空间，再给两臂上电。检查 `can1`、`can0` 均为 UP，并确认每侧 7 个电机都有回包。首次上电或更改参数后，先单臂低增益复测。
 
    ```bash
    ip -br link | grep can
-   openarm-can-health can1 3 8
-   openarm-can-health can0 3 8
+   openarm-can-health can1 3 7
+   openarm-can-health can0 3 7
    ```
 
 2. 在终端 1 启动护理车控制链和 IK。真机须显式传入 `use_fake_hardware:=false`。启动时电机失能，承托好双臂。运行期反馈超时默认失能该侧。
@@ -82,7 +108,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=false
    ```
 
-3. 在终端 2 请求电机使能，确认左右反馈均为 `enabled`，再确认 7 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC 和两侧夹爪）。结束正在执行的轨迹，确认两侧 MIT 均为链式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
+3. 在终端 2 请求电机使能，确认左右反馈均为 `enabled`，再确认 5 个控制器均为 `active`（关节状态广播器、两侧 MIT、两侧 JTC）。结束正在执行的轨迹，确认两侧 MIT 均为链式。用 USB 连接头显，转发端口并启动 WebXR。需要头部视频时将 `webxr` 换成 `webxr_camera`，头显须能通过局域网访问主机。
 
    ```bash
    source setup.bash
@@ -92,7 +118,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    vr_teleop/scripts/run.sh webxr
    ```
 
-4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**，再按右手 **B** 请求使能。移动手柄控制同侧手臂，扳机从释放到按到底对应夹爪从全开到全闭。
+4. 在头显浏览器打开 `https://localhost:8443/`，唤醒两个手柄并点击 **Start**，再按右手 **B** 请求使能。平移、旋转手柄控制同侧腕部的位置和姿态。
 5. 按一次右手 **B** 暂停遥操作，头显会话和视频继续运行。IK 向两侧 JTC 各发一次零速终点后停止输出，此时可执行 MoveIt 轨迹。结束轨迹后，再按一次 **B**，双手目标新鲜时 IK 从实测位置重新接管。关闭系统时先结束 dataflow，承托双臂，执行 `ros2 run openarm_mit_bringup openarm_enable disable` 后再关闭 bringup。
 
 需要 MoveIt 时，在第 2 步选用自带控制链和 IK 的 `openarm_mit_moveit.launch.py`，详见[启动与操作](docs/OPERATION.zh-CN.md#加-moveit)。
@@ -108,10 +134,10 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 
 动力学部分参考 `openarm_teleop` 的 KDL `Dynamics` 类，速度摩擦模型和系数取自 teleop 的 follower 配置。用 `ros2 run openarm_mit_bringup openarm_mode <模式>` 切换模式：
 
-| 模式 | 双臂 | 双夹爪 |
-| --- | --- | --- |
-| `impedance`（默认控制律） | 跟踪当前参考，开启阻抗和各项前馈 | 不变 |
-| `gravity`（拖动示教） | kp=0，小阻尼，只保留重力和速度摩擦前馈 | 不变 |
+| 模式 | 双臂 |
+| --- | --- |
+| `impedance`（默认控制律） | 跟踪当前参考，开启阻抗和各项前馈 |
+| `gravity`（拖动示教） | kp=0，小阻尼，只保留重力和速度摩擦前馈 |
 
 从 gravity 切回 impedance 时，CLI 将链式 JTC 对齐到实测姿态。直发 MIT 只供调试和标定使用。[调试入口与示教](src/openarm_mit_bringup/README.md#调试用-mit-直发)
 
@@ -121,8 +147,9 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 | --- | --- |
 | `src/openarm_mit_controller/` | 可链式的 MIT 前馈控制器插件 |
 | `src/openarm_control_msgs/` | `ExecuteSkill` action、模式切换服务、运动状态与 VR 目标消息 |
+| [`src/openarm_face/`](src/openarm_face/README.md) | Arduino Uno 表情服务与模拟后端 |
 | [`src/openarm_vr_ik/`](src/openarm_vr_ik/README.md) | 随 bringup 启动的双臂 IK、模型参数与可单独启动的脚本目标节点 |
-| `src/openarm_gripper_controller/` | 单关节夹爪：action、流式参考、限速、力限钳位 |
+| `src/openarm_gripper_controller/` | 供配有活动夹爪的其他机型使用的通用控制器 |
 | `src/openarm_mit_bringup/` | 控制器配置、控制链与 IK 的两个 launch 入口（可加 MoveIt）、`openarm_mode` 模式切换、假硬件冒烟测试 |
 | `src/openarm_care_motions/` | 护理动作 topic 播放器与离线预览 |
 | `src/openarm_ros2/` | 上游代码：官方 OpenArmHW 等，加了 `kp`/`kd` 命令接口 |
@@ -141,12 +168,12 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
 
 | 目录 | 相对上游的改动 |
 | --- | --- |
-| `src/openarm_ros2` | 臂和夹爪的增益接口、逐轴反馈超时、激活时保持实测位置 |
+| `src/openarm_ros2` | 手臂增益接口、逐轴反馈超时、激活时保持实测位置 |
 | `.../third_party/openarm_teleop` | `Dynamics` 复用预分配的 KDL 缓冲区 |
-| `vr_teleop/third_party/dora-openarm-webxr` | 平行夹爪末端映射、Quest Pro 手柄型号 |
+| `vr_teleop/third_party/dora-openarm-webxr` | 固定手腕部位姿映射、Quest Pro 手柄型号 |
 
 ## 现状
 
 - **实时性**：迁移前的真机已通过 MIT 保持、单关节运动、MoveIt 执行和脚本遥操作，每路 CAN 约 8k 帧/s。空载 cyclictest 最大延迟 35 µs，`ros2_control_node` 以 SCHED_FIFO 50 运行并锁页。MIT 控制器的 `update` 已验证全程零堆分配。
 - **VR**：Quest Pro 已接入，修复了 Quest Pro 手柄型号的识别问题。头部相机在核显上做 H264 硬件编码，迁移前在假硬件上开视频遥操作时 reference 约 158 Hz。VR 坐标系已经发布到 TF，可以在 RViz 里查看。在头显里看视频画面、开着视频操作真机，这两项还没实测。
-- **待标定**：重力比例、拖动阻尼、右臂 joint2 静摩擦、平行夹爪的到位力矩和堵转力矩。科氏力和惯量前馈默认关闭。
+- **待标定**：重力比例、拖动阻尼、右臂 joint2 静摩擦。科氏力和惯量前馈默认关闭。

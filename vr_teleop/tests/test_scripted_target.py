@@ -8,7 +8,7 @@ import pytest
 from builtin_interfaces.msg import Time
 from std_msgs.msg import Bool
 
-from openarm_vr_ik.mapping import Gripper, SIDES
+from openarm_vr_ik.mapping import SIDES
 from openarm_vr_ik.scripted_target import ScriptedTarget
 from test_model_consistency import kin_for
 
@@ -19,14 +19,13 @@ def test_circle_restarts_at_first_measurement_after_each_engagement(monkeypatch)
     node.feedback_sub = None
     monkeypatch.setattr(node, "subscribe_joint_states", Mock())
     monkeypatch.setattr(node, "destroy_subscription", Mock())
-    node.grippers = {s: Gripper(0.044, 0.044) for s in SIDES}
     node.targets = {s: Mock() for s in SIDES}
     clock = Mock()
     clock.now.return_value.to_msg.return_value = Time()
     monkeypatch.setattr(ScriptedTarget, "get_clock", lambda self: clock)
     now = Mock(return_value=1.0)
     monkeypatch.setattr("openarm_vr_ik.scripted_target.time.monotonic", now)
-    q = np.zeros((2, 8))
+    q = np.zeros((2, 7))
     for angle in (0.3, 0.8):
         node.engagement(Bool(data=False))
         node.measurement(q.copy())
@@ -37,7 +36,6 @@ def test_circle_restarts_at_first_measurement_after_each_engagement(monkeypatch)
         assert node.starts is None
         node.measured_at = now.return_value
         q[:, 3] = angle
-        q[:, 7] = angle * 0.04
         node.measurement(q.copy())
         now.return_value += 1.5  # Quarter circle after the new measurement.
         node.tick()
@@ -45,10 +43,6 @@ def test_circle_restarts_at_first_measurement_after_each_engagement(monkeypatch)
             msg = node.targets[side].publish.call_args.args[0]
             p = msg.pose.position
             np.testing.assert_allclose([p.x, p.y, p.z], pose[:3] + [0.008, 0.008, 0])
-            phase = np.arccos(1 - 2 * angle * 0.04 / 0.044)
-            np.testing.assert_allclose(
-                msg.gripper, 0.022 * (1 - np.cos(phase + np.pi / 2))
-            )
 
 
 def test_smoke_detects_idle_transition_reference_gap_and_late_hold():
@@ -81,13 +75,11 @@ def test_smoke_checks_hardware_before_enabling_or_launching(monkeypatch, tmp_pat
     launch.assert_not_called()
 
 
-def test_hold_requires_applied_arm_and_gripper_references():
+def test_hold_requires_applied_arm_references():
     from check_scripted import adopted_hold
 
     arms = [(1.0, [0.3]), (1.1, [0.3])]
-    fingers = [(1.2, 0.03)]
-    states = [(1.21, [0.3], 0.2), (1.22, [0.3], 0.0)]
-    grips = [(1.21, 0.03, 0.05)]
-    assert adopted_hold(1.05, arms, fingers, states, grips) is None
-    grips.append((1.25, 0.03, 0.03))
-    assert adopted_hold(1.05, arms, fingers, states, grips) == 1.25
+    states = [(1.21, [0.3], 0.2)]
+    assert adopted_hold(1.05, arms, states) is None
+    states.append((1.22, [0.3], 0.0))
+    assert adopted_hold(1.05, arms, states) == 1.22

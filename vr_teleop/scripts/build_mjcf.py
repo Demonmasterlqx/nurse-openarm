@@ -35,7 +35,6 @@ def generate(urdf):
         )
     )
     world = ET.SubElement(model, "worldbody")
-    equality = ET.SubElement(model, "equality")
     actuators = ET.SubElement(model, "actuator")
 
     def add_link(parent, name, **pose):
@@ -44,7 +43,7 @@ def generate(urdf):
         if inertial is not None:
             origin = inertial.find("origin")
             rotation = Rotation.from_euler(
-                "xyz", np.fromstring(origin.get("rpy"), sep=" ")
+                "xyz", np.fromstring(origin.get("rpy", "0 0 0"), sep=" ")
             ).as_matrix()
             tensor = inertial.find("inertia")
             xx, yy, zz, xy, xz, yz = (
@@ -75,42 +74,22 @@ def generate(urdf):
                 type="hinge",
                 axis=joint.find("axis").get("xyz"),
             )
-        elif joint.get("type") != "fixed":
+        elif joint.get("type") == "revolute":
             joint_name = joint.get("name")
-            kind = {"prismatic": "slide", "revolute": "hinge"}[joint.get("type")]
             limit = joint.find("limit")
             bounds = f"{limit.get('lower')} {limit.get('upper')}"
             ET.SubElement(
                 body,
                 "joint",
                 name=joint_name,
-                type=kind,
+                type="hinge",
                 axis=joint.find("axis").get("xyz"),
                 range=bounds,
             )
-            mimic = joint.find("mimic")
-            if mimic is None:
-                actuator = (
-                    joint_name.removeprefix("openarm_").replace(
-                        "finger_joint1", "finger1"
-                    )
-                    + "_ctrl"
-                )
-                ET.SubElement(
-                    actuators,
-                    "position",
-                    name=actuator,
-                    joint=joint_name,
-                    ctrlrange=bounds,
-                )
-            else:
-                ET.SubElement(
-                    equality,
-                    "joint",
-                    joint1=joint_name,
-                    joint2=mimic.get("joint"),
-                    polycoef=f"{mimic.get('offset')} {mimic.get('multiplier')} 0 0 0",
-                )
+            ET.SubElement(
+                actuators, "position", name=joint_name.removeprefix("openarm_") + "_ctrl",
+                joint=joint_name, ctrlrange=bounds,
+            )
         for side in SIDES:
             if name == f"openarm_{side}_hand":
                 ET.SubElement(body, "site", name=f"{side}_ee_control_point")

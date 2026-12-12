@@ -6,10 +6,10 @@
 | --- | --- | --- |
 | `pose_home` | `{side}_arm` | `home` |
 | `pose_hands_up` | `{side}_arm` | `hands_up` |
-| `gripper_open` | `{side}_gripper` | `open` |
-| `gripper_close` | `{side}_gripper` | `closed` |
 
 `side` 支持 `left`、`right`、`both`。`both` 先左后右依次执行。`speed_scale` 取值 `(0, 1]`，同时缩放 MoveIt 规划的速度和加速度。
+
+在空闲的 ROS 域中执行 `python3 src/openarm_skills/test/smoke_skills.py`，可自动启动假硬件和 MoveIt，验证无效目标、运动中取消及再次回零。
 
 ## 在护理车假硬件上启动
 

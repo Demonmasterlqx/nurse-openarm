@@ -151,7 +151,7 @@ source setup.bash
 ros2 pkg prefix --share nursing_openarm_model
 test -s "$(ros2 pkg prefix --share nursing_openarm_model)/urdf/nursing_openarm.urdf"
 ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py --show-args
-colcon test --packages-select nursing_openarm_model openarm_mit_controller openarm_gripper_controller openarm_mit_bringup openarm_vr_ik --return-code-on-test-failure
+colcon test --packages-select nursing_openarm_model openarm_mit_controller openarm_mit_bringup openarm_vr_ik --return-code-on-test-failure
 ```
 
 模型路径应为 `/home/minipc/openarm/install/nursing_openarm_model/share/nursing_openarm_model`。`ros2 pkg prefix openarm_description` 应报告找不到包。构建完成后，在新运行终端加载 `source setup.bash`，使控制链、IK 和对话应用使用同一份安装。

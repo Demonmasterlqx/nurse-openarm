@@ -28,13 +28,10 @@ def targets():
 @pytest.mark.parametrize("suffix,state,positions,tolerance", [
     ("arm", "home", [0.] * 7, 1e-3),
     ("arm", "hands_up", [0., 0., 0., 2., 0., 0., 0.], 1e-3),
-    ("gripper", "open", [0.044], 1e-4),
-    ("gripper", "closed", [0.], 1e-4),
 ])
 def test_named_goal(targets, side, suffix, state, positions, tolerance):
     group = f"{side}_{suffix}"
-    stem = "joint" if suffix == "arm" else "finger_joint"
-    expected = {f"openarm_{side}_{stem}{i}": q for i, q in enumerate(positions, 1)}
+    expected = {f"openarm_{side}_joint{i}": q for i, q in enumerate(positions, 1)}
     assert targets[group, state] == expected
     goal = move_goal(group, targets[group, state], 0.35)
     assert goal.request.group_name == group
@@ -49,15 +46,15 @@ def test_named_goal(targets, side, suffix, state, positions, tolerance):
 
 def test_missing_state():
     srdf = ElementTree.parse(CONFIG / "openarm_bimanual.srdf").getroot()
-    srdf.remove(srdf.find("group_state[@group='right_gripper'][@name='closed']"))
-    with pytest.raises(ValueError, match="right_gripper/closed"):
+    srdf.remove(srdf.find("group_state[@group='right_arm'][@name='home']"))
+    with pytest.raises(ValueError, match="right_arm/home"):
         named_states(ElementTree.tostring(srdf))
 
 
 @pytest.mark.parametrize("skill,side,scale,valid", [
-    ("pose_home", "left", 1.0, True), ("gripper_close", "right", 0.01, True),
+    ("pose_home", "left", 1.0, True), ("gripper_close", "right", 0.01, False),
     ("pose_hands_up", "both", 0.5, True), ("invalid", "both", 1.0, False),
-    ("gripper_open", "", 1.0, False), ("pose_home", "left", 0.0, False),
+    ("gripper_open", "left", 1.0, False), ("pose_home", "left", 0.0, False),
     ("pose_home", "left", -0.1, False), ("pose_home", "left", 1.1, False),
     ("pose_home", "left", float("nan"), False),
 ])

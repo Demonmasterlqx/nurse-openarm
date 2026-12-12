@@ -28,7 +28,7 @@ Usage:
     kin = Kinematics(setup, IKParams(dt=0.1, max_iters=5))
     kin.set_target("right", pose)
     kin.set_target("left", pose)
-    result = kin.solve()                    # float32[16] or None
+    result = kin.solve()                    # float32[14] or None
 """
 
 from __future__ import annotations
@@ -99,16 +99,16 @@ class Kinematics:
         """
         self._require_ik().set_target(side, pose)
 
-    def sync(self, values16: np.ndarray) -> None:
-        """Sync IK internal config from float32[16] driver state (right[8]+left[8])."""
-        self._require_ik().sync(values16)
+    def sync(self, values: np.ndarray) -> None:
+        """Sync IK internal config from float32[14] driver state (right[7]+left[7])."""
+        self._require_ik().sync(values)
 
     def update_measured_state(
         self,
-        qpos16: np.ndarray,
+        values: np.ndarray,
     ) -> None:
         """Update measured qpos used by state-aware limits."""
-        self._require_ik().update_measured_state(qpos16)
+        self._require_ik().update_measured_state(values)
 
     def clear_measured_state(self) -> None:
         """Discard measured qpos from state-aware limits."""
@@ -119,13 +119,8 @@ class Kinematics:
         return self._require_ik().ready()
 
     def solve(self) -> np.ndarray | None:
-        """Run IK. Returns float32[16] (right[8]+left[8]) or None on failure."""
+        """Run IK. Returns float32[14] (right[7]+left[7]) or None on failure."""
         return self._require_ik().solve()
-
-    def set_gripper(self, side: str, value: float) -> None:
-        """Pass through a gripper value; IK does not solve for it."""
-        idx = 0 if side == "right" else 1
-        self._require_ik()._gripper[idx] = value
 
     def _require_ik(self) -> _IKSolver:
         if self._ik is None:
@@ -292,7 +287,6 @@ class _IKSolver:
 
         self._damping = params.damping
         self._pending: set[str] = set(setup.sides)
-        self._gripper = np.zeros(2, dtype=np.float32)
 
     def set_target(self, side: str, pose: np.ndarray) -> None:
         target = np.asarray(pose, dtype=np.float64)
@@ -304,23 +298,22 @@ class _IKSolver:
             task.set_target(transform)
         self._pending.discard(side)
 
-    def sync(self, values16: np.ndarray) -> None:
-        values = np.asarray(values16, dtype=np.float64)
-        if values.shape != (16,) or not np.all(np.isfinite(values)):
-            raise ValueError("Bimanual driver qpos must be a finite shape-(16,) array.")
+    def sync(self, values: np.ndarray) -> None:
+        values = np.asarray(values, dtype=np.float64)
+        if values.shape != (14,) or not np.all(np.isfinite(values)):
+            raise ValueError("Bimanual driver qpos must be a finite shape-(14,) array.")
         qpos = self._config.data.qpos.copy()
-        self._joint_resolver.set_qpos(qpos, values[:8], "right")
-        self._joint_resolver.set_qpos(qpos, values[8:16], "left")
+        self._joint_resolver.set_qpos(qpos, values[:7], "right")
+        self._joint_resolver.set_qpos(qpos, values[7:], "left")
         self._config.update(q=qpos)
-        # set_gripper() remains the sole gripper-command writer.
 
     def update_measured_state(
         self,
-        qpos16: np.ndarray,
+        values: np.ndarray,
     ) -> None:
         """Update measured state without changing the IK command configuration."""
         measured_qpos = self._setup.driver_qpos_to_mujoco(
-            qpos16,
+            values,
             base_qpos=self._config.q,
         )
 
@@ -386,11 +379,6 @@ class _IKSolver:
             self._config.integrate_inplace(vel, self._substep_dt)
 
         qpos = self._config.data.qpos
-        right_joints, _ = self._joint_resolver.get_driver(qpos, "right")
-        left_joints, _ = self._joint_resolver.get_driver(qpos, "left")
-        return np.concatenate(
-            [
-                np.append(right_joints, self._gripper[0]),
-                np.append(left_joints, self._gripper[1]),
-            ]
-        ).astype(np.float32)
+        return np.concatenate([
+            qpos[self._joint_resolver.arm_qpos_indices(side)] for side in self._setup.sides
+        ]).astype(np.float32)

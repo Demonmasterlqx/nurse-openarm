@@ -19,7 +19,7 @@ from action_msgs.msg import GoalStatus
 from ament_index_python.packages import get_package_share_path
 from builtin_interfaces.msg import Duration
 from control_msgs.action import FollowJointTrajectory
-from control_msgs.msg import DynamicJointState, JointTrajectoryControllerState
+from control_msgs.msg import JointTrajectoryControllerState
 from controller_manager_msgs.msg import ControllerManagerActivity
 from openarm_control_msgs.msg import EndEffectorTarget
 from openarm_vr_ik.mapping import JOINTS, SIDES
@@ -30,7 +30,7 @@ from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Bool, Float64
+from std_msgs.msg import Bool
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
 from test_model_consistency import UrdfArm, load_urdf
@@ -60,30 +60,25 @@ def check_circle(samples, targets, start):
         goals = Rotation.from_quat(desired[:, [4, 5, 6, 3]])
         angles = np.rad2deg((rotations.inv() * goals).magnitude())
         span = np.ptp(actual[:, :3], axis=0) * 1000
-        fingers = [q[i][7] for _, q in window]
         print(
             f"{side} n={len(window)} XYZ span mm={span.round(3)}, error mm p95={np.percentile(errors, 95):.3f}, "
-            f"angle max deg={max(angles):.3f}, finger min/max={min(fingers):.4f}/{max(fingers):.4f}"
+            f"angle max deg={max(angles):.3f}"
         )
         assert min(span[:2]) > 10 and np.percentile(errors, 95) < 5
         assert max(angles) < 0.5
-        lower, upper = arm.limits[-1]
-        assert np.ptp(fingers) > (upper - lower) / 2
-        assert lower - 1e-6 <= min(fingers) <= max(fingers) <= upper + 1e-6
 
 
 def seconds(stamp):
     return stamp.sec + stamp.nanosec * 1e-9
 
 
-def adopted_hold(after, arms, fingers, jtc_states, gripper_states):
-    if len(arms) < 2 or not fingers:
+def adopted_hold(after, arms, jtc_states):
+    if len(arms) < 2:
         return None
     t, q = arms[-1]
-    tf, opening = fingers[-1]
-    if min(t, tf) < after or q != arms[-2][1]:
+    if t < after or q != arms[-2][1]:
         return None
-    arm = next(
+    return next(
         (
             ts
             for ts, position, speed in jtc_states
@@ -93,17 +88,6 @@ def adopted_hold(after, arms, fingers, jtc_states, gripper_states):
         ),
         None,
     )
-    finger = next(
-        (
-            ts
-            for ts, goal, target in gripper_states
-            if ts >= tf and abs(goal - opening) < 1e-6 and abs(target - goal) < 1e-6
-        ),
-        None,
-    )
-    if arm is not None and finger is not None:
-        return max(arm, finger)
-    return None
 
 
 def check_tracking(transitions, references, start, end):
@@ -169,9 +153,7 @@ def check(node, logfile):
     enable = node.create_publisher(Bool, "/vr/enable_request", 1)
     targets = {side: [] for side in SIDES}
     arms = {s: [] for s in SIDES}
-    fingers = {s: [] for s in SIDES}
     jtc_states = {s: deque(maxlen=1000) for s in SIDES}
-    gripper_states = {s: deque(maxlen=1000) for s in SIDES}
 
     def sample(msg):
         feedback = dict(zip(msg.name, msg.position))
@@ -191,9 +173,6 @@ def check(node, logfile):
         arms[side].append((stamp, point.positions))
         reference_times[side].append(stamp)
 
-    def opening(side, msg, info):
-        fingers[side].append((info['source_timestamp'] * 1e-9, msg.data))
-
     def jtc(side, msg):
         ref = msg.reference
         if len(ref.positions) == 7 and len(ref.velocities) == 7:
@@ -205,15 +184,8 @@ def check(node, logfile):
                 )
             )
 
-    def gripper(side, msg):
-        fields = msg.interface_values[0]
-        state = dict(zip(fields.interface_names, fields.values))
-        gripper_states[side].append(
-            (seconds(msg.header.stamp), state["goal"], state["target"])
-        )
-
     def held(side, after):
-        return adopted_hold(after, arms[side], fingers[side], jtc_states[side], gripper_states[side])
+        return adopted_hold(after, arms[side], jtc_states[side])
 
     def engagement(msg, info):
         transitions.append((info["source_timestamp"] * 1e-9, msg.data))
@@ -241,13 +213,10 @@ def check(node, logfile):
             qos_profile_sensor_data,
         )
         arm_topic = f"/{side}_joint_trajectory_controller/joint_trajectory"
-        finger_topic = f"/{side}_gripper_controller/reference"
-        for topic in (arm_topic, finger_topic):
-            until(node, f"IK as sole publisher on {topic}", lambda: [
-                endpoint.node_name for endpoint in node.get_publishers_info_by_topic(topic)
-            ] == ["openarm_vr_ik"])
+        until(node, f"IK as sole publisher on {arm_topic}", lambda: [
+            endpoint.node_name for endpoint in node.get_publishers_info_by_topic(arm_topic)
+        ] == ["openarm_vr_ik"])
         node.create_subscription(JointTrajectory, arm_topic, partial(reference, side), 100)
-        node.create_subscription(Float64, finger_topic, partial(opening, side), 100)
     executor = rclpy.get_global_executor()
     executor.add_node(node)
     until(
@@ -291,7 +260,7 @@ def check(node, logfile):
             start = time.time() + 1.0
             while time.time() < start + 2 * PERIOD:
                 executor.spin_once(timeout_sec=0.05)
-            # These four 1 kHz state streams are needed for the stop measurements.
+            # These two 1 kHz state streams are needed for the stop measurements.
             for side in SIDES:
                 node.create_subscription(
                     JointTrajectoryControllerState,
@@ -299,17 +268,10 @@ def check(node, logfile):
                     partial(jtc, side),
                     LATEST,
                 )
-                node.create_subscription(
-                    DynamicJointState,
-                    f"/{side}_gripper_controller/controller_state",
-                    partial(gripper, side),
-                    LATEST,
-                )
             until(
                 node,
                 "live controller references before source loss",
                 lambda: all(jtc_states.values())
-                and all(gripper_states.values())
                 and transitions[-1][1],
             )
             # This launch owns only the target. Signal it directly to time the disable.

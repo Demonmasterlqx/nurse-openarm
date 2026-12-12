@@ -4,20 +4,7 @@
 import numpy as np
 import pytest
 
-from openarm_vr_ik.mapping import Gripper, limit_reference
-
-
-@pytest.mark.parametrize(
-    "fraction, expected", [(-0.2, 0.0), (0.0, 0.0), (0.5, 0.5), (2.0, 1.0)]
-)
-def test_gripper(fraction, expected):
-    gripper = Gripper(ik_open=0.044, ros_open=0.04)
-    assert gripper.to_ros(fraction * gripper.ik_open) == pytest.approx(
-        expected * gripper.ros_open
-    )
-    assert gripper.to_ik(fraction * gripper.ros_open) == pytest.approx(
-        expected * gripper.ik_open
-    )
+from openarm_vr_ik.mapping import limit_reference
 
 
 @pytest.mark.parametrize(

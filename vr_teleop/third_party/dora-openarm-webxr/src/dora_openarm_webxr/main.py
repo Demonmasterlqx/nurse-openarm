@@ -51,8 +51,6 @@ import os
 import pathlib
 import time
 from concurrent.futures import ThreadPoolExecutor
-from functools import cache
-from xml.etree import ElementTree
 
 import dora
 import numpy as np
@@ -99,7 +97,7 @@ _FRAME_OFFSET_CELL: np.ndarray = np.array([-0.085, 0, -0.14], dtype=np.float32)
 # pose here meant hardcoding one headset's handle geometry; the aim pose leaves
 # every runtime to state its own.
 #
-# The hand TCP lies along +Z and the fingers open along Y.
+# The wrist tool frame points along local +Z.
 _CONTROLLER_TO_HAND = Rotation.from_euler("z", 90, degrees=True) * Rotation.from_euler(
     "x", 180, degrees=True
 )
@@ -437,15 +435,6 @@ def _check_pivot_offset(offset, diagnostics):
 app = FastAPI()
 
 
-@cache
-def _finger_travel(side):
-    from ament_index_python.packages import get_package_share_path
-
-    urdf = get_package_share_path("nursing_openarm_model") / "urdf/nursing_openarm.urdf"
-    limit = ElementTree.parse(urdf).find(f"joint[@name='openarm_{side}_finger_joint1']/limit")
-    return float(limit.attrib["upper"])
-
-
 def _adjust_pose(hand, translation, rotation):
     """Map a native WebXR aim pose to the unsmoothed IK tool pose."""
     position = translation + rotation.apply(hand[:3])
@@ -561,17 +550,14 @@ def _map_frame(response, state, timestamp):
         if controller:
             hand = raw_pose(controller)
             poses[f"controller_{side}"] = hand
-            trigger = response.get(f"trigger_{side}")
             if (
                 _HAND_OUTPUTS
                 and reference
-                and trigger is not None
                 and stamped
                 and not state.pivot_calibration.collecting
             ):
                 state.targets[side] = (
                     _adjust_pose(hand, position, rotation),
-                    _finger_travel(side) * (1.0 - np.clip(trigger, 0.0, 1.0)),
                     sample_us * 1000,
                 )
     for button in _BUTTONS:
@@ -628,9 +614,9 @@ def _publish_poses(state):
         if side not in state.targets:
             smoother.suspend(now)
             continue
-        target, finger_position, sample_ns = state.targets[side]
+        target, sample_ns = state.targets[side]
         adjusted_pose = smoother.smooth(now, target)
-        pose = [*adjusted_pose.tolist(), finger_position]
+        pose = adjusted_pose.tolist()
         if _BATCH_INPUTS:
             poses[f"target_{side}"] = pose
         else:

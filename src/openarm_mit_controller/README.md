@@ -2,7 +2,7 @@
 
 # OpenArm MIT 前馈控制器
 
-`openarm_mit_controller/MitController` 为一侧七个臂关节输出 MIT 命令。双臂各运行一个实例，两个夹爪使用独立的 `GripperController`。
+`openarm_mit_controller/MitController` 为一侧七个臂关节输出 MIT 命令。双臂各运行一个实例。
 
 ## 启动与指令
 
@@ -13,7 +13,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py \
   use_fake_hardware:=true
 ```
 
-默认使用假硬件，RViz 默认关闭，可传 `rviz:=true`。入口也接受 bringup 的 `left_can_interface`、`right_can_interface` 和 `can_fd` 参数。需要 MoveIt 规划与执行时，使用同包的 `openarm_mit_moveit.launch.py`。启动参数、夹爪 action 映射和测试命令见[双臂启动包说明](../openarm_mit_bringup/README.md)。
+默认使用假硬件，RViz 默认关闭，可传 `rviz:=true`。入口也接受 bringup 的 `left_can_interface`、`right_can_interface` 和 `can_fd` 参数。需要 MoveIt 规划与执行时，使用同包的 `openarm_mit_moveit.launch.py`。启动参数、双臂 action 映射和测试命令见[双臂启动包说明](../openarm_mit_bringup/README.md)。
 
 链式模式下，MoveIt 或其他客户端向 `/{left,right}_joint_trajectory_controller/follow_joint_trajectory` 发送七轴轨迹。标准 JTC 根据时间戳做样条插值，使用物理关节名读取反馈，并把插值结果写入同侧 MIT 控制器的 21 个 reference 接口。MIT 控制器据此写入 35 个硬件命令接口。可用 `ros2 control list_controllers --chained-interfaces` 检查连接。
 
@@ -80,9 +80,9 @@ ros2 topic echo /left_mit_controller/controller_state --once
 
 双臂启动包将管理器设为 1 kHz。每侧在配置时创建 KDL 工作区，cleanup 时释放动力学对象和状态发布器。实时线程按当拍的参数快照跳过 scale 为 0 的项。配置阶段确定状态消息中的关节名、接口名和数组长度。控制线程取得 `RealtimePublisher` 的锁后，直接填写数值和时间戳，发布线程负责复制消息并发送。
 
-`test_realtime_allocations` 检查激活回调、两种控制律的链式和非链式更新，以及服务切换和采用在线 `friction_static_scale` 的那一拍。控制线程通过 `try_update_params()` 在原有容量中复制定长参数。`measure_controller_manager` 读取双臂控制器 YAML，在 1 kHz 的双侧 GenericSystem 上统计七个控制器同时激活时的周期分配和耗时。历史测量见[实时内核实测表](../../docs/RT_KERNEL.zh-CN.md)。
+`test_realtime_allocations` 检查激活回调、两种控制律的链式和非链式更新，以及服务切换和采用在线 `friction_static_scale` 的那一拍。控制线程通过 `try_update_params()` 在原有容量中复制定长参数。`measure_controller_manager` 读取双臂控制器 YAML，在 1 kHz 的双侧 GenericSystem 上统计五个控制器同时激活时的周期分配和耗时。历史测量见[实时内核实测表](../../docs/RT_KERNEL.zh-CN.md)。
 
-动力学使用指定根到末端的刚体链。按零开度固定两根手指，配置时将其质量、质心和转动惯量合并到 `tip_link`。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
+动力学使用指定根到末端的刚体链。配置时将 `tip_link` 及其子树的惯量按零位合并，护理车使用固定手的惯性参数。`inertia_scale` 仅缩放质量矩阵对角项，模型不包含轴间加速度耦合，也不随抓取物自动更新负载。科氏项和惯量项尚未经真机标定，默认关闭。GenericSystem 用于验证接口、插值、命令和模型计算，实际负载下的阻抗和温升需另行测量。
 
 假硬件冒烟脚本自行启动和关闭节点，默认使用本地域 188。运行前加载工作区，在仓库根目录执行：
 

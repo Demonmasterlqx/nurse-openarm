@@ -7,11 +7,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from builtin_interfaces.msg import Time
-from control_msgs.msg import (
-    DynamicJointState,
-    InterfaceValue,
-    JointTrajectoryControllerState,
-)
+from control_msgs.msg import JointTrajectoryControllerState
 from controller_manager_msgs.msg import ControllerState
 from trajectory_msgs.msg import JointTrajectoryPoint
 from openarm_vr_ik.solver.config import ARM_JOINT_VELOCITY_LIMITS_RAD_S
@@ -58,10 +54,10 @@ def ik(monkeypatch, request):
     kin.seeds = []
     kin.sync.side_effect = lambda q: kin.seeds.append(q.copy())
     model = kin.setup.model
-    model.joint.side_effect = lambda name: SimpleNamespace(range=np.array([0.0, 0.044]))
+    model.joint.side_effect = lambda name: SimpleNamespace(range=np.zeros(2))
     model.actuator.return_value.ctrlrange = np.zeros(2)
     monkeypatch.setattr(feedback_module, "ArmSetup", Mock(return_value=kin.setup))
-    kin.solve.return_value = np.tile([10.0] * 7 + [0.044], 2)
+    kin.solve.return_value = np.full(14, 10.0)
     monkeypatch.setattr(feedback_module, "Kinematics", Mock(return_value=kin))
     listing = Mock()
     listing.call_async.return_value.result.return_value.controller = [
@@ -88,19 +84,19 @@ def ik(monkeypatch, request):
 
 def send_target(sub, side, x=0.0):
     (topic,) = (key for key in sub if key.endswith(f"/{side}/target"))
-    sub[topic](target_message([x, 0, 0, 1, 0, 0, 0], 0.044, Time(sec=1)))
+    sub[topic](target_message([x, 0, 0, 1, 0, 0, 0], Time(sec=1)))
 
 
 def feedback(sub, position, *, stamp=None, reference=None):
     names = [name for side in SIDES for name in JOINTS[side]]
-    values = [position] * 7 + [0.04] + [-position] * 7 + [0.0]
+    values = [position] * 7 + [-position] * 7
     msg = JointState(name=names[::-1], position=values[::-1])
     msg.header.stamp = Time(sec=1) if stamp is None else stamp
     for side, sign in zip(SIDES, (1, -1)):
         q = position if reference is None else reference
         state = JointTrajectoryControllerState(
             header=msg.header,
-            joint_names=JOINTS[side][:7],
+            joint_names=JOINTS[side],
             reference=JointTrajectoryPoint(positions=[sign * q] * 7),
         )
         sub[f"/{side}_joint_trajectory_controller/controller_state"](state)
@@ -109,7 +105,7 @@ def feedback(sub, position, *, stamp=None, reference=None):
 
 def last_point(node, side):
     msg = node.arm[side].publish.call_args.args[0]
-    assert msg.joint_names == JOINTS[side][:7]
+    assert msg.joint_names == JOINTS[side]
     assert msg.header.stamp.sec == msg.header.stamp.nanosec == 0
     (point,) = msg.points
     assert not point.velocities and not point.accelerations  # Linear JTC segment.
@@ -120,7 +116,7 @@ def test_takeover_reseeds_and_limits_first_successful_frame(ik):
     node, sub, now = ik
     send_target(sub, "right")
     send_target(sub, "left")
-    sub["/joint_states"](JointState(name=JOINTS["right"], position=[0.0] * 8))
+    sub["/joint_states"](JointState(name=JOINTS["right"], position=[0.0] * 7))
     node.tick()
     node.kin.sync.assert_not_called()
     now.return_value += 0.2
@@ -131,7 +127,7 @@ def test_takeover_reseeds_and_limits_first_successful_frame(ik):
         node.tick()
         assert node.kin.sync.call_count == i - 1
         send_target(sub, "left")
-        node.kin.solve.side_effect = [None, np.tile([10.0] * 7 + [0.044], 2)]
+        node.kin.solve.side_effect = [None, np.full(14, 10.0)]
         node.tick()
         assert node.arm["left"].publish.call_count == (i - 1) * 2
         now.return_value += 0.02
@@ -139,15 +135,12 @@ def test_takeover_reseeds_and_limits_first_successful_frame(ik):
         assert node.kin.sync.call_count == i
         np.testing.assert_allclose(
             node.kin.seeds[-1],
-            [measured] * 7 + [0.022] + [-measured] * 7 + [0.0],
+            [measured] * 7 + [-measured] * 7,
         )
         for side in SIDES:
             point = last_point(node, side)
             start = measured if side == "right" else -measured
             np.testing.assert_allclose(point.positions, start + limits * node.period)
-            assert node.finger[side].publish.call_args.args[0].data == pytest.approx(
-                0.08
-            )
         now.return_value += 0.2
         node.tick()
         for side in SIDES:
@@ -180,26 +173,25 @@ def test_rate_sets_timer_solver_step_and_jtc_duration(ik, hz):
         )
 
 
-def test_one_hand_holds_last_reference_and_measured_gripper_then_reseeds(ik):
+def test_one_hand_holds_last_reference_then_reseeds(ik):
     node, sub, now = ik
     engage(ik)
     previous = np.array(last_point(node, "right").positions)
     now.return_value += 0.06
     feedback(sub, 0.3)
     send_target(sub, "left")
-    node.kin.solve.return_value = np.tile([*previous, 0.044], 2)
+    node.kin.solve.return_value = np.tile(previous, 2)
     node.tick()
     now.return_value += 0.055
     send_target(sub, "left", 0.3)
     node.tick()
     np.testing.assert_allclose(last_point(node, "right").positions, previous)
-    assert node.finger["right"].publish.call_args.args[0].data == pytest.approx(0.04)
     now.return_value += 0.002
     feedback(sub, 0.5)
     node.tick()
     assert node.arm["right"].publish.call_count == 3
     assert node.arm["left"].publish.call_count == 4
-    node.kin.solve.return_value = np.tile([10.0] * 7 + [0.044], 2)
+    node.kin.solve.return_value = np.full(14, 10.0)
     send_target(sub, "right", 0.6)
     now.return_value += 0.002
     node.tick()
@@ -212,7 +204,7 @@ def test_one_hand_holds_last_reference_and_measured_gripper_then_reseeds(ik):
 @pytest.mark.parametrize(
     "cause", ["feedback_timeout", "nonfinite", "mode", "disable", "targets"]
 )
-def test_voluntary_stop_holds_both_fingers_and_reseeds(ik, cause):
+def test_voluntary_stop_holds_both_arms_and_reseeds(ik, cause):
     node, sub, now = ik
     engage(ik)
     previous = {s: last_point(node, s).positions for s in SIDES}
@@ -231,11 +223,8 @@ def test_voluntary_stop_holds_both_fingers_and_reseeds(ik, cause):
             feedback(sub, 0.1)
         node.tick()
     assert node.previous is None
-    for side, opening in zip(SIDES, (0.04, 0.0)):
+    for side in SIDES:
         assert last_point(node, side).positions == previous[side]
-        assert node.finger[side].publish.call_args.args[0].data == pytest.approx(
-            opening
-        )
     for s in SIDES:
         send_target(sub, s)
     if cause in ("feedback_timeout", "nonfinite", "mode", "disable"):
@@ -260,7 +249,7 @@ def test_acquisition_requires_recent_complete_measurement(ik):
     now.return_value += 120
     for side in SIDES:
         send_target(sub, side)
-    sub["/joint_states"](JointState(name=JOINTS["right"], position=[0.0] * 8))
+    sub["/joint_states"](JointState(name=JOINTS["right"], position=[0.0] * 7))
     node.tick()
     node.kin.sync.assert_not_called()
     feedback(sub, 0.1, stamp=Time())  # Complete but already stale at delivery.
@@ -296,22 +285,20 @@ def test_unsolved_timeout_with_live_feedback_and_targets(ik):
 
 @pytest.mark.parametrize(
     "field,value",
-    [("frame", "world"), ("qw", 0.0), ("x", float("nan")), ("gripper", float("inf"))],
+    [("frame", "world"), ("qw", 0.0), ("x", float("nan"))],
 )
 def test_invalid_target_does_not_refresh_last_good_sample(ik, field, value):
     node, sub, now = ik
     engage(ik)
     old = node.targets["right"]
     now.return_value += 0.02
-    msg = target_message([0, 0, 0, 1, 0, 0, 0], 0.044, Time(sec=1))
+    msg = target_message([0, 0, 0, 1, 0, 0, 0], Time(sec=1))
     if field == "frame":
         msg.header.frame_id = value
     if field == "qw":
         msg.pose.orientation.w = value
     if field == "x":
         msg.pose.position.x = value
-    if field == "gripper":
-        msg.gripper = value
     sub["/vr/webxr/right/target"](msg)
     assert node.targets["right"] is old
 
@@ -356,7 +343,7 @@ def test_single_hand_crosses_deadline_before_next_tick(ik, during_solve):
 
         def solve():
             now.return_value = 1.109
-            return np.zeros(16)
+            return np.zeros(14)
 
         node.kin.solve.side_effect = solve
     node.tick()
@@ -364,7 +351,6 @@ def test_single_hand_crosses_deadline_before_next_tick(ik, during_solve):
     previous = np.array(last_point(node, "right").positions)
     send_target(sub, "right")
     assert "right" in node.held
-    assert node.finger["right"].publish.call_args.args[0].data == pytest.approx(0.04)
     node.kin.solve.side_effect = None
     node.tick()
     np.testing.assert_allclose(node.kin.seeds[-1][:7], 0.3)
@@ -376,7 +362,7 @@ def test_late_success_after_unsolved_ticks_is_discarded(ik):
     node, sub, now = ik
     engage(ik)
     original = last_point(node, "right").positions
-    node.kin.solve.side_effect = [None, None, None, np.ones(16)]
+    node.kin.solve.side_effect = [None, None, None, np.ones(14)]
     for t in (1.030, 1.060, 1.090, 1.115):
         now.return_value = t
         engage(ik)
@@ -398,37 +384,10 @@ def test_feedback_age_includes_callback_preemption(ik, monkeypatch):
     node.kin.sync.assert_not_called()
 
 
-def test_feedback_expiry_holds_latest_gripper_measurement(ik, monkeypatch):
-    node, sub, now = ik
-    engage(ik)
-    now.return_value += 0.12
-    monkeypatch.setattr(
-        ArmNode,
-        "get_clock",
-        lambda self: SimpleNamespace(
-            now=lambda: SimpleNamespace(nanoseconds=1_120_000_000)
-        ),
-    )
-    for side in SIDES:
-        msg = DynamicJointState(
-            header=Header(stamp=Time(sec=1, nanosec=110000000)),
-            joint_names=[JOINTS[side][-1]],
-            interface_values=[
-                InterfaceValue(interface_names=["feedback/position"], values=[0.063])
-            ],
-        )
-        sub[f"/{side}_gripper_controller/controller_state"](msg)
-        msg.interface_values[0].values = [float("nan")]
-        sub[f"/{side}_gripper_controller/controller_state"](msg)
-    node.tick()
-    for side in SIDES:
-        assert node.finger[side].publish.call_args.args[0].data == 0.063
-
-
 @pytest.mark.parametrize("stamp", [Time(), Time(nanosec=899000000), Time(sec=2)])
 def test_target_rejects_unstamped_stale_or_future_sample(ik, stamp):
     node, sub, _ = ik
-    sub["/vr/webxr/right/target"](target_message([0, 0, 0, 1, 0, 0, 0], 0.0, stamp))
+    sub["/vr/webxr/right/target"](target_message([0, 0, 0, 1, 0, 0, 0], stamp))
     assert not node.targets
 
 
@@ -495,32 +454,22 @@ def test_shutdown_sends_final_holds(ik):
         node.arm[side].publish.side_effect = lambda msg, s=side: writes.append(
             (s, "arm")
         )
-        node.finger[side].publish.side_effect = lambda msg, s=side: writes.append(
-            (s, "gripper")
-        )
     node.shutdown()
-    assert writes == [
-        ("right", "arm"),
-        ("right", "gripper"),
-        ("left", "arm"),
-        ("left", "gripper"),
-    ]
+    assert writes == [("right", "arm"), ("left", "arm")]
 
 
-def test_broadcast_stamp_cannot_reveal_one_frozen_finger(ik, monkeypatch):
-    node, sub, now = ik
-    feedback(sub, 0.1)
-    finger = node.measured[0, 7]
-    now.return_value += 0.3
-    monkeypatch.setattr(
-        ArmNode,
-        "get_clock",
-        lambda self: SimpleNamespace(
-            now=lambda: SimpleNamespace(nanoseconds=1_300_000_000)
-        ),
-    )
-    # With hardware timeout_action=warn the broadcaster repeats the stale finger
-    # alongside this cycle's seven fresh arm positions and current header stamp.
-    feedback(sub, 0.3, stamp=Time(sec=1, nanosec=300_000_000))
-    assert node.measured_at == now() and node.measured[0, 7] == finger
-    np.testing.assert_allclose(node.measured[0, :7], 0.3)
+def test_missing_wrist_blocks_acquisition_and_legacy_opening_is_ignored(ik):
+    node, sub, _ = ik
+    names = JOINTS["right"] + JOINTS["left"][:-1]
+    sub["/joint_states"](JointState(header=Header(stamp=Time(sec=1)), name=names, position=[0.0] * 13))
+    assert node.measured is None
+    assert not any("gripper" in topic for topic in sub)
+    assert not any("gripper" in call.args[1] for call in node.create_publisher.call_args_list)
+    feedback(sub, 0.2)
+    for side in SIDES:
+        msg = target_message([0, 0, 0, 1, 0, 0, 0], Time(sec=1))
+        msg.gripper = float("nan")
+        sub[f"/vr/webxr/{side}/target"](msg)
+    node.tick()
+    assert node.kin.seeds[-1].shape == (14,)
+    assert all(len(last_point(node, side).positions) == 7 for side in SIDES)

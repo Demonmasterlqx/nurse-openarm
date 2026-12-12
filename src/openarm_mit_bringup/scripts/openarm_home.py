@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Return both arms and grippers to zero."""
+"""Return both arms to zero."""
 
 import argparse
 from threading import Thread
@@ -66,13 +66,10 @@ def move_home(node, actions):
     if holds is None:
         raise ValueError("Homing requires fresh, complete arm positions")
     goals, duration = home_goals(holds)
-    node.get_logger().info(f"Homing both arms in {duration:.2f} s, then closing grippers")
+    node.get_logger().info(f"Homing both arms in {duration:.2f} s")
     start = common_start(node.get_clock())
     arms = actions.send_arm_goals(goals, start)
     await_goals(arms, duration + 6.0)
-    for i in range(len(SIDES)):
-        ticket = actions.finger(i, 0.0)
-        await_goals([ticket], 6.0)
 
 
 def home(node, final_mode):
@@ -92,7 +89,6 @@ def home(node, final_mode):
             for k in (
                 "_mit_controller",
                 "_joint_trajectory_controller",
-                "_gripper_controller",
             )
         ),
     }

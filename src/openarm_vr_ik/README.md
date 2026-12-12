@@ -2,13 +2,13 @@
 
 # OpenArm 双臂 VR 逆运动学
 
-`ik_node` 运行节点 `/openarm_vr_ik`，用 mink 和 MuJoCo 将双手末端目标转换为七轴轨迹和夹爪开度。可选的 `/scripted_target` 从实测姿态出发，在 XY 平面画半径 8 mm、周期 6 s 的圆，同时开合夹爪。
+`ik_node` 运行节点 `/openarm_vr_ik`，用 mink 和 MuJoCo 将双手末端目标转换为七轴轨迹。可选的 `/scripted_target` 从实测姿态出发，在 XY 平面画半径 8 mm、周期 6 s 的圆。
 
 ```text
 WebXR → vr-ros2-pub ─┐
                      ├→ /vr/{input_source}/{side}/target → openarm_vr_ik
-scripted_target ─────┘                                      ├→ JTC → MIT → 手臂
-/robot_description、/joint_states → 两个节点                 └→ 夹爪控制器
+scripted_target ─────┘                                      └→ JTC → MIT → 手臂
+/robot_description、/joint_states → 两个节点
 ```
 
 ## 节点与话题
@@ -17,29 +17,27 @@ scripted_target ─────┘                                      ├→ J
 
 | 话题 | ROS 消息 | 发布 → 订阅 | QoS |
 | --- | --- | --- | --- |
-| `/vr/{input_source}/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | VR 桥或脚本 → IK，`openarm_{side}_hand` 相对 `vr_arm_origin` 的位姿；位置和主动指开度均用 m | BEST_EFFORT 1 |
+| `/vr/{input_source}/{side}/target` | `openarm_control_msgs/EndEffectorTarget` | VR 桥或脚本 → IK，`openarm_{side}_hand` 相对 `vr_arm_origin` 的位姿；位置用 m | BEST_EFFORT 1 |
 | `/vr/enable_request` | `std_msgs/Bool` | 外部操作员 → IK，全局绝对使能或暂停 | RELIABLE 1 |
 | `/vr/{input_source}/enable_request` | `std_msgs/Bool` | 当前源 → IK，绝对启停，源退出时发送 `false` | RELIABLE 10 |
 | `/vr/webxr/toggle` | `std_msgs/Empty` | B 每次上升沿 → IK，按执行器处理顺序切换 | RELIABLE 10 |
 | `/vr/enable`、`/vr/active` | `std_msgs/Bool` | IK → 脚本或监视端，分别为实际使能和实际接管状态 | RELIABLE 1，TRANSIENT_LOCAL |
 | `/{side}_mit_controller/control_mode` | `std_msgs/String` | 两侧 MIT → IK，均为 `impedance` 才允许接管 | RELIABLE 1，TRANSIENT_LOCAL |
 | `/{side}_joint_trajectory_controller/controller_state` | `control_msgs/JointTrajectoryControllerState` | JTC → IK，全局接管的七轴参考起点 | BEST_EFFORT 1（订阅） |
-| `/{side}_gripper_controller/controller_state` | `control_msgs/DynamicJointState` | 夹爪控制器 → IK，停车时取最近有效开度 | BEST_EFFORT 1（订阅） |
-| `/joint_states` | `sensor_msgs/JointState` | 状态广播器 → IK 和脚本，含每侧七轴和主动指关节 | BEST_EFFORT 1（订阅） |
-| `/robot_description` | `std_msgs/String` | 状态发布器 → IK 和脚本，提供两臂七轴位置限位及夹爪全开端点 | RELIABLE 1，TRANSIENT_LOCAL（订阅） |
+| `/joint_states` | `sensor_msgs/JointState` | 状态广播器 → IK 和脚本，含每侧七轴 | BEST_EFFORT 1（订阅） |
+| `/robot_description` | `std_msgs/String` | 状态发布器 → IK 和脚本，提供两臂七轴位置限位 | RELIABLE 1，TRANSIENT_LOCAL（订阅） |
 | `/{side}_joint_trajectory_controller/joint_trajectory` | `trajectory_msgs/JointTrajectory` | IK → JTC，单点七轴位置 | RELIABLE 1（发布） |
-| `/{side}_gripper_controller/reference` | `std_msgs/Float64` | IK → 夹爪控制器，主动指关节位置 | RELIABLE 1（发布） |
 
 ## 接管、跟踪与退出
 
 bringup 配置好运动控制器后启动 IK。真机须先通过 `openarm_enable enable` 使能电机。IK 默认暂停。接管需要两侧 JTC active、MIT active 且链式、控制律为 `impedance`、新鲜的关节测量和 JTC 参考、双手有效目标。Jazzy 的锁存 `/controller_manager/activity` 通知生命周期变化，`/controller_manager/list_controllers` 每 0.5 s 核实链式状态，结果最多使用 1 s。
 
 - `header.frame_id` 为 `vr_arm_origin`。IK 按 `header.stamp` 的采样年龄核验目标，拒绝零戳、未来戳、过期戳和无效位姿。WebXR 将头显采样时刻换算到控制主机的 Unix 时间。平滑重发沿用原戳。
-- 首次接管从实测同步求解器，从 JTC 当前参考限速输出。单手失联时保持最后发送的七轴参考和最近实测开度。该侧恢复时用实测重同步求解器，从保持参考限步衔接。
-- 主动暂停、控制链变化、双手失联、反馈或有效输出超时及正常退出时，正在跟踪的 IK 向两臂发最后参考，并用最近的有效测量保持两爪，随后发布 `/vr/active=false` 并停止输出。
+- 首次接管从实测同步求解器，从 JTC 当前参考限速输出。单手失联时保持最后发送的七轴参考。该侧恢复时用实测重同步求解器，从保持参考限步衔接。
+- 主动暂停、控制链变化、双手失联、反馈或有效输出超时及正常退出时，正在跟踪的 IK 向两臂发最后参考，随后发布 `/vr/active=false` 并停止输出。
 - VR 依赖硬件默认 `feedback_timeout_action=stop`。`warn` 下 `/joint_states` 的整帧时间戳可能掩盖某一轴的旧采样，IK 无法据此判定逐轴新鲜度。
 - 每侧首步采用 `1 / tick_hz`，后续位置步长受实际输出间隔、轨迹到达时间和 10 ms 上限约束。JTC 对只含位置的点在一个定时器周期内作线性插值，并在到达端点后保持零速度。
-- 夹爪从 MJCF 和实际 URDF 的主动指关节分别读取带符号全开端点，按开度比例互换。零表示闭合。两侧全开均为 0.044 m。
+- `EndEffectorTarget.gripper` 仅保留消息兼容性。IK 只读取腕部位置和姿态。
 
 ## 模型与参数
 
@@ -73,7 +71,7 @@ ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware
 ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true
 ```
 
-脚本在空闲期间发布实测位姿，收到 `/vr/active=true` 后以新测量重新确定圆心及夹爪相位。另开终端请求使能，脚本退出时自动请求暂停。
+脚本在空闲期间发布实测位姿，收到 `/vr/active=true` 后以新测量重新确定圆心。另开终端请求使能，脚本退出时自动请求暂停。
 
 ```bash
 ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'

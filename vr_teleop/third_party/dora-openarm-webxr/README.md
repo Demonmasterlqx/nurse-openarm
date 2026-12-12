@@ -30,7 +30,7 @@ Filtering matches dora-openarm-vr: One Euro parameters are
 between updates. Linear and angular speeds are capped at 1 m/s and
 6 rad/s by default; set either limit to 0 to disable it.
 
-A missing hand pose or trigger pauses that hand; a missing head reference
+A missing hand pose pauses that hand; a missing head reference
 or active calibration pauses both. Pausing preserves the last filtered
 pose, clears its velocity estimate and advances its clock on every tick,
 so recovery does not accumulate a large time step. New sessions instead
@@ -186,7 +186,7 @@ CALIBRATION=true vr_teleop/scripts/run.sh webxr
    planted.
 3. Press and hold the **Y button** on the left controller. The run
    starts immediately. The panel turns green and the nursing dataflow
-   pauses new arm and gripper targets while it collects calibration samples.
+   pauses new wrist targets while it collects calibration samples.
 4. Keeping the body still and the button down, turn the head slowly
    some 40 degrees **side to side**, twice over, and then some 40
    degrees **up and down**, twice over. Four to six seconds in all.
@@ -257,8 +257,8 @@ the headset is tracked, even while the controllers are off.
 | ------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `status`                              | `string`                   | `"ready"` when a WebXR session is started.                                                                                                                                                                                                                                                                               |
 | `vr_receive_times`                    | `int64`                    | The timestamp in nanoseconds when a frame is received from the VR device.                                                                                                                                                                                                                                                |
-| `pose_right`                          | struct: `pose: float32[8]` | `[x, y, z, qw, qx, qy, qz, gripper]` in the scene's `arm_origin` site frame. Position and active finger travel are in metres.                                                                                                                              |
-| `pose_left`                           | struct: `pose: float32[8]` | The left controller, in the same format as `pose_right`.                                                                                                                                                                                                                                                                 |
+| `pose_right`                          | struct: `pose: float32[7]` | `[x, y, z, qw, qx, qy, qz]` in the scene's `arm_origin` site frame. Position is in metres.                                                                                                                              |
+| `pose_left`                           | struct: `pose: float32[7]` | The left controller, in the same format as `pose_right`.                                                                                                                                                                                                                                                                 |
 | `pose_reference`                      | struct: `pose: float32[7]` | The pose of the headset, in the WebXR reference space (x right, y up, -z forward). The hand poses are made relative to this pose, so it is unrotated and unsmoothed and left in the WebXR frame for consumers that drive something from head motion such as a neck.                                                      |
 | `controller_left`, `controller_right` | struct: `pose: float32[7]` | Raw WebXR aim poses in the same local space and quaternion order as `pose_reference`.                                                                                                                                                                                                                                    |
 | `pose_world`                          | struct: `pose: float32[7]` | Pose of the local space with forward/left/up axes, relative to `arm_origin`. Includes the configured neck or head-relative mapping.                                                                                                                                                                                      |

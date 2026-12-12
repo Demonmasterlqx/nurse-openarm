@@ -45,7 +45,7 @@ class DriveControllers(Node):
         self.pending = None
         enabled = self.desired[side]
         states = {c.name: c.state for c in listing.controller}
-        names = [f'{side}_{kind}_controller' for kind in ('mit', 'joint_trajectory', 'gripper')]
+        names = [f'{side}_{kind}_controller' for kind in ('mit', 'joint_trajectory')]
         if any(states.get(n) not in ('active', 'inactive') for n in names):
             return
         start = [n for n in names if enabled and states[n] == 'inactive']

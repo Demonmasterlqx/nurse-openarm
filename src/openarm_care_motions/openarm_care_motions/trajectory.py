@@ -1,4 +1,4 @@
-"""Quintic Hermite splines. Columns: left J1–7, right J1–7, left/right fingers."""
+"""Quintic Hermite splines. Columns: left J1–7, right J1–7."""
 
 from dataclasses import dataclass
 from functools import cache
@@ -6,14 +6,13 @@ from functools import cache
 import numpy as np
 from scipy.interpolate import BPoly
 
-from openarm_mit_bringup.robot_model import FINGERS as FINGERS, JOINTS as JOINTS, SIDES as SIDES
+from openarm_mit_bringup.robot_model import JOINTS as JOINTS, SIDES as SIDES
 
 from .model import Model
 
 MIRROR = np.array([-1, -1, -1, 1, -1, -1, -1])
 MARGIN = 0.05
 HUG_GAP = 0.25
-OPEN = 0.044
 SAMPLE_PERIOD = 0.02
 
 
@@ -47,12 +46,11 @@ LIMITS = {
 }
 ACTION_PROFILES = {
     "hug": "near_person",
-    "handover": "near_person",
     "salute": "gesture",
     "wave": "gesture",
     "overstep": "gesture",
 }
-SIDED = ("handover", "salute", "overstep")
+SIDED = ("salute", "overstep")
 
 
 @dataclass
@@ -77,12 +75,12 @@ class Trajectory:
 
 
 def generate(frames, speed_scale=1.0, current=None, profile="near_person"):
-    q = np.array([f["left"] + f["right"] + f["grippers"] for f in frames], dtype=float)
+    q = np.array([f["left"] + f["right"] for f in frames], dtype=float)
     times = np.array([f["time"] for f in frames], dtype=float)
     stops = np.array([f["stop"] for f in frames])
     if current is not None:
         limits = LIMITS[profile]
-        delta = abs(current[:14] - q[0, :14])
+        delta = abs(current - q[0])
         # Peak first and second derivatives of 10u³ − 15u⁴ + 6u⁵ on [0, 1].
         entry = max(
             2.0,

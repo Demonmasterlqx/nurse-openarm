@@ -127,7 +127,7 @@ def stage(model):
         G.glPopMatrix()
 
     dynamic = [name for name in meshes if name.startswith("openarm_")]
-    for name, pose in model.fk(np.zeros(16), meshes.keys() - set(dynamic)).items():
+    for name, pose in model.fk(np.zeros(14), meshes.keys() - set(dynamic)).items():
         draw(name, pose[0])
     # Preserve the stage's depth as well as its pixels for correct arm/rack occlusion.
     fbo = G.glGenFramebuffers(1)

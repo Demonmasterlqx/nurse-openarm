@@ -50,8 +50,6 @@ def measure(directory):
             max_feedback_gap_s=np.diff(elapsed[during]).max(),
             entry_rad=abs(q[ready, :14] - path.spline(0)[:14]).max(),
             entry_speed=abs(v[ready]).max(),
-            aperture_m=q[ready, 14:].tolist(),
-            aperture_drift_m=abs(q[during, 14:] - q[ready, 14:]).max(),
             publication_lead_s=min(start - c["source_ns"] for c in pair) * 1e-9,
             speed_scale=speed,
             entry_sample_ns=int(stamp[ready]),

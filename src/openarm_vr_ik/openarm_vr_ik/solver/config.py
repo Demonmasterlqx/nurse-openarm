@@ -50,5 +50,5 @@ class ArmSetup:
     def driver_qpos_to_mujoco(self, values, *, base_qpos):
         qpos = base_qpos.copy()
         for i, side in enumerate(SIDES):
-            self.joint_resolver.set_qpos(qpos, values[8 * i : 8 * (i + 1)], side)
+            self.joint_resolver.set_qpos(qpos, values[7 * i : 7 * (i + 1)], side)
         return qpos

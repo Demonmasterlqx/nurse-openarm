@@ -14,11 +14,11 @@ source vr_teleop/.venv/bin/activate
 python -m pytest -q src/openarm_vr_ik/test vr_teleop/tests
 ```
 
-pytest 检查接管与退出、首帧限幅、夹爪换算、WebXR 转发、TF 和 IK 参数。模型一致性测试对每臂的 200 组构型比较 MuJoCo 与 URDF/KDL 的 FK，并逐轴核对求解器模型和位置执行器的上下限与 URDF 完全一致。
+pytest 检查接管与退出、首帧限幅、双腕跟踪、WebXR 转发、TF 和 IK 参数。模型一致性测试对每臂的 200 组构型比较 MuJoCo 与 URDF/KDL 的 FK，并逐轴核对求解器模型和位置执行器的上下限与 URDF 完全一致。
 
 ## 脚本画圆
 
-在控制主机上验收整车。每次开始前用 `uptime` 确认 1 分钟负载低于 3，未达标时每两分钟复查一次。终端 1 启动假硬件和常驻 IK。控制器就绪后启动 IK。检查程序确认 IK 是轨迹和夹爪参考话题的唯一发布者，并采集实际命令与控制器反馈。两个终端均设置相同的测试域和 `LOCALHOST`。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，请求使能后执行 `ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
+在控制主机上验收整车。每次开始前用 `uptime` 确认 1 分钟负载低于 3，未达标时每两分钟复查一次。终端 1 启动假硬件和常驻 IK。控制器就绪后启动 IK。检查程序确认 IK 是双臂轨迹话题的唯一发布者，并采集实际命令与控制器反馈。两个终端均设置相同的测试域和 `LOCALHOST`。终端 2 的检查程序会验证两侧均为 `mock_components/GenericSystem`，请求使能后执行 `ros2 launch openarm_vr_ik vr_ik.launch.py ik:=false scripted:=true`。脚本提供双手目标，无需头显或 dora。
 
 ```bash
 # 终端 1
@@ -33,9 +33,9 @@ mkdir -p processing/vr_ik_ros2
 python vr_teleop/tests/check_scripted.py processing/vr_ik_ros2/scripted.log
 ```
 
-脚本以实测姿态为起点，在 `arm_origin` 的 XY 平面画半径 8 mm、周期 6 s 的圆，同时开合夹爪。检查程序比较 `/joint_states` 的 KDL FK 和同期目标，取预热 1 s 后的两个完整周期，检查 IK 连续接管及每侧参考间隔不超过 100 ms。每侧 XY 行程均须大于 10 mm，平移误差 P95 小于 5 mm，最大姿态误差小于 0.5°。夹爪在 URDF 限位内移动超过一半行程。
+脚本以实测姿态为起点，在 `arm_origin` 的 XY 平面画半径 8 mm、周期 6 s 的圆。检查程序比较 `/joint_states` 的 KDL FK 和同期目标，取预热 1 s 后的两个完整周期，检查 IK 连续接管及每侧参考间隔不超过 100 ms。每侧 XY 行程均须大于 10 mm，平移误差 P95 小于 5 mm，最大姿态误差小于 0.5°。
 
-检查程序先暂停目标进程，检查最后目标到保持点的延迟不超过当前 IK 的 `target_timeout` 加 100 ms 调度和传输余量。恢复跟踪后单独正常停止脚本，确认从 SIGINT 到两侧 JTC 实际参考到达零速终点且夹爪 target 到达保持开度均在 100 ms 内。核实两侧控制器已采用 IK 发出的保持点后，直接发送一个右臂 `FollowJointTrajectory` 小目标，核对实测终点及 IK 空闲期间的静默，全程监测控制器状态变更。结束后关闭终端 1 的假硬件。
+检查程序先暂停目标进程，检查最后目标到保持点的延迟不超过当前 IK 的 `target_timeout` 加 100 ms 调度和传输余量。恢复跟踪后单独正常停止脚本，确认从 SIGINT 到两侧 JTC 实际参考到达零速终点均在 100 ms 内。核实两侧控制器已采用 IK 发出的保持点后，直接发送一个右臂 `FollowJointTrajectory` 小目标，核对实测终点及 IK 空闲期间的静默，全程监测控制器状态变更。结束后关闭终端 1 的假硬件。
 
 ## 头显跟踪与性能
 

@@ -47,7 +47,7 @@ def launch_nodes(context):
                         '-p', str(model / 'config/passive_wheels.yaml')]),
         Node(package='controller_manager', executable='spawner', namespace=namespace,
              arguments=[f'left_{controller}', f'right_{controller}',
-                        'left_gripper_controller', 'right_gripper_controller', '-c', manager]),
+                        '-c', manager]),
         Node(package='rviz2', executable='rviz2', namespace=namespace,
              arguments=['-d', str(model / 'rviz/vehicle.rviz')],
              condition=IfCondition(LaunchConfiguration('rviz'))),
