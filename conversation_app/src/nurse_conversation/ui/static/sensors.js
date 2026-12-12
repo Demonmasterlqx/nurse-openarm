@@ -5,23 +5,26 @@ const colors = ["#170c40", "#531b92", "#aa2d83", "#ef5045", "#ffab32", "#fff5b1"
 const gradient = `linear-gradient(to right, ${colors.join(",")})`;
 function thermalPalette() {
   const context = document.createElement("canvas").getContext("2d");
-  const ramp = context.createLinearGradient(0, 0, 256, 0);
+  const ramp = context.createLinearGradient(0.5, 0, 255.5, 0);
   colors.forEach((color, i) => ramp.addColorStop(i / (colors.length - 1), color));
   context.fillStyle = ramp;
   context.fillRect(0, 0, 256, 1);
   return new Uint32Array(context.getImageData(0, 0, 256, 1).data.buffer);
 }
 const palette = thermalPalette();
+const captureTime = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 
 function resize(canvas, width, height) {
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
 }
 
-async function drawThermal(canvas, response) {
-  const width = Number(response.headers.get("X-Frame-Width"));
-  const height = Number(response.headers.get("X-Frame-Height"));
-  const samples = new DataView(await response.arrayBuffer());
+function frameText(element, text) {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function drawThermal(canvas, { width, height }, data) {
+  const samples = new DataView(data);
   if (!width || !height || samples.byteLength !== width * height * 2) throw Error("热像尺寸异常");
   let low = 32767, high = -32768;
   for (let i = 0; i < samples.byteLength; i += 2) {
@@ -39,19 +42,16 @@ async function drawThermal(canvas, response) {
     pixels[i] = palette[span ? Math.round((value - low) * 255 / span) : 0];
   }
   context.putImageData(image, 0, 0);
-  document.getElementById("low").textContent = `${(low / 10).toFixed(1)} °C`;
-  document.getElementById("high").textContent = `${(high / 10).toFixed(1)} °C`;
+  frameText(document.getElementById("low"), `${(low / 10).toFixed(1)} °C`);
+  frameText(document.getElementById("high"), `${(high / 10).toFixed(1)} °C`);
   document.querySelector(".scale i").style.background = span ? gradient : colors[0];
 }
 
-async function drawJpeg(canvas, response, panel, capturedAt) {
-  const frame = await createImageBitmap(await response.blob());
+function drawJpeg(canvas, frame, panel, capturedAt) {
   resize(canvas, frame.width, frame.height);
-  canvas.getContext("2d").drawImage(frame, 0, 0);
-  frame.close();
-  panel.querySelector(".frame-meta span").textContent = `${canvas.width} × ${canvas.height}`;
-  const time = new Date(capturedAt).toLocaleTimeString("zh-CN", { hour12: false });
-  panel.querySelector("time").textContent = `${time} 更新`;
+  canvas.getContext("2d", { alpha: false }).drawImage(frame, 0, 0);
+  frameText(panel.querySelector(".frame-meta span"), `${canvas.width} × ${canvas.height}`);
+  frameText(panel.querySelector("time"), `${captureTime.format(capturedAt)} 更新`);
 }
 
 function monitor(panel) {
@@ -59,8 +59,8 @@ function monitor(panel) {
   const overlay = panel.querySelector(".viewport span");
   const messages = { missing: overlay.textContent, stale: "画面已过期", error: "画面获取失败，重试中" };
   const labels = { missing: "无画面", stale: "已过期", live: "实时", error: "异常" };
-  let etag, nextPoll, expiry, deadline = 0;
-  let busy = false;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  let socket, reconnect, expiry, deadline = 0, retry = 0;
 
   function show(state) {
     if (state === panel.dataset.state) return;
@@ -69,49 +69,69 @@ function monitor(panel) {
     overlay.textContent = messages[state] || "";
   }
 
-  async function poll() {
-    if (busy || document.hidden) return;
-    busy = true;
-    const started = performance.now();
-    const requestedAt = Date.now();
-    try {
-      const response = await fetch(`/sensors/${panel.id}`, {
-        cache: "no-store", signal: AbortSignal.timeout(2000),
-        headers: etag ? { "If-None-Match": etag } : {},
-      });
-      if (response.status === 204) {
-        clearTimeout(expiry);
-        show(response.headers.get("X-Frame-State"));
+  function connectStream() {
+    if (document.hidden || socket) return;
+    if (panel.dataset.state === "live" && performance.now() >= deadline) show("stale");
+    const stream = new WebSocket(`${proto}://${location.host}/media/${panel.id}`);
+    socket = stream;
+    if (panel.id === "thermal") stream.binaryType = "arraybuffer";
+    let meta;
+    stream.onmessage = async ({ data }) => {
+      if (stream !== socket) return;
+      if (typeof data === "string") {
+        retry = 0;
+        meta = JSON.parse(data);
+        if (meta.state) {
+          clearTimeout(expiry);
+          show(meta.state);
+        } else {
+          meta.deadline = performance.now() + meta.ttl_ms;
+          meta.capturedAt = Number(meta.stamp_ns) / 1e6 || Date.now() - meta.age_ms;
+        }
         return;
       }
-      if (response.status === 200) {
-        if (panel.id === "thermal") await drawThermal(canvas, response);
-        else await drawJpeg(canvas, response, panel, requestedAt - Number(response.headers.get("X-Frame-Age-Ms")));
-        etag = response.headers.get("ETag");
-      } else if (response.status !== 304) {
-        throw Error(`HTTP ${response.status}`);
+      let frame;
+      try {
+        if (panel.id === "thermal") {
+          drawThermal(canvas, meta, data);
+        } else {
+          frame = await createImageBitmap(data);
+          if (stream !== socket) return;
+          drawJpeg(canvas, frame, panel, meta.capturedAt);
+        }
+        deadline = meta.deadline;
+        const remaining = deadline - performance.now();
+        clearTimeout(expiry);
+        show(remaining > 0 ? "live" : "stale");
+        if (remaining > 0) expiry = setTimeout(() => show("stale"), remaining);
+      } catch {
+        if (stream !== socket) return;
+        clearTimeout(expiry);
+        show("error");
+      } finally {
+        frame?.close();
+        if (stream.readyState === WebSocket.OPEN) stream.send("ack");
       }
-      // Count transfer and decoding against the remaining lifetime, even on a slow connection.
-      deadline = started + Number(response.headers.get("X-Frame-TTL-Ms"));
-      const remaining = deadline - performance.now();
-      clearTimeout(expiry);
-      show(remaining > 0 ? "live" : "stale");
-      if (remaining > 0) expiry = setTimeout(() => show("stale"), remaining);
-    } catch {
+    };
+    stream.onclose = () => {
+      if (stream !== socket) return;
+      socket = null;
       clearTimeout(expiry);
       show("error");
-    } finally {
-      busy = false;
-      if (!document.hidden) nextPoll = setTimeout(poll, panel.dataset.state === "live" ? 200 : 750);
-    }
+      reconnect = setTimeout(connectStream, Math.min(5000, 500 * 2 ** retry++));
+    };
   }
 
-  document.addEventListener("visibilitychange", () => {
-    clearTimeout(nextPoll);
-    if (panel.dataset.state === "live" && performance.now() >= deadline) show("stale");
-    if (!document.hidden) poll();
-  });
-  poll();
+  function stopStream() {
+    clearTimeout(reconnect);
+    socket?.close();
+    socket = null;
+  }
+
+  document.addEventListener("visibilitychange", () => document.hidden ? stopStream() : connectStream());
+  window.addEventListener("pagehide", stopStream);
+  window.addEventListener("pageshow", connectStream);
+  connectStream();
 }
 
 // Move the live panel into the dialog so zooming needs no second stream or canvas.

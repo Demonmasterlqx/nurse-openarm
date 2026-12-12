@@ -1,7 +1,7 @@
 import asyncio
 import json
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from html import escape
 from pathlib import Path
@@ -39,6 +39,7 @@ class UiServer:
         assistance: AssistanceDesk | None,
         *,
         sensor_frame: Callable[[str], tuple[SensorFrame, int] | None] | None = None,
+        sensor_wait: Callable[[str, int | None], Awaitable[None]] | None = None,
         sensor_source_label: str = "",
     ) -> None:
         self.memory, self.captures, self.assistance = memory, captures, assistance
@@ -64,16 +65,20 @@ class UiServer:
                 text=page, content_type="text/html", headers={"Cache-Control": "no-store"}
             )
 
-        async def sensor(request):
-            name = request.match_info["name"]
+        def read_sensor(name):
             latest = sensor_frame(name) if sensor_frame else None
-            headers = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
             if latest is None:
-                return web.Response(status=204, headers={**headers, "X-Frame-State": "missing"})
+                return None, 0, "missing"
             frame, age_ns = latest
             age_ms = age_ns // 1_000_000
-            if age_ms >= FRAME_TTL_MS:
-                return web.Response(status=204, headers={**headers, "X-Frame-State": "stale"})
+            return frame, age_ms, "stale" if age_ms >= FRAME_TTL_MS else "live"
+
+        async def sensor(request):
+            name = request.match_info["name"]
+            frame, age_ms, state = read_sensor(name)
+            headers = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-origin"}
+            if state != "live":
+                return web.Response(status=204, headers={**headers, "X-Frame-State": state})
             headers["ETag"] = f'"{frame.received_ns}"'
             headers["X-Frame-Age-Ms"] = str(age_ms)
             headers["X-Frame-TTL-Ms"] = str(FRAME_TTL_MS - age_ms)
@@ -86,6 +91,57 @@ class UiServer:
                 headers["X-Frame-Height"] = str(frame.height)
             return web.Response(body=frame.data, content_type=content_type, headers=headers)
 
+        streams = set()
+
+        async def close_streams(app):
+            await asyncio.gather(*(ws.close(code=1001, drain=False) for ws in streams))
+
+        async def stream(request):
+            self._check_origin(request)
+            name = request.match_info["name"]
+            ws = web.WebSocketResponse(compress=False, heartbeat=10, max_msg_size=16)
+            await ws.prepare(request)
+            transport = request.transport
+            acknowledged = asyncio.Event()
+
+            async def forward():
+                previous = None
+                while not ws.closed:
+                    frame, age_ms, state = read_sensor(name)
+                    if state == "live":
+                        acknowledged.clear()
+                        async with asyncio.timeout(5):
+                            await ws.send_json(dict(
+                                stamp_ns=str(frame.stamp_ns), age_ms=age_ms,
+                                ttl_ms=FRAME_TTL_MS - age_ms, width=frame.width, height=frame.height,
+                            ))
+                            await ws.send_bytes(frame.data)
+                            await acknowledged.wait()
+                    elif state != previous:
+                        await ws.send_json({"state": state})
+                    previous = state
+                    if sensor_wait is None:
+                        return
+                    await sensor_wait(name, frame.received_ns if frame else None)
+
+            streams.add(ws)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    writer = group.create_task(forward())
+                    try:
+                        async for message in ws:
+                            if message.type != WSMsgType.TEXT or message.data != "ack":
+                                await ws.close(code=1002)
+                                break
+                            acknowledged.set()
+                    finally:
+                        writer.cancel()
+            except* (TimeoutError, ConnectionError):
+                transport.abort()
+            finally:
+                streams.discard(ws)
+            return ws
+
         async def camera(request):
             jpeg = self.captures.get(request.match_info["capture_id"])
             if jpeg is None:
@@ -96,6 +152,8 @@ class UiServer:
 
         self.app.router.add_get("/camera/{capture_id}.jpg", camera)
         self.app.router.add_get("/sensors/{name:thermal|rgb|faces}", sensor)
+        self.app.router.add_get("/media/{name:thermal|rgb|faces}", stream)
+        self.app.on_shutdown.append(close_streams)
         self.app.router.add_get("/", index)
         self.app.router.add_get("/ws", self.websocket)
         bus.add_listener(self.broadcast)
@@ -118,10 +176,13 @@ class UiServer:
             caregiver_calls=self.assistance.open_calls() if self.assistance else [],
         )
 
-    async def websocket(self, request):
+    def _check_origin(self, request):
         origins = self.origins or (str(request.url.origin()),)
         if request.headers.get("Origin") not in origins:
             raise web.HTTPForbidden(text="UI origin not allowed")
+
+    async def websocket(self, request):
+        self._check_origin(request)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         queue = asyncio.Queue(MAX_CLIENT_EVENTS)

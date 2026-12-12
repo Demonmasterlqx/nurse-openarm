@@ -6,6 +6,7 @@
 
 - `GET /` → 整车总览，`Cache-Control: no-store`。`/static/*` 的脚本和样式 URL 携带内容版本。
 - `GET /ws` → WebSocket，消息均为 JSON 文本帧。
+- `GET /media/{rgb|faces|thermal}` → 每路独立的 WebSocket，传输总览画面。所有 WebSocket 使用相同的来源检查。
 - `GET /camera/<capture_id>.jpg` → `CaptureLog` 中的 JPEG（`image/jpeg`，`Cache-Control: no-store`）；已淘汰或不存在返回 404。只保留最近 10 张。
 - 握手必须携带 `Origin`。`UI_ALLOWED_ORIGINS` 为空时只允许 UI 自身来源，配置时只接受列出的来源。拒绝请求返回 HTTP 403。局域网内无操作员身份鉴权。
 
@@ -19,7 +20,13 @@
 
 每路只保留最新帧。帧龄取 ROS 时间戳年龄与本地单调时钟接收时长的较大值，零时间戳按接收时长计。无帧或帧龄达到 2 秒返回 204，`X-Frame-State` 分别为 `missing`、`stale`。新鲜帧带 `ETag`、`X-Frame-Age-Ms` 和剩余有效期 `X-Frame-TTL-Ms`，`If-None-Match` 命中返回 304。所有响应均为 `no-store`。
 
-页面可见时每路至多一个在途请求，正常间隔 200 ms，无图、过期或失败时为 750 ms。过期画面变暗并标注，恢复后自动刷新。预览不进入 `/ws`、`CaptureLog` 或模型上下文。Agent 的 `camera` 工具单独要求一秒内带时间戳的 RGB 图。
+网页只使用 `/media` 推流，`/sensors` 保留给单帧客户端。连接时发送当前状态，之后由 ROS 新帧驱动：
+
+- 无图或已过期：单条 JSON 文本 `{"state":"missing"}` 或 `{"state":"stale"}`，不跟二进制消息，不需确认。
+- 新鲜帧：一条 JSON 文本（如 `{"stamp_ns":"1764260000123456789","age_ms":30,"ttl_ms":1970,"width":256,"height":192}`），紧跟一条二进制消息，内容与上表对应响应体相同。`stamp_ns` 是十进制 ROS 采集时间戳，`"0"` 表示未知；此时按帧龄估计显示时间。JPEG 的宽高字段为 0，以图像自身为准。浏览器从收到元数据起计剩余有效期 `ttl_ms`，包含传输和解码时间；断流时独立标记过期。
+- 客户端处理完二进制消息后回复文本 `ack`，解码失败也要回复。每连接至多一帧在途，确认后只发送更新的最新帧，发送至确认超过 5 秒则断开。页面隐藏时关闭预览连接，恢复可见时重新连接；意外断线按 0.5 至 5 秒退避重连。
+
+预览不进入对话事件流。
 
 ## 服务端 → 客户端
 

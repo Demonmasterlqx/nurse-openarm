@@ -107,6 +107,122 @@ async def test_overview_thermal_preserves_signed_tenths_without_row_padding(big_
         assert (await client.get("/sensors/rgb")).status == 204
 
 
+@pytest.fixture
+async def media_camera():
+    from nurse_conversation.robot.camera_client import CameraClient
+    from rclpy.time import Time
+
+    ros = Mock()
+    ros.to_loop.side_effect = asyncio.get_running_loop().call_soon_threadsafe
+    ros.node.get_clock.return_value.now.return_value = Time(seconds=1_700_000_001, nanoseconds=123)
+    camera = CameraClient(ros, "/custom/rgb", overview=True)
+    topics = {call.args[1]: call.args[2] for call in ros.node.create_subscription.call_args_list}
+    return camera, topics, ros
+
+
+async def test_media_pushes_signed_thermal_and_original_jpegs_with_capture_times(media_camera):
+    from sensor_msgs.msg import CompressedImage, Image
+
+    camera, topics, _ = media_camera
+    origin = "https://operator.example"
+    server = ui((origin,), sensor_frame=camera.frame, sensor_wait=camera.wait_for_frame)
+    async with asyncio.timeout(5), TestClient(TestServer(server.app)) as client:
+        for denied in (None, str(client.make_url("/").origin())):
+            with pytest.raises(WSServerHandshakeError) as failed:
+                await client.ws_connect("/media/rgb", origin=denied)
+            assert failed.value.status == 403
+        async with (
+            client.ws_connect("/media/thermal", origin=origin) as thermal,
+            client.ws_connect("/media/rgb", origin=origin) as rgb,
+            client.ws_connect("/media/faces", origin=origin) as faces,
+        ):
+            for stream in (thermal, rgb, faces):
+                assert await stream.receive_json() == {"state": "missing"}
+            pixels = (-37, 0, 258, 365)
+            raw = Image(
+                width=2, height=2, encoding="16SC1", is_bigendian=1, step=6,
+                data=struct.pack(">hh2xhh2x", *pixels),
+            )
+            await asyncio.to_thread(topics["/thermal/temperature"], raw)
+            metadata = await thermal.receive_json()
+            assert (metadata["width"], metadata["height"], metadata["stamp_ns"]) == (2, 2, "0")
+            assert await thermal.receive_bytes() == struct.pack("<4h", *pixels)
+            await thermal.send_str("ack")
+            for stream, topic, jpeg in (
+                (rgb, "/custom/rgb", b"\xff\xd8rgb\xff\xd9"),
+                (faces, "/thermal_fusion/rgb_faces/compressed", b"\xff\xd8faces\xff\xd9"),
+            ):
+                image = CompressedImage(data=jpeg)
+                image.header.stamp.sec = 1_699_999_999
+                await asyncio.to_thread(topics[topic], image)
+                assert await stream.receive_json() == {"state": "stale"}
+                image.header.stamp.sec = 1_700_000_000
+                image.header.stamp.nanosec = 123
+                await asyncio.to_thread(topics[topic], image)
+                assert await stream.receive_json() == dict(
+                    stamp_ns="1700000000000000123", age_ms=1000, ttl_ms=1000, width=0, height=0,
+                )
+                assert await stream.receive_bytes() == jpeg
+                await stream.send_str("ack")
+
+
+async def test_media_slow_viewer_skips_to_latest_without_blocking_chat_or_other_viewers(media_camera):
+    from sensor_msgs.msg import CompressedImage
+
+    camera, topics, ros = media_camera
+    publish = topics["/custom/rgb"]
+    publish(CompressedImage(data=b"first"))
+    ros.to_loop.assert_not_called()
+    server = ui(sensor_frame=camera.frame, sensor_wait=camera.wait_for_frame)
+    async with asyncio.timeout(5), TestClient(TestServer(server.app)) as client:
+        origin = str(client.make_url("/").origin())
+        with pytest.raises(WSServerHandshakeError) as failed:
+            await client.ws_connect("/media/rgb", origin="https://other.example")
+        assert failed.value.status == 403
+        async with (
+            client.ws_connect("/media/rgb", origin=origin) as slow,
+            client.ws_connect("/media/rgb", origin=origin) as fast,
+            client.ws_connect("/ws", origin=origin) as chat,
+        ):
+            assert (await chat.receive_json())["type"] == "snapshot"
+            for stream in (slow, fast):
+                await stream.receive_json()
+                assert await stream.receive_bytes() == b"first"
+            for payload in (b"second", b"third", b"latest"):
+                await fast.send_str("ack")
+                await asyncio.to_thread(publish, CompressedImage(data=payload))
+                await fast.receive_json()
+                assert await fast.receive_bytes() == payload
+            server.bus.publish(events.UserSpeechStarted())
+            assert (await chat.receive_json())["event"]["kind"] == "UserSpeechStarted"
+            await slow.send_str("ack")
+            await slow.receive_json()
+            assert await slow.receive_bytes() == b"latest"
+            await slow.send_str("invalid")
+            assert (await slow.receive()).data == 1002
+
+
+async def test_media_burst_wakes_all_waiting_viewers_once_with_latest_frame(media_camera):
+    from sensor_msgs.msg import CompressedImage
+
+    camera, topics, ros = media_camera
+    server = ui(sensor_frame=camera.frame, sensor_wait=camera.wait_for_frame)
+    async with asyncio.timeout(5), TestClient(TestServer(server.app)) as client:
+        origin = str(client.make_url("/").origin())
+        async with (
+            client.ws_connect("/media/rgb", origin=origin) as left,
+            client.ws_connect("/media/rgb", origin=origin) as right,
+        ):
+            for stream in (left, right):
+                assert await stream.receive_json() == {"state": "missing"}
+            for index in range(50):
+                topics["/custom/rgb"](CompressedImage(data=bytes([index])))
+            ros.to_loop.assert_called_once()
+            for stream in (left, right):
+                await stream.receive_json()
+                assert await stream.receive_bytes() == bytes([49])
+
+
 @pytest.mark.parametrize("configured", [False, True])
 async def test_ui_origin_and_stale_cancel(configured):
     allowed = "https://operator.example"

@@ -133,6 +133,7 @@ async def run(config: Config) -> None:
                     captures,
                     assistance,
                     sensor_frame=camera.frame,
+                    sensor_wait=camera.wait_for_frame,
                     sensor_source_label=config.ui_sensor_source_label,
                 )
                 workers.append(group.create_task(ui.run()))
