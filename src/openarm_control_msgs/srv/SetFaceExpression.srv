@@ -1,0 +1,10 @@
+# Canonical expression name: eyes, serious, smile, wink or think.
+string expression
+---
+# True only when the command was submitted without an I/O error.
+bool success
+# submitted means the write completed locally. The Uno has no acknowledgement protocol.
+# unconfirmed means the request may have reached the Uno before an I/O or reply timeout.
+# Other values are invalid_expression or unavailable.
+string status
+string message

@@ -12,6 +12,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/DriveState.msg"
   "msg/EndEffectorTarget.msg"
   "srv/SetControlMode.srv"
+  "srv/SetFaceExpression.srv"
   "action/ExecuteSkill.action"
   "msg/MotionManagerState.msg"
   DEPENDENCIES action_msgs geometry_msgs std_msgs)
