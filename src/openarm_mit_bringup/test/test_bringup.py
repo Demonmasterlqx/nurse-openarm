@@ -7,7 +7,10 @@ from xml.etree import ElementTree
 
 from launch import LaunchContext
 from launch.actions import OpaqueFunction
+from launch.launch_description_sources import get_launch_description_from_python_launch_file
+from launch.utilities import visit_all_entities_and_collect_futures
 from launch_param_builder import load_xacro
+from launch_ros.actions import Node
 import pytest
 
 from openarm_mit_bringup import openarm_mode, smoke_common
@@ -38,6 +41,22 @@ def test_bringup_selects_seven_axes_per_side(fake, plugin):
         ]
         if fake == "false":
             assert control.findtext("hardware/param[@name='hand']") == "false"
+
+
+@pytest.mark.parametrize("camera", [None, "false"])
+def test_bimanual_camera_switch(monkeypatch, camera):
+    path = Path(__file__).resolve().parents[1] / "launch/openarm_mit.bimanual.launch.py"
+    description = get_launch_description_from_python_launch_file(str(path))
+    context = LaunchContext()
+    context.launch_configurations["fusion_python"] = sys.executable
+    if camera is not None:
+        context.launch_configurations["camera"] = camera
+    started = []
+    monkeypatch.setattr(Node, "execute", lambda node, context: started.append(node.node_executable))
+    visit_all_entities_and_collect_futures(description, context)
+    sensors = {"head_camera", "thermal_camera", "thermal_fusion"}
+    assert sensors.intersection(started) == (sensors if camera is None else set())
+    assert "ros2_control_node" in started
 
 
 def test_duplicate_can_parameter_fails_before_nodes():

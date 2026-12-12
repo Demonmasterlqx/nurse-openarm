@@ -120,7 +120,7 @@ flowchart TB
 ```bash
 # 终端 1 启动假硬件控制链、常驻 IK 和模拟表情服务
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true input_source:=scripted
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true input_source:=scripted camera:=false
 ```
 
 ```bash
@@ -146,7 +146,7 @@ ros2 topic pub --once /vr/enable_request std_msgs/msg/Bool '{data: true}'
    openarm-can-health can0 3 7
    ```
 
-2. 在终端 1 启动护理车控制链和 IK。真机须显式传入 `use_fake_hardware:=false`。启动时电机失能，承托好双臂。运行期反馈超时默认失能该侧。
+2. 在终端 1 启动护理车控制链、IK 和头部相机。真机须显式传入 `use_fake_hardware:=false`。不需要相机或已独立启动时加 `camera:=false`。启动时电机失能，承托好双臂。运行期反馈超时默认失能该侧。
 
    ```bash
    source setup.bash

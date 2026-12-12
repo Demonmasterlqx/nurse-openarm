@@ -10,7 +10,7 @@
 
 ```bash
 source setup.bash
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true camera:=false
 ```
 
 ### 真机
@@ -131,7 +131,7 @@ IK 默认暂停。右手 **B** 通过 `/vr/webxr/toggle` 切换使能。两侧 J
 
 ## 3. 头部相机预览
 
-相机不需要控制链，也不需要使能电机。带视频的两个 dataflow 和对话工具共用一个 ROS 驱动。在独立终端启动：
+`openarm_mit.bimanual.launch.py` 默认启动 RGB、热成像相机和测温融合，带视频的两个 dataflow 和对话工具共用这套 ROS 驱动，无需重复启动。若要独立运行相机，给双臂启动命令加 `camera:=false`，再在独立终端运行：
 
 ```bash
 source setup.bash

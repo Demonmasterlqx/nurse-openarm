@@ -9,7 +9,7 @@ cd /home/minipc/openarm
 source setup.bash
 
 # 启动 JTC → MIT 控制链和 VR IK
-ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true
+ros2 launch openarm_mit_bringup openarm_mit.bimanual.launch.py use_fake_hardware:=true camera:=false
 ```
 
 ```bash
@@ -24,6 +24,7 @@ ros2 launch openarm_mit_bringup openarm_mit_moveit.launch.py \
 | 参数 | 默认值 | 用途 |
 | --- | --- | --- |
 | `use_fake_hardware` | `true` | 两臂使用 `mock_components/GenericSystem`，表情服务使用模拟后端 |
+| `camera` | `true` | 仅 `openarm_mit.bimanual.launch.py`：启动 RGB、热成像相机及测温融合。假硬件模式也会打开真实相机，无相机或已单独启动时传 `camera:=false` |
 | `face` | `true` | 启动 `/openarm/face/set_expression`。独立启动表情驱动时传 `face:=false` |
 | `face_serial_port` | `/dev/ttyOpnenArmFacePort` | 真机首次收到有效表情请求时打开的 Uno 串口 |
 | `left_can_interface`、`right_can_interface` | `can1`、`can0` | 左右臂 CAN 接口名 |

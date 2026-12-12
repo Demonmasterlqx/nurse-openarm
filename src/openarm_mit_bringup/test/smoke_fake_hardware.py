@@ -235,4 +235,5 @@ def check(node):
 
 
 if __name__ == '__main__':
-    run_smoke('openarm_mit.bimanual.launch.py', 188, __doc__, check, control_mode='gravity')
+    run_smoke('openarm_mit.bimanual.launch.py', 188, __doc__, check, control_mode='gravity',
+              launch_args=['camera:=false'])
